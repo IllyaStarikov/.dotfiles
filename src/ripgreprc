@@ -33,6 +33,19 @@
 --type-add=md:*.{md,markdown,mkd,mdx}
 --type-add=shell:*.{sh,bash,zsh,fish}
 
+# Google3 build output exclusions
+--glob=!blaze-out/
+--glob=!blaze-bin/
+--glob=!blaze-genfiles/
+--glob=!blaze-testlogs/
+
+# Google3 type definitions
+--type-add=proto:*.proto
+--type-add=build:{BUILD,WORKSPACE,*.bzl}
+--type-add=gcl:*.gcl
+--type-add=textpb:*.{textpb,textproto}
+--type-add=borg:*.borg
+
 # Set max columns to prevent long line issues
 --max-columns=150
 --max-columns-preview

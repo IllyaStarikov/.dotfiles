@@ -75,7 +75,8 @@ else
 fi
 unset _zcompdump
 bashcompinit  # For compatibility with bash completions
-zicompinit
+# zicompinit intentionally omitted — compinit already initialized above.
+# Only replay deferred completions from zinit's blockf ice.
 zicdreplay
 
 # Fast syntax highlighting (still deferred for speed)

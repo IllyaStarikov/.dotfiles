@@ -1323,9 +1323,10 @@ require("lazy").setup({
   -- configured via plugins/markdown-preview.lua)
   {
     "nvim-treesitter/nvim-treesitter",
-    -- Pin to main: the repo's default branch is the legacy master, so an
-    -- unpinned :Lazy update silently rolls the plugin back to the old API.
+    -- Pin to last commit supporting Neovim 0.11 (c82bf96f dropped 0.11).
+    -- Remove this pin once Neovim is upgraded to 0.12+.
     branch = "main",
+    commit = "90cd6580e720caedacb91fdd587b747a6e77d61f",
     lazy = false, -- main branch does not support lazy-loading (per upstream README)
     priority = 1000, -- High priority to load first
     build = ":TSUpdate",
