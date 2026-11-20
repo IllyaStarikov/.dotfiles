@@ -1,0 +1,898 @@
+#!/usr/bin/env zsh
+# disp - Unified macOS display sleep and wake utility
+#
+# DESCRIPTION:
+#   Controls macOS display power state from a single CLI without shadowing
+#   ImageMagick's `display` or GNU `screen`:
+#     - `disp wake` (or `disp awake`): Wakes a dimmed/asleep screen and holds
+#       it awake indefinitely, for a human duration (`8h`, `1h30m`, `1.5h`),
+#       while a PID runs (`--pid`), or around a command (`-- <cmd...>`).
+#     - `disp sleep`: Repeatedly puts the display to sleep (`pmset
+#       displaysleepnow`) while the Mac keeps working, with a wake countdown
+#       quit window, heartbeat re-sleep, and optional total duration (`8h`).
+#     - `disp off`: Puts the display to sleep once and exits immediately.
+#     - `disp status`: Displays current power timers, HID idle time, and
+#       active sleep/wake assertions.
+#
+# USAGE:
+#   disp <subcommand> [duration] [options]
+#
+#   disp wake 8h                # Keep display awake for 8 hours
+#   disp wake -- make -j8 test  # Keep display awake until command finishes
+#   disp sleep                  # Keep display asleep (10s quit window)
+#   disp sleep 8h -k            # Keep only display asleep for 8 hours
+#   disp off                    # Put display to sleep once right now
+#   disp status                 # Inspect timers and active assertions
+#
+# Style Guide: https://google.github.io/styleguide/shellguide.html
+
+# Load shared dotfiles Zsh library (colors, utils, logging, die).
+source "${0:A:h:h}/lib/init.zsh"
+
+# Keep CLI misuse errors crisp (single-line message without stack frames).
+DIE_STACK_TRACE=0
+
+# $EPOCHSECONDS and strftime for fork-free timing across macOS and Linux.
+zmodload zsh/datetime 2>/dev/null
+
+# ============================================================================
+# Shared State
+# ============================================================================
+QUIET=0
+CAFFEINATE_PID=""
+
+# ============================================================================
+# Output & Validation Helpers
+# ============================================================================
+
+# Print colored output when stdout is a terminal, plain text otherwise.
+say_color() {
+  local color="$1"
+  shift
+  if supports_colors; then
+    colorize "$color" "$*"
+  else
+    print -r -- "$*"
+  fi
+}
+
+# Enforce macOS runtime (tests may set DISP_ALLOW_NON_MACOS=1 with stub tools).
+require_macos() {
+  [[ "${DISP_ALLOW_NON_MACOS:-0}" == "1" ]] && return 0
+  is_macos || die GENERAL_ERROR "disp is macOS-only"
+}
+
+# Require a non-negative integer value for a flag.
+require_uint() {
+  local val="${1:-}" flag="$2"
+  is_numeric "$val" || die MISUSE "Invalid value for ${flag}: '${val}' (need whole integer)"
+}
+
+# Parse a human duration into whole seconds, storing the result in $REPLY:
+#   Bare seconds: "300"      -> 300
+#   Single unit:  "8h"       -> 28800  (s, m, h, d; case-insensitive)
+#   Fractional:   "1.5h"     -> 5400
+#   Compound:     "1h30m"    -> 5400, "2h15m30s" -> 8130
+# Usage: parse_duration <raw> <label> [allow_zero=0]
+parse_duration() {
+  local raw="${1:-}" label="${2:-duration}" allow_zero="${3:-0}"
+  [[ -n "$raw" ]] || die MISUSE "Missing value for ${label}"
+
+  local input="${raw:l}"
+  local total=0
+  local p_int='^[0-9]+$'
+  local p_dec='^([0-9]+)\.([0-9]+)([smhd])$'
+  local p_cmp='^([0-9]+[smhd])+$'
+  local p_tok='^([0-9]+)([smhd])(.*)$'
+
+  if [[ "$input" =~ $p_int ]]; then
+    total=$((10#$input))
+  elif [[ "$input" =~ $p_dec ]]; then
+    local whole="${match[1]}" frac="${match[2]:0:6}" unit="${match[3]}"
+    local mult=1 scale=1 i=0
+    case "$unit" in
+      s) mult=1 ;;
+      m) mult=60 ;;
+      h) mult=3600 ;;
+      d) mult=86400 ;;
+    esac
+    for ((i = 0; i < ${#frac}; i++)); do
+      ((scale *= 10))
+    done
+    total=$((10#$whole * mult + (10#${frac:-0} * mult + scale / 2) / scale))
+  elif [[ "$input" =~ $p_cmp ]]; then
+    local rest="$input" num="" unit="" mult=1
+    while [[ -n "$rest" && "$rest" =~ $p_tok ]]; do
+      num="${match[1]}"
+      unit="${match[2]}"
+      rest="${match[3]}"
+      case "$unit" in
+        s) mult=1 ;;
+        m) mult=60 ;;
+        h) mult=3600 ;;
+        d) mult=86400 ;;
+      esac
+      ((total += 10#$num * mult))
+    done
+  else
+    die MISUSE \
+      "Invalid duration for ${label}: '${raw}' (use e.g. 30s, 15m, 8h, 1h30m, 1.5h)"
+  fi
+
+  if ((!allow_zero && total < 1)); then
+    die MISUSE "Duration for ${label} must be at least 1s (got '${raw}')"
+  fi
+
+  REPLY=$total
+}
+
+# Format whole seconds into a compact human string in $REPLY (e.g. "8h", "1h 30m").
+format_duration() {
+  local secs="$1"
+  if ((secs <= 0)); then
+    REPLY="0s"
+    return
+  fi
+  local d=$((secs / 86400))
+  local h=$(((secs % 86400) / 3600))
+  local m=$(((secs % 3600) / 60))
+  local s=$((secs % 60))
+  local -a parts=()
+  ((d > 0)) && parts+=("${d}d")
+  ((h > 0)) && parts+=("${h}h")
+  ((m > 0)) && parts+=("${m}m")
+  ((s > 0)) && parts+=("${s}s")
+  REPLY="${(j: :)parts}"
+}
+
+# Format wall-clock target epoch into $REPLY ("HH:MM", or "YYYY-MM-DD HH:MM" >= 1d).
+format_end_time() {
+  local target_epoch="$1" delta="$2" out=""
+  if ((delta >= 86400)); then
+    strftime -s out "%Y-%m-%d %H:%M" "$target_epoch"
+  else
+    strftime -s out "%H:%M" "$target_epoch"
+  fi
+  REPLY="$out"
+}
+
+# ============================================================================
+# Help Text
+# ============================================================================
+
+print_main_help() {
+  cat <<'EOF'
+disp - Unified macOS display sleep and wake utility
+
+Usage:
+  disp <subcommand> [duration] [options]
+
+Subcommands:
+  wake, awake   Keep the display awake (indefinitely, timed, or per-PID/cmd).
+  sleep         Keep the display asleep while the Mac keeps running.
+  off           Put the display to sleep once and exit immediately.
+  status        Show display/system sleep timers, idle time, and assertions.
+  help          Show help for disp or a subcommand (`disp help wake`).
+
+Global Options:
+  -q, --quiet   Suppress status output.
+  -h, --help    Show help and exit.
+
+Duration Syntax:
+  Accepts s, m, h, d units, decimals, compound forms, or whole seconds:
+    45s, 15m, 8h, 1d, 1.5h, 1h30m, 3600
+
+Examples:
+  disp wake 8h                  Keep display awake for 8 hours, then stop.
+  disp wake                     Keep display awake until Ctrl-C.
+  disp wake --pid 48210         Keep display awake until PID 48210 exits.
+  disp wake -- make -j8 test    Keep display awake while a command runs.
+  disp sleep                    Keep display asleep (10s wake quit window).
+  disp sleep 8h -k              Keep only the display asleep for 8 hours.
+  disp off                      Put display to sleep once right now.
+  disp status                   Inspect timers and active assertions.
+EOF
+}
+
+print_wake_help() {
+  cat <<'EOF'
+disp wake (alias: disp awake) - Keep the macOS display awake
+
+Usage:
+  disp wake [duration] [options]
+  disp wake [options] -- <command> [args...]
+
+Options:
+  -d, -f, --for, --duration <dur>  Keep awake for <dur> (e.g. 8h, 30m, 1h30m).
+  -w, --pid <pid>                  Keep awake until process <pid> exits.
+      --display-only               Prevent display idle sleep only (-d); omit -i.
+  -s, --ac-system                  Also block system sleep on AC power (-s).
+  -m, --disk                       Also block disk idle sleep (-m).
+      --no-wake-pulse              Skip initial 1s UserIsActive wake pulse.
+  -q, --quiet                      Suppress startup and completion messages.
+  -h, --help                       Show this help and exit.
+
+Notes:
+  <duration>, --pid <pid>, and `-- <command>` are mutually exclusive.
+  Timed runs block directly on `caffeinate -t` with zero shell polling.
+
+Examples:
+  disp wake 8h                     Stay awake for 8 hours and exit cleanly.
+  disp awake 1h30m                 Same subcommand via `awake` alias.
+  disp wake --pid 12345            Stay awake while PID 12345 is running.
+  disp wake -- ./long_build.sh     Stay awake for the duration of a command.
+EOF
+}
+
+print_sleep_help() {
+  cat <<'EOF'
+disp sleep - Keep the macOS display asleep while the Mac keeps running
+
+Usage:
+  disp sleep [duration] [options]
+
+Options:
+  -d, -f, --for, --duration <dur>  Stop keeping asleep after <dur> (e.g. 8h).
+  -g, --grace, -t, --timeout <dur> Quit window after wake before re-sleeping
+                                   (default: 10s).
+  -p, --poll <secs>                HID idle poll interval in seconds (default: 2).
+  -r, --resleep-interval <dur>     Heartbeat re-sleep interval to counter apps
+                                   holding assertions (default: 30s).
+  -k, --keep-awake                 Block system idle sleep (caffeinate -i) so
+                                   ONLY the display sleeps.
+      --idle-resleep               Re-sleep only after <grace> continuous
+                                   seconds of inactivity instead of fixed timer.
+  -1, --once                       Put display to sleep once and exit (`disp off`).
+  -q, --quiet                      Suppress status lines.
+  -h, --help                       Show this help and exit.
+
+Examples:
+  disp sleep                       Keep display asleep until Ctrl-C on wake.
+  disp sleep 8h -k                 Keep screen off & Mac awake for 8 hours.
+  disp sleep -g 5s                 Snappier 5-second quit window.
+  disp sleep --idle-resleep        Never re-sleep mid-activity.
+  disp sleep --once                Sleep display once and exit immediately.
+EOF
+}
+
+print_off_help() {
+  cat <<'EOF'
+disp off - Put the macOS display to sleep once and exit
+
+Usage:
+  disp off [options]
+
+Options:
+  -q, --quiet   Suppress confirmation line.
+  -h, --help    Show this help and exit.
+EOF
+}
+
+print_status_help() {
+  cat <<'EOF'
+disp status - Show macOS display timers, idle time, and power assertions
+
+Usage:
+  disp status [options]
+
+Options:
+  -h, --help    Show this help and exit.
+EOF
+}
+
+# ============================================================================
+# macOS Hardware / Power Helpers
+# ============================================================================
+
+# Echo integer seconds since last keyboard/mouse input via HIDIdleTime (ns).
+# Echoes 99999 on parse failure so callers treat "unknown" as deeply idle.
+hid_idle_seconds() {
+  local line="" ns=""
+  line="$(ioreg -c IOHIDSystem 2>/dev/null | grep -m1 '"HIDIdleTime"')"
+  ns="${line##*= }"
+  ns="${ns//[^0-9]/}"
+  if [[ -z "$ns" ]]; then
+    echo 99999
+    return
+  fi
+  echo $((ns / 1000000000))
+}
+
+# List process names asserting PreventUserIdleDisplaySleep, excluding our child.
+conflicting_display_assertions() {
+  local pid="" name=""
+  pmset -g assertions 2>/dev/null \
+    | grep -E '(PreventUserIdleDisplaySleep|NoDisplaySleepAssertion) named:' \
+    | sed -E 's/^[[:space:]]*pid ([0-9]+)\((.+)\): \[.*/\1 \2/' \
+    | while read -r pid name; do
+      [[ "$pid" == "$CAFFEINATE_PID" ]] && continue
+      echo "$name"
+    done \
+    | sort -u
+}
+
+kill_caffeinate_child() {
+  if [[ -n "$CAFFEINATE_PID" ]]; then
+    kill "$CAFFEINATE_PID" 2>/dev/null || true
+    wait "$CAFFEINATE_PID" 2>/dev/null || true
+    CAFFEINATE_PID=""
+  fi
+}
+
+# ============================================================================
+# Subcommand: wake / awake
+# ============================================================================
+
+on_wake_signal() {
+  kill_caffeinate_child
+  ((QUIET)) || say_color GREEN "Stopped. Display will behave normally."
+  exit 0
+}
+
+cmd_wake() {
+  local positional_dur="" flag_dur="" wait_pid=""
+  local display_only=0 ac_system=0 disk_awake=0 wake_pulse=1
+  local duration_secs=0
+  local -a wrap_cmd=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        print_wake_help
+        exit 0
+        ;;
+      -d | -f | --for | --duration)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        [[ -z "$flag_dur" ]] || die MISUSE "Duration flag specified more than once"
+        flag_dur="$2"
+        shift 2
+        ;;
+      -w | --pid)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        require_uint "$2" "$1"
+        ((10#$2 > 0)) || die MISUSE "Invalid PID for $1: '$2'"
+        wait_pid="$((10#$2))"
+        shift 2
+        ;;
+      --display-only)
+        display_only=1
+        shift
+        ;;
+      -s | --ac-system)
+        ac_system=1
+        shift
+        ;;
+      -m | --disk)
+        disk_awake=1
+        shift
+        ;;
+      --no-wake-pulse)
+        wake_pulse=0
+        shift
+        ;;
+      -q | --quiet)
+        QUIET=1
+        shift
+        ;;
+      --)
+        shift
+        (($# > 0)) || die MISUSE "Missing command after '--'"
+        wrap_cmd=("$@")
+        break
+        ;;
+      -*)
+        die MISUSE "Unknown option for wake: $1"
+        ;;
+      *)
+        if [[ -z "$positional_dur" ]]; then
+          positional_dur="$1"
+          shift
+        else
+          die MISUSE "Unexpected argument: '$1' (pass '--' before a command to wrap)"
+        fi
+        ;;
+    esac
+  done
+
+  if [[ -n "$positional_dur" && -n "$flag_dur" ]]; then
+    die MISUSE "Duration specified twice ('${positional_dur}' and '${flag_dur}')"
+  fi
+
+  local raw_dur="${positional_dur:-$flag_dur}"
+  if [[ -n "$raw_dur" ]]; then
+    parse_duration "$raw_dur" "duration" 0
+    duration_secs=$REPLY
+  fi
+
+  local modes=0
+  ((duration_secs > 0)) && ((modes++))
+  [[ -n "$wait_pid" ]] && ((modes++))
+  ((${#wrap_cmd[@]} > 0)) && ((modes++))
+  if ((modes > 1)); then
+    die MISUSE "Choose only one of <duration>, --pid <pid>, or -- <command>"
+  fi
+
+  require_macos
+  command_exists caffeinate || die DEPENDENCY_ERROR "caffeinate not found"
+
+  if [[ -n "$wait_pid" ]] && ! kill -0 "$wait_pid" 2>/dev/null; then
+    die STATE_ERROR "Process ${wait_pid} is not running"
+  fi
+
+  # Pulse UserIsActive for 1s to turn on a dimmed/asleep display immediately,
+  # avoiding `caffeinate -u`'s built-in 5-second default timeout quirk.
+  if ((wake_pulse)); then
+    caffeinate -u -t 1 >/dev/null 2>&1 || true
+  fi
+
+  local -a caff_args=(-d)
+  ((!display_only)) && caff_args+=(-i)
+  ((ac_system)) && caff_args+=(-s)
+  ((disk_awake)) && caff_args+=(-m)
+
+  if ((${#wrap_cmd[@]} > 0)); then
+    ((QUIET)) || say_color CYAN "Display awake while running: ${wrap_cmd[*]}"
+    caffeinate "${caff_args[@]}" -- "${wrap_cmd[@]}"
+    local rc=$?
+    ((QUIET)) || say_color GREEN "Command finished (exit ${rc}). Display will behave normally."
+    exit "$rc"
+  fi
+
+  trap on_wake_signal INT TERM
+
+  if ((duration_secs > 0)); then
+    format_duration "$duration_secs"
+    local human_dur="$REPLY"
+    format_end_time $((EPOCHSECONDS + duration_secs)) "$duration_secs"
+    local end_at="$REPLY"
+    ((QUIET)) || say_color CYAN \
+      "Display awake for ${human_dur} (until ${end_at}) - Ctrl-C to stop."
+    caffeinate "${caff_args[@]}" -t "$duration_secs" &
+    CAFFEINATE_PID=$!
+    wait "$CAFFEINATE_PID" 2>/dev/null || true
+    CAFFEINATE_PID=""
+    ((QUIET)) || say_color GREEN \
+      "Finished (${human_dur} elapsed). Display will behave normally."
+  elif [[ -n "$wait_pid" ]]; then
+    ((QUIET)) || say_color CYAN \
+      "Display awake while PID ${wait_pid} is running - Ctrl-C to stop."
+    caffeinate "${caff_args[@]}" -w "$wait_pid" &
+    CAFFEINATE_PID=$!
+    wait "$CAFFEINATE_PID" 2>/dev/null || true
+    CAFFEINATE_PID=""
+    ((QUIET)) || say_color GREEN \
+      "PID ${wait_pid} exited. Display will behave normally."
+  else
+    ((QUIET)) || say_color CYAN "Display awake - Ctrl-C to stop."
+    caffeinate "${caff_args[@]}" -w $$ &
+    CAFFEINATE_PID=$!
+    wait "$CAFFEINATE_PID" 2>/dev/null || true
+    CAFFEINATE_PID=""
+    ((QUIET)) || say_color GREEN "Stopped. Display will behave normally."
+  fi
+}
+
+# ============================================================================
+# Subcommand: off
+# ============================================================================
+
+cmd_off_exec() {
+  require_macos
+  command_exists pmset || die DEPENDENCY_ERROR "pmset not found"
+  pmset displaysleepnow
+  ((QUIET)) || say_color CYAN "Display put to sleep."
+  exit 0
+}
+
+cmd_off() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        print_off_help
+        exit 0
+        ;;
+      -q | --quiet)
+        QUIET=1
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die MISUSE "Unknown option for off: $1"
+        ;;
+      *)
+        die MISUSE "Unexpected argument for off: $1"
+        ;;
+    esac
+  done
+  (($# == 0)) || die MISUSE "Unexpected argument for off: $1"
+  cmd_off_exec
+}
+
+# ============================================================================
+# Subcommand: sleep
+# ============================================================================
+
+SLEEP_GRACE=10
+SLEEP_POLL=2
+SLEEP_RESLEEP_INTERVAL=30
+SLEEP_AWAKE_THRESHOLD=3
+SLEEP_IDLE_RESLEEP=0
+SLEEP_KEEP_AWAKE=0
+SLEEP_DEADLINE=0
+SLEEP_HUMAN_DUR=""
+
+on_sleep_signal() {
+  [[ -t 1 ]] && print -n "\r\033[K"
+  kill_caffeinate_child
+  ((QUIET)) || say_color GREEN "Stopped. Display will behave normally."
+  exit 0
+}
+
+finish_sleep_deadline() {
+  [[ -t 1 ]] && print -n "\r\033[K"
+  kill_caffeinate_child
+  ((QUIET)) || say_color GREEN \
+    "Finished (${SLEEP_HUMAN_DUR} elapsed). Display will behave normally."
+  exit 0
+}
+
+start_sleep_caffeinate() {
+  ((SLEEP_KEEP_AWAKE)) || return 0
+  if ! command_exists caffeinate; then
+    WARN "caffeinate not found; system may idle-sleep"
+    return 0
+  fi
+  caffeinate -i -w $$ &
+  CAFFEINATE_PID=$!
+}
+
+countdown_resleep() {
+  local secs="$1" r=0
+  for ((r = secs; r > 0; r--)); do
+    if ((SLEEP_DEADLINE > 0 && EPOCHSECONDS >= SLEEP_DEADLINE)); then
+      finish_sleep_deadline
+    fi
+    if ((!QUIET)) && [[ -t 1 ]]; then
+      print -n "\r${YELLOW}Display woke - re-sleeping in ${r}s (Ctrl-C to quit)${NC}\033[K"
+    fi
+    sleep 1
+  done
+  [[ -t 1 ]] && print -n "\r\033[K"
+}
+
+grace_idle() {
+  local idle=0 step=0 rem=0
+  while :; do
+    if ((SLEEP_DEADLINE > 0 && EPOCHSECONDS >= SLEEP_DEADLINE)); then
+      finish_sleep_deadline
+    fi
+    idle="$(hid_idle_seconds)"
+    if ((idle >= SLEEP_GRACE)); then
+      [[ -t 1 ]] && print -n "\r\033[K"
+      return
+    fi
+    if ((!QUIET)) && [[ -t 1 ]]; then
+      print -n "\r${YELLOW}Display woke - re-sleeping after ${SLEEP_GRACE}s idle"
+      print -n " (idle=${idle}s, Ctrl-C to quit)${NC}\033[K"
+    fi
+    step=$SLEEP_POLL
+    if ((SLEEP_DEADLINE > 0)); then
+      rem=$((SLEEP_DEADLINE - EPOCHSECONDS))
+      ((rem <= 0)) && finish_sleep_deadline
+      ((step > rem)) && step=$rem
+    fi
+    sleep "$step"
+  done
+}
+
+cmd_sleep() {
+  local positional_dur="" flag_dur="" once_only=0 duration_secs=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        print_sleep_help
+        exit 0
+        ;;
+      -d | -f | --for | --duration)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        [[ -z "$flag_dur" ]] || die MISUSE "Duration flag specified more than once"
+        flag_dur="$2"
+        shift 2
+        ;;
+      -g | --grace | -t | --timeout)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        parse_duration "$2" "$1" 1
+        SLEEP_GRACE=$REPLY
+        shift 2
+        ;;
+      -p | --poll)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        require_uint "$2" "$1"
+        SLEEP_POLL=$((10#$2))
+        shift 2
+        ;;
+      -r | --resleep-interval)
+        [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
+        parse_duration "$2" "$1" 0
+        SLEEP_RESLEEP_INTERVAL=$REPLY
+        shift 2
+        ;;
+      -k | --keep-awake)
+        SLEEP_KEEP_AWAKE=1
+        shift
+        ;;
+      --idle-resleep)
+        SLEEP_IDLE_RESLEEP=1
+        shift
+        ;;
+      -1 | --once)
+        once_only=1
+        shift
+        ;;
+      -q | --quiet)
+        QUIET=1
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die MISUSE "Unknown option for sleep: $1"
+        ;;
+      *)
+        if [[ -z "$positional_dur" ]]; then
+          positional_dur="$1"
+          shift
+        else
+          die MISUSE "Unexpected argument for sleep: $1"
+        fi
+        ;;
+    esac
+  done
+  (($# == 0)) || die MISUSE "Unexpected argument for sleep: $1"
+
+  if [[ -n "$positional_dur" && -n "$flag_dur" ]]; then
+    die MISUSE "Duration specified twice ('${positional_dur}' and '${flag_dur}')"
+  fi
+
+  local raw_dur="${positional_dur:-$flag_dur}"
+  if [[ -n "$raw_dur" ]]; then
+    parse_duration "$raw_dur" "duration" 0
+    duration_secs=$REPLY
+  fi
+
+  if ((once_only && duration_secs > 0)); then
+    die MISUSE "Cannot combine --once with a duration"
+  fi
+  ((SLEEP_POLL >= 1)) || die MISUSE "--poll must be at least 1 second"
+
+  if ((once_only)); then
+    cmd_off_exec
+  fi
+
+  require_macos
+  command_exists pmset || die DEPENDENCY_ERROR "pmset not found"
+  command_exists ioreg || die DEPENDENCY_ERROR "ioreg not found"
+
+  start_sleep_caffeinate
+
+  local conflicts=""
+  conflicts="$(conflicting_display_assertions)"
+  if [[ -n "$conflicts" ]]; then
+    WARN "Apps preventing display sleep (may fight this tool): ${conflicts//$'\n'/, }"
+    WARN "Heartbeat re-sleep every ${SLEEP_RESLEEP_INTERVAL}s will counteract them."
+  fi
+
+  trap on_sleep_signal INT TERM
+
+  if ((duration_secs > 0)); then
+    SLEEP_DEADLINE=$((EPOCHSECONDS + duration_secs))
+    format_duration "$duration_secs"
+    SLEEP_HUMAN_DUR="$REPLY"
+    format_end_time "$SLEEP_DEADLINE" "$duration_secs"
+    local end_at="$REPLY"
+    if ((!QUIET)); then
+      say_color CYAN \
+        "disp sleep running for ${SLEEP_HUMAN_DUR} (until ${end_at}) - Ctrl-C to quit."
+    fi
+  else
+    ((QUIET)) || say_color CYAN "disp sleep running - Ctrl-C to quit."
+  fi
+  if ((!QUIET && SLEEP_KEEP_AWAKE)); then
+    say_color CYAN "Keeping the Mac awake (system idle sleep blocked)."
+  fi
+
+  local last_sleep=0 woke=0 idle=0 now=0 step=0 rem=0
+  while :; do
+    if ((SLEEP_DEADLINE > 0 && EPOCHSECONDS >= SLEEP_DEADLINE)); then
+      finish_sleep_deadline
+    fi
+
+    pmset displaysleepnow
+    ((QUIET)) || say_color CYAN "Display asleep."
+    last_sleep=$EPOCHSECONDS
+    woke=0
+
+    while ((!woke)); do
+      step=$SLEEP_POLL
+      if ((SLEEP_DEADLINE > 0)); then
+        rem=$((SLEEP_DEADLINE - EPOCHSECONDS))
+        ((rem <= 0)) && finish_sleep_deadline
+        ((step > rem)) && step=$rem
+      fi
+      sleep "$step"
+
+      if ((SLEEP_DEADLINE > 0 && EPOCHSECONDS >= SLEEP_DEADLINE)); then
+        finish_sleep_deadline
+      fi
+
+      idle="$(hid_idle_seconds)"
+      now=$EPOCHSECONDS
+
+      if ((now - last_sleep >= SLEEP_RESLEEP_INTERVAL)); then
+        pmset displaysleepnow
+        last_sleep=$now
+      fi
+
+      if ((idle < SLEEP_AWAKE_THRESHOLD && now - last_sleep > SLEEP_AWAKE_THRESHOLD)); then
+        woke=1
+      fi
+    done
+
+    if ((SLEEP_IDLE_RESLEEP)); then
+      grace_idle
+    else
+      countdown_resleep "$SLEEP_GRACE"
+    fi
+  done
+}
+
+# ============================================================================
+# Subcommand: status
+# ============================================================================
+
+# Extract active assertions matching an ERE assertion type from `pmset -g assertions`.
+extract_assertions() {
+  local raw="$1" kind="$2"
+  print -r -- "$raw" \
+    | grep -E "${kind} named:" \
+    | sed -E 's/^[[:space:]]*pid ([0-9]+)\((.+)\): \[[^]]*\][^"]*"([^"]*)".*/pid \1 (\2) "\3"/'
+}
+
+cmd_status() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        print_status_help
+        exit 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die MISUSE "Unknown option for status: $1"
+        ;;
+      *)
+        die MISUSE "Unexpected argument for status: $1"
+        ;;
+    esac
+  done
+  (($# == 0)) || die MISUSE "Unexpected argument for status: $1"
+
+  require_macos
+  command_exists pmset || die DEPENDENCY_ERROR "pmset not found"
+
+  local pm_cfg="" disp_timer="" sys_timer="" idle_str="unknown"
+  pm_cfg="$(pmset -g 2>/dev/null)"
+  disp_timer="$(print -r -- "$pm_cfg" | awk '$1 == "displaysleep" { print $2; exit }')"
+  sys_timer="$(print -r -- "$pm_cfg" | awk '$1 == "sleep" { print $2; exit }')"
+
+  if command_exists ioreg; then
+    local idle_val=""
+    idle_val="$(hid_idle_seconds)"
+    if [[ "$idle_val" != "99999" ]]; then
+      format_duration "$idle_val"
+      idle_str="$REPLY"
+    fi
+  fi
+
+  local assertions="" disp_blockers="" sys_blockers="" line=""
+  assertions="$(pmset -g assertions 2>/dev/null)"
+  disp_blockers="$(extract_assertions "$assertions" \
+    "(PreventUserIdleDisplaySleep|NoDisplaySleepAssertion)")"
+  sys_blockers="$(extract_assertions "$assertions" \
+    "(PreventUserIdleSystemSleep|PreventSystemSleep)")"
+
+  say_color CYAN "Display Power Status"
+  print -r -- "  Display sleep timer : ${disp_timer:-unknown}${disp_timer:+ min}"
+  print -r -- "  System sleep timer  : ${sys_timer:-unknown}${sys_timer:+ min}"
+  print -r -- "  HID idle time       : ${idle_str}"
+
+  if [[ -n "$disp_blockers" ]]; then
+    say_color YELLOW "  Display held awake by:"
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && print -r -- "    - ${line}"
+    done <<<"$disp_blockers"
+  else
+    say_color GREEN "  Display assertions  : none (display can idle-sleep)"
+  fi
+
+  if [[ -n "$sys_blockers" ]]; then
+    say_color YELLOW "  System held awake by:"
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && print -r -- "    - ${line}"
+    done <<<"$sys_blockers"
+  else
+    print -r -- "  System assertions   : none"
+  fi
+}
+
+# ============================================================================
+# Top-Level Dispatcher
+# ============================================================================
+
+main() {
+  local subcmd=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        print_main_help
+        exit 0
+        ;;
+      -q | --quiet)
+        QUIET=1
+        shift
+        ;;
+      -*)
+        die MISUSE "Unknown global option: $1 (try 'disp --help')"
+        ;;
+      *)
+        subcmd="$1"
+        shift
+        break
+        ;;
+    esac
+  done
+
+  if [[ -z "$subcmd" ]]; then
+    print_main_help >&2
+    exit "${EXIT_CODES[MISUSE]}"
+  fi
+
+  case "$subcmd" in
+    wake | awake)
+      cmd_wake "$@"
+      ;;
+    sleep)
+      cmd_sleep "$@"
+      ;;
+    off)
+      cmd_off "$@"
+      ;;
+    status)
+      cmd_status "$@"
+      ;;
+    help)
+      case "${1:-}" in
+        "") print_main_help ;;
+        wake | awake) print_wake_help ;;
+        sleep) print_sleep_help ;;
+        off) print_off_help ;;
+        status) print_status_help ;;
+        *) die MISUSE "Unknown subcommand for help: '$1'" ;;
+      esac
+      exit 0
+      ;;
+    *)
+      die MISUSE "Unknown subcommand: '${subcmd}' (expected: wake, sleep, off, status)"
+      ;;
+  esac
+}
+
+main "$@"

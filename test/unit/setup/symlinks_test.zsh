@@ -212,6 +212,39 @@ it "should support force mode to overwrite without backup" && {
   fi
 }
 
+# Test: Prune stale script symlinks in ~/.local/bin without touching third-party links
+it "should prune broken dotfiles script symlinks in ~/.local/bin" && {
+  local test_home="$TEST_TMP_DIR/test_stale_scripts"
+  mkdir -p "$test_home/.local/bin" "$test_home/external"
+  echo "keep" >"$test_home/external/tool"
+
+  export HOME="$test_home"
+
+  # Broken symlink into $DOTFILES_DIR/src/scripts/ (simulates retired displaysleep)
+  ln -s "$DOTFILES_DIR/src/scripts/retired-nonexistent-script" \
+    "$test_home/.local/bin/retired-nonexistent-script"
+  # External symlink (must NOT be removed even if broken)
+  ln -s "/nonexistent/external-tool" "$test_home/.local/bin/external-broken"
+  ln -s "$test_home/external/tool" "$test_home/.local/bin/external-valid"
+
+  # Dry-run must leave the stale symlink untouched
+  run_symlinks --dry-run >/dev/null 2>&1 || true
+  if [[ ! -L "$test_home/.local/bin/retired-nonexistent-script" ]]; then
+    fail "Dry run should not delete stale script symlink"
+  else
+    # Real run should prune stale dotfiles script link, link disp, and keep external links
+    run_symlinks >/dev/null 2>&1 || true
+    if [[ ! -L "$test_home/.local/bin/retired-nonexistent-script" ]] \
+      && [[ -L "$test_home/.local/bin/disp" ]] \
+      && [[ -L "$test_home/.local/bin/external-broken" ]] \
+      && [[ -L "$test_home/.local/bin/external-valid" ]]; then
+      pass "Stale dotfiles script symlink pruned and external links preserved"
+    else
+      fail "Stale script cleanup or external link preservation failed"
+    fi
+  fi
+}
+
 # Run tests
 run_tests
 exit $?

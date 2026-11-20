@@ -1,0 +1,94 @@
+#compdef disp
+
+# Zsh completion for disp (unified macOS display sleep and wake utility)
+
+_disp_durations() {
+  local -a presets=(
+    '15m:15 minutes'
+    '30m:30 minutes'
+    '1h:1 hour'
+    '1h30m:1 hour 30 minutes'
+    '2h:2 hours'
+    '4h:4 hours'
+    '8h:8 hours'
+    '12h:12 hours'
+    '1d:1 day'
+  )
+  _describe -t durations 'duration' presets
+}
+
+_disp_subcommands() {
+  local -a subcmds=(
+    'wake:Keep the display awake (indefinitely, timed, or per-PID/command)'
+    'awake:Alias for wake'
+    'sleep:Keep the display asleep while the Mac keeps running'
+    'off:Put the display to sleep once and exit immediately'
+    'status:Show display/system sleep timers, idle time, and assertions'
+    'help:Show help for disp or a subcommand'
+  )
+  _describe -t commands 'disp subcommand' subcmds
+}
+
+_disp() {
+  local curcontext="$curcontext" state line
+  typeset -A opt_args
+
+  local dur_spec='(-d -f --for --duration)'{-d,-f,--for,--duration}
+  local grace_spec='(-g --grace -t --timeout)'{-g,--grace,-t,--timeout}
+  local resleep_spec='(-r --resleep-interval)'{-r,--resleep-interval}
+
+  _arguments -C \
+    '(-h --help)'{-h,--help}'[Show help message]' \
+    '(-q --quiet)'{-q,--quiet}'[Suppress status output]' \
+    '1: :_disp_subcommands' \
+    '*::arg:->subcmd_args' \
+    && return 0
+
+  case "$state" in
+    subcmd_args)
+      case "${line[1]}" in
+        wake | awake)
+          _arguments \
+            '(-h --help)'{-h,--help}'[Show help for wake]' \
+            "${dur_spec}"'[Duration to keep awake]:duration:_disp_durations' \
+            '(-w --pid)'{-w,--pid}'[Keep awake until PID exits]:process ID:_pids' \
+            '--display-only[Prevent display idle sleep only (-d)]' \
+            '(-s --ac-system)'{-s,--ac-system}'[Also block system sleep on AC power (-s)]' \
+            '(-m --disk)'{-m,--disk}'[Also block disk idle sleep (-m)]' \
+            '--no-wake-pulse[Skip initial 1s UserIsActive wake pulse]' \
+            '(-q --quiet)'{-q,--quiet}'[Suppress status output]' \
+            '1:duration:_disp_durations' \
+            '*:::command:_normal'
+          ;;
+        sleep)
+          _arguments \
+            '(-h --help)'{-h,--help}'[Show help for sleep]' \
+            "${dur_spec}"'[Stop keeping asleep after duration]:duration:_disp_durations' \
+            "${grace_spec}"'[Quit window after wake]:grace:(3s 5s 10s 15s 30s)' \
+            '(-p --poll)'{-p,--poll}'[HID idle poll interval in seconds]:seconds:(1 2 5)' \
+            "${resleep_spec}"'[Heartbeat re-sleep interval]:interval:(15s 30s 1m 2m)' \
+            '(-k --keep-awake)'{-k,--keep-awake}'[Keep the Mac awake while display sleeps]' \
+            '--idle-resleep[Re-sleep only after continuous idle period]' \
+            '(-1 --once)'{-1,--once}'[Put display to sleep once and exit]' \
+            '(-q --quiet)'{-q,--quiet}'[Suppress status output]' \
+            '1:duration:_disp_durations'
+          ;;
+        off)
+          _arguments \
+            '(-h --help)'{-h,--help}'[Show help for off]' \
+            '(-q --quiet)'{-q,--quiet}'[Suppress confirmation output]'
+          ;;
+        status)
+          _arguments \
+            '(-h --help)'{-h,--help}'[Show help for status]'
+          ;;
+        help)
+          _arguments \
+            '1:subcommand:(wake awake sleep off status)'
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_disp "$@"

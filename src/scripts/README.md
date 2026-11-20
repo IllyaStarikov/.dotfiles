@@ -19,7 +19,7 @@ Custom productivity tools that automate daily development tasks.
 | **nvim-debug**       | Neovim diagnostic tool                   | `nvim-debug`          |
 | **validate-configs** | Config standards validation              | `validate-configs`    |
 | **cortex**           | Local AI assistant wrapper               | `cortex`              |
-| **displaysleep**     | Keep the display asleep (macOS)          | `displaysleep`        |
+| **disp**             | Display sleep & wake control (macOS)     | `disp wake 8h`        |
 | **common.sh**        | Compatibility wrapper around src/lib/    | Sourced by scripts    |
 
 ## Key Features
@@ -69,21 +69,25 @@ tmux-utils memory      # Memory usage
 
 Smart icons, real-time monitoring, optimized for tmux status bar.
 
-### displaysleep - Keep the Display Asleep (macOS)
+### disp - Display Sleep & Wake Control (macOS)
 
 ```bash
-displaysleep                 # Keep the screen off (10s quit window)
-displaysleep -t 5            # Shorter quit window
-displaysleep -k              # Also keep the Mac awake (only the screen sleeps)
-displaysleep --idle-resleep  # Don't slam the screen off during active use
+disp wake 8h                 # Keep display awake for 8 hours, then stop
+disp wake -- make -j8 test   # Keep display awake until a command finishes
+disp wake --pid 48210        # Keep display awake while PID 48210 runs
+disp sleep                   # Keep screen off in a loop (10s quit window)
+disp sleep 8h -k             # Keep only the display asleep for 8 hours
+disp off                     # Put display to sleep once and exit immediately
+disp status                  # Show power timers, idle time, and assertions
 ```
 
-Loops `pmset displaysleepnow` and watches `HIDIdleTime` so the display stays
-dark while the Mac keeps working. When you wake the screen, a countdown gives
-you a window to quit (Ctrl-C) before it sleeps again. A heartbeat re-sleep
-(every 30s) plus a startup warning handle apps (Theine, video players) that
-otherwise keep the display on. By default the Mac follows its normal power
-settings; `--keep-awake` blocks system idle sleep so only the display sleeps.
+Unified display power CLI (`wake`/`awake`, `sleep`, `off`, `status`) that avoids
+shadowing ImageMagick's `display` or GNU `screen`. `disp wake` pulses a 1s
+`UserIsActive` assertion to wake dimmed screens and blocks directly on
+`caffeinate` with zero shell polling. `disp sleep` loops `pmset displaysleepnow`
+and watches `HIDIdleTime` with a wake countdown (or `--idle-resleep`), optional
+`--keep-awake`, and a 30s heartbeat re-sleep. Both accept human durations (`45s`,
+`30m`, `8h`, `1h30m`, `1.5h`) positionally or via `-d`/`-f`/`--for`.
 
 ## Quick Start
 
@@ -121,6 +125,6 @@ extract archive.tar.gz # Extract files
 
 ```bash
 ./test/runner.zsh unit/scripts/fixy
-./test/runner.zsh unit/scripts/displaysleep_test.zsh
+./test/runner.zsh --unit disp_test.zsh
 ./test/runner.zsh functional/scripts
 ```

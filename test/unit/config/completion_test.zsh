@@ -136,6 +136,26 @@ else
   fail "bashcompinit should be enabled"
 fi
 
+test_case "Custom completion files (_theme, _disp) exist and have valid zsh syntax"
+custom_completions=("_theme" "_disp")
+completions_ok=true
+for comp_file in "${custom_completions[@]}"; do
+  comp_path="$ZSH_DIR/completions/$comp_file"
+  if [[ ! -f "$comp_path" ]]; then
+    fail "Missing completion file: $comp_file"
+    completions_ok=false
+  elif ! head -n1 "$comp_path" | grep -q "^#compdef "; then
+    fail "Missing #compdef header in: $comp_file"
+    completions_ok=false
+  elif ! zsh -n "$comp_path" 2>/dev/null; then
+    fail "Syntax error in completion file: $comp_file"
+    completions_ok=false
+  fi
+done
+if $completions_ok; then
+  pass
+fi
+
 # =============================================================================
 # PLUGIN LOADING
 # =============================================================================

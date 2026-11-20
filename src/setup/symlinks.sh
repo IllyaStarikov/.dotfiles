@@ -291,6 +291,18 @@ main() {
 
   # Scripts
   mkdir -p "$HOME/.local/bin"
+  local existing_link="" existing_target=""
+  for existing_link in "$HOME/.local/bin"/*(N@); do
+    existing_target="$(readlink "$existing_link")"
+    if [[ "$existing_target" == "$DOTFILES_DIR/src/scripts/"* && ! -e "$existing_link" ]]; then
+      if $DRY_RUN; then
+        warn "    [DRY RUN] Would remove stale script symlink: $existing_link"
+      else
+        rm -f "$existing_link" \
+          && info "    ✓ Removed stale script symlink: $(basename "$existing_link")"
+      fi
+    fi
+  done
   for script in "$DOTFILES_DIR/src/scripts"/*; do
     [[ -f "$script" ]] || continue
     name=$(basename "$script")
