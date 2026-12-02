@@ -1285,9 +1285,10 @@ require("lazy").setup({
     end,
   },
 
-  -- AI Code Companion
+  -- AI Code Companion (requires Neovim 0.12+)
   {
     "olimorris/codecompanion.nvim",
+    enabled = vim.fn.has("nvim-0.12") == 1,
     dependencies = {
       "nvim-lua/plenary.nvim",
       "nvim-treesitter/nvim-treesitter",
