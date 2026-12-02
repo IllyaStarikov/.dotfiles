@@ -133,7 +133,6 @@ local function setup_lsp()
         "rust_analyzer", -- Rust
         -- "solargraph", -- Ruby (commented out - install via gem install solargraph instead)
         -- sourcekit removed - not available in Mason, configured separately below
-        "sqlls", -- SQL
         "taplo", -- TOML
         "texlab", -- LaTeX
         "ts_ls", -- TypeScript/JavaScript
@@ -593,10 +592,6 @@ local function setup_lsp()
           enableWarnings = true,
         },
       },
-    },
-    sqlls = {
-      cmd = { "sql-language-server", "up", "--method", "stdio" },
-      filetypes = { "sql", "mysql", "postgresql" },
     },
     -- sourcekit must be installed via Xcode, not Mason
     -- Only configure if on macOS with Xcode installed
