@@ -15,10 +15,35 @@ return {
     "/google/bin/releases/cider/ciderlsp/ciderlsp",
     "--tooltag=nvim-lsp",
     "--noforward_sync_responses",
-    "--request_options=" .. table.concat(ciderlsp_settings, ",")
+    "--request_options=" .. table.concat(ciderlsp_settings, ","),
   },
   -- Languages supported by CiderLSP, see go/ciderlsp.
-  filetypes = { "borg", "bzl", "c", "cpp", "cs", "dart", "gcl", "go", "googlesql", "graphql", "java", "kotlin", "markdown", "mlir", "ncl", "objc", "patchpanel", "proto", "python", "qflow", "soy", "swift", "textpb", "typescript" },
+  filetypes = {
+    "borg",
+    "bzl",
+    "c",
+    "cpp",
+    "cs",
+    "dart",
+    "gcl",
+    "go",
+    "googlesql",
+    "graphql",
+    "java",
+    "kotlin",
+    "markdown",
+    "mlir",
+    "ncl",
+    "objc",
+    "patchpanel",
+    "proto",
+    "python",
+    "qflow",
+    "soy",
+    "swift",
+    "textpb",
+    "typescript",
+  },
   -- Optimistically assume any file under /google is a CiderLSP project.
   root_dir = function(bufnr, cb)
     local fname = vim.api.nvim_buf_get_name(bufnr)
