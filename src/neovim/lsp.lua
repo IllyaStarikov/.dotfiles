@@ -611,6 +611,15 @@ local function setup_lsp()
   vim.lsp.config("*", {
     capabilities = capabilities,
     on_attach = on_attach,
+
+    -- Bound the exit path. The default (false) means Nvim sends "shutdown"
+    -- and then NEVER force-stops a server that ignores it; vim.lsp's
+    -- VimLeavePre handler sits in vim.wait() draining whatever that server
+    -- keeps sending, and Neovim never exits. A wedged server did exactly
+    -- this once and grew the process to 31GB over 36 days before it was
+    -- killed by hand. A number gives the server that many ms to shut down
+    -- gracefully, then hard-terminates it. See :h vim.lsp.ClientConfig.
+    exit_timeout = 500,
   })
 
   -- Setup all configured servers (skip if work override is active)
