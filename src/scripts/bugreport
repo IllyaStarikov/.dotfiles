@@ -1475,10 +1475,10 @@ collect_logs() {
         while IFS= read -r line; do sanitize "$line"; done < ~/.local/share/nvim/tree-sitter.log > "$REPORT_DIR/logs/tree-sitter.log" 2>/dev/null
     fi
 
-    # nvim-debug script log (written by src/scripts/nvim-debug). /tmp is
-    # shared: only read a regular file we own, never a planted symlink that
-    # would pull an arbitrary readable file (e.g. ~/.ssh keys) into the report.
-    local nvim_debug_log="/tmp/nvim-debug.log"
+    # nvim-debug script log (written by src/scripts/nvim-debug to the per-user
+    # state dir). Still only read a regular file we own, never a symlink that
+    # could pull an arbitrary readable file (e.g. ~/.ssh keys) into the report.
+    local nvim_debug_log="${XDG_STATE_HOME:-$HOME/.local/state}/nvim-debug.log"
     if [[ -f "$nvim_debug_log" && ! -L "$nvim_debug_log" && -O "$nvim_debug_log" ]]; then
         log DEBUG "Found nvim-debug log"
         sanitize < "$nvim_debug_log" > "$REPORT_DIR/logs/nvim-debug.log" 2>/dev/null

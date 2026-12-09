@@ -77,6 +77,21 @@ it "should get colors from the shared library" && {
   fi
 }
 
+it "should keep its log out of shared /tmp, at the path bugreport reads" && {
+  # A fixed /tmp path is a symlink-clobber target (another local user can
+  # plant it); the log lives in the per-user state dir, and bugreport must
+  # collect it from that same place.
+  local state_log='${XDG_STATE_HOME:-$HOME/.local/state}/nvim-debug.log'
+  local bugreport="$DOTFILES_DIR/src/scripts/bugreport"
+  if ! grep -q '/tmp/nvim-debug' "$NVIM_DEBUG" "$bugreport" \
+    && grep -qF "$state_log" "$NVIM_DEBUG" \
+    && grep -qF "$state_log" "$bugreport"; then
+    pass
+  else
+    fail "nvim-debug log must use $state_log in both nvim-debug and bugreport"
+  fi
+}
+
 cleanup_test
 
 # Return success

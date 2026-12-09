@@ -22,6 +22,10 @@ set -euo pipefail
 
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly DOTFILES_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
+# Per-user state dir, NOT shared /tmp: a fixed /tmp path lets another local
+# user pre-plant a symlink there, and `: >` / `nvim -V9` would then truncate
+# and overwrite whatever file it points to. bugreport reads the same path.
+readonly LOG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/nvim-debug.log"
 
 # Load library (provides colors: $RED, $GREEN, $YELLOW, $BLUE, $BOLD, $NC)
 source "${DOTFILES_DIR}/src/lib/init.zsh"
@@ -46,7 +50,7 @@ ${BOLD}OPTIONS:${NC}
 
 ${BOLD}DESCRIPTION:${NC}
     Launches Neovim with verbose debug logging (-V9).
-    Log file: /tmp/nvim-debug.log
+    Log file: $LOG_FILE
 
     When run without options, starts an interactive Neovim session
     with full debug output captured to the log file.
@@ -65,7 +69,8 @@ EOF
 # Launch Neovim with verbose debug logging
 #######################################
 launch_debug_nvim() {
-    local log_file="/tmp/nvim-debug.log"
+    local log_file="$LOG_FILE"
+    mkdir -p "${log_file:h}"
 
     echo "${BOLD}=== Launching Neovim with Debug Logging ===${NC}"
     echo "${BLUE}Log file:${NC} $log_file"
