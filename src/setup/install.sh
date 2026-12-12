@@ -720,7 +720,11 @@ install_linux_packages() {
         # For Ubuntu/Debian - install from GitHub releases
         local lazygit_api_url
         lazygit_api_url=$(get_config "urls.json" ".apis.lazygit_releases" "https://api.github.com/repos/jesseduffield/lazygit/releases/latest")
-        LAZYGIT_VERSION=$(curl -sf "$lazygit_api_url" | jq -r '.tag_name' | sed 's/v//')
+        # `|| LAZYGIT_VERSION=""`: under set -euo pipefail a failed curl (e.g. the
+        # GitHub API rate-limiting a shared CI runner) would otherwise exit the
+        # whole script here instead of reaching the skip-with-warning below.
+        LAZYGIT_VERSION=$(curl -sf "$lazygit_api_url" | jq -r '.tag_name' | sed 's/v//') \
+          || LAZYGIT_VERSION=""
         if [[ -z "$LAZYGIT_VERSION" || "$LAZYGIT_VERSION" == "null" ]]; then
           warning "Could not fetch lazygit version (GitHub API rate limit?), skipping"
         else

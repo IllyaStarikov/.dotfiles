@@ -55,5 +55,29 @@ it "should detect operating system" && {
   assert_contains "$script_content" "linux"
 }
 
+# Test: Network lookups must not abort the script. install.sh runs under
+# `set -euo pipefail`, so `VAR=$(curl ... | ...)` exits the whole script when
+# curl fails (e.g. the GitHub API rate-limiting a shared CI runner) and the
+# "could not fetch, skipping" fallback right below it never runs. This made the
+# scheduled Docker e2e job fail intermittently on "Installing lazygit...".
+it "should guard curl pipeline assignments against set -e aborts" && {
+  local install_sh="$DOTFILES_DIR/src/setup/install.sh" unguarded
+  # Guarded = `||` on the same line, or on the next line after a `\` continuation.
+  unguarded=$(awk '
+    /^[[:space:]]*(local )?[A-Za-z_]+=\$\(curl[^)]*\|/ {
+      line = $0; n = NR
+      if (line ~ /\|\|/) next
+      if (line ~ /\\$/ && (getline nxt) > 0 && nxt ~ /^[[:space:]]*\|\|/) next
+      print n ": " line
+    }' "$install_sh" 2>/dev/null)
+  if [[ ! -f "$install_sh" ]]; then
+    fail "install.sh not found at $install_sh"
+  elif [[ -z "$unguarded" ]]; then
+    pass
+  else
+    fail "Unguarded curl pipeline (add '|| VAR=\"\"'): $unguarded"
+  fi
+}
+
 # Run tests
 run_tests
