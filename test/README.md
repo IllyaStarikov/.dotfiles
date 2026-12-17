@@ -108,6 +108,12 @@ or `switch-theme.sh` MUST sandbox `HOME` (and `XDG_CONFIG_HOME` where read)
 into `$TEST_TMP_DIR` first - never point them at the real home directory.
 `symlinks.sh` deletes and recreates `~/.config/nvim` on real runs.
 
+Before running `theme` or `switch-theme.sh`, call `sandbox_theme` (in
+`lib/test_helpers.zsh`). Sandboxing `HOME` is not enough for these: they also
+reload the running tmux server and recolor the terminal the tests run in.
+`unit/config/theme_isolation_test.zsh` checks that nothing leaks; add any new
+test file that switches themes to its list.
+
 ## Adding New Tests
 
 Create a new test file in the appropriate category:

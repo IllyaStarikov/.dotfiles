@@ -145,8 +145,8 @@ test_theme() {
   local script="${SCRIPTS_DIR}/theme"
 
   test_case "theme: Can switch themes"
-  # Try to get current theme or switch
-  output=$(_run "${script}" | head -5 || true)
+  # With no argument this really switches the theme
+  output=$(sandbox_theme; _run "${script}" | head -5 || true)
 
   # Should either show current theme or switch
   if [[ "${output}" == *"theme"* ]] || [[ "${output}" == *"Theme"* ]] || [[ "${output}" == *"tokyonight"* ]]; then

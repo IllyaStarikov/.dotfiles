@@ -188,6 +188,8 @@ EXAMPLES:
 ENVIRONMENT VARIABLES:
     THEME_LIGHT         Default light theme used by 'theme light' and --auto
     THEME_DARK          Default dark theme used by 'theme dark' and --auto
+    THEME_TTY           Send terminal colors here instead of the current
+                        terminal (tests use /dev/null)
     DEBUG=1             Print extra diagnostic output
     VERBOSE=1           Print each file written during the switch
 
@@ -508,7 +510,9 @@ set_terminal_colors() {
 
   # Determine output target: prefer stdout if it's a TTY, else try /dev/tty
   local tty_target=""
-  if [[ -t 1 ]]; then
+  if [[ -n "${THEME_TTY:-}" ]]; then
+    tty_target="$THEME_TTY"
+  elif [[ -t 1 ]]; then
     tty_target="/dev/stdout"
   elif { echo -n "" > /dev/tty; } 2>/dev/null; then
     tty_target="/dev/tty"
@@ -927,7 +931,7 @@ update_wezterm_theme() {
   # STEP 1: Update theme.lua file (wezterm.lua imports this for colors)
   local theme_dir="$(get_theme_path "$THEME")"
   local wezterm_theme_src="$theme_dir/wezterm.lua"
-  local wezterm_config_dir="$HOME/.config/wezterm"
+  local wezterm_config_dir="$WEZTERM_DIR"
   local wezterm_theme_dest="$wezterm_config_dir/theme.lua"
   local wezterm_main_config="$wezterm_config_dir/wezterm.lua"
 
@@ -945,7 +949,9 @@ update_wezterm_theme() {
 
   # Determine TTY target
   local tty_target=""
-  if [[ -t 1 ]]; then
+  if [[ -n "${THEME_TTY:-}" ]]; then
+    tty_target="$THEME_TTY"
+  elif [[ -t 1 ]]; then
     tty_target="/dev/stdout"
   elif { echo -n "" > /dev/tty; } 2>/dev/null; then
     tty_target="/dev/tty"

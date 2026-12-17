@@ -118,6 +118,19 @@ setup_test() {
   mkdir -p "$TEST_TMP_DIR"
 }
 
+# Keep theme switches away from the user's live setup. Call this before running
+# `theme` or switch-theme.sh. A temporary XDG_CONFIG_HOME alone is not enough:
+# the switcher also reloads the running tmux server and recolors the terminal.
+sandbox_theme() {
+  export HOME="$TEST_TMP_DIR/theme_home"
+  export XDG_CONFIG_HOME="$HOME/.config"
+  export XDG_CACHE_HOME="$HOME/.cache"
+  export TMUX_TMPDIR="$HOME"  # no server here, so there is nothing to reload
+  export THEME_TTY=/dev/null
+  unset TMUX TMUX_PANE
+  mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+}
+
 # Run a command with timeout
 run_with_timeout() {
   local timeout="$1"

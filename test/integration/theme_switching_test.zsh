@@ -11,6 +11,7 @@ source "$TEST_DIR/lib/test_helpers.zsh"
 describe "Theme switching integration tests"
 
 setup_test
+sandbox_theme
 TEST_HOME="$TEST_TMP_DIR/home"
 mkdir -p "$TEST_HOME/.config"/{alacritty,tmux,theme,wezterm,kitty}
 

@@ -14,6 +14,8 @@ source "$TEST_DIR/lib/test_helpers.zsh"
 # Test suite for theme
 describe "switch-theme.sh theme switching system"
 
+sandbox_theme
+
 # Test: Script exists and is executable
 it "should exist and be executable" && {
   local script_path="$DOTFILES_DIR/src/theme/switch-theme.sh"
