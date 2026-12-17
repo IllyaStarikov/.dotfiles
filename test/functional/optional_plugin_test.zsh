@@ -16,11 +16,15 @@ export XDG_CONFIG_HOME="$test_dir/config"
 export XDG_STATE_HOME="$test_dir/state"
 export XDG_CACHE_HOME="$test_dir/cache"
 
-# Symlink the entire src/neovim directory to ~/.config/nvim, matching
-# the local install (src/setup/symlinks.sh:229) so package paths and
-# subdirectories (core/, keymaps/, plugins/) all resolve.
+# Copy the entire src/neovim directory to ~/.config/nvim so package paths
+# and subdirectories (core/, keymaps/, plugins/) all resolve. The local
+# install symlinks it, but `Lazy! sync` updates lazy-lock.json in the config
+# directory, and through a symlink that would be the repo's own lock file.
 mkdir -p "$XDG_CONFIG_HOME"
-ln -sfn "${DOTFILES_DIR}/src/neovim" "$XDG_CONFIG_HOME/nvim"
+cp -R "${DOTFILES_DIR}/src/neovim" "$XDG_CONFIG_HOME/nvim"
+
+lock_file="${DOTFILES_DIR}/src/neovim/lazy-lock.json"
+lock_before="$(cksum <"$lock_file")"
 
 echo "Installing plugins..."
 
@@ -56,5 +60,12 @@ fi
 
 # Cleanup
 rm -rf "$test_dir"
+
+if [[ "$(cksum <"$lock_file")" == "$lock_before" ]]; then
+  echo "✓ Repo lock file unchanged"
+else
+  echo "✗ Test modified $lock_file"
+  exit 1
+fi
 
 echo "Plugin test completed successfully!"
