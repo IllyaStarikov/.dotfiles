@@ -1,0 +1,8 @@
+# GitHub Pages (Jekyll) settings for this repo's site.
+#
+# The styleguide submodule's stylesheet (styleguide/assets/css/style.scss)
+# imports partials such as primer-dark from its own _sass folder. Jekyll only
+# searches the site's _sass and the theme's, so add that folder to the path.
+sass:
+  load_paths:
+    - styleguide/_sass
