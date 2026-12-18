@@ -1,0 +1,16 @@
+#compdef wifi-debug
+
+# Zsh completion for wifi-debug (read and test the current Wi-Fi)
+
+_wifi-debug() {
+  _arguments \
+    '(- *)'{-h,--help}'[Show help message]' \
+    '--minutes[Watch the Wi-Fi this much longer]:minutes:(5 10 30 60)' \
+    '--peer[Computer running "wifi-debug serve"]:IP address:_hosts' \
+    '(--internet-speed)--lan-only[Send nothing past the router]' \
+    '(--lan-only)--internet-speed[Also measure internet speed through Apple]' \
+    '--sudo[Ask for your password to add firewall and driver data]' \
+    '1:command:((serve\:"Be the far end of the speed test"))'
+}
+
+_wifi-debug "$@"

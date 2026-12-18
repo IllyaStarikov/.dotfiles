@@ -20,6 +20,7 @@ Custom productivity tools that automate daily development tasks.
 | **validate-configs** | Config standards validation              | `validate-configs`    |
 | **cortex**           | Local AI assistant wrapper               | `cortex`              |
 | **disp**             | Display sleep & wake control (macOS)     | `disp wake 8h`        |
+| **wifi-debug**       | Read and test the current Wi-Fi (macOS)  | `wifi-debug`          |
 | **common.sh**        | Compatibility wrapper around src/lib/    | Sourced by scripts    |
 
 ## Key Features
@@ -89,6 +90,31 @@ and watches `HIDIdleTime` with a wake countdown (or `--idle-resleep`), optional
 `--keep-awake`, and a 30s heartbeat re-sleep. Both accept human durations (`45s`,
 `30m`, `8h`, `1h30m`, `1.5h`) positionally or via `-d`/`-f`/`--for`.
 
+### wifi-debug - Read and Test the Current Wi-Fi (macOS)
+
+```bash
+wifi-debug                        # Test the Wi-Fi this Mac is on (about a minute)
+wifi-debug --minutes 10           # Watch longer, for problems that come and go
+wifi-debug --sudo                 # Add firewall, driver and address-handshake data
+wifi-debug serve                  # On a second computer: be the speed test's far end
+wifi-debug --peer 192.168.50.20   # Separate upload and download to that computer
+```
+
+One pass, no questions. It prints the connection details (addresses, router, DNS, channel,
+signal, VPN), tests each hop (radio, address, router, modem, internet, DNS, web) and names the
+nearest thing that fails. It works without internet, so run it on the broken Wi-Fi itself.
+
+- Output: `${XDG_STATE_HOME:-~/.local/state}/wifi-debug/<time>/`, newest linked as `latest`.
+  It holds IP and MAC addresses, so treat it as private.
+- Needs only python3 and built-in macOS tools. macOS hides the network's name from scripts.
+- The speed test is full-size pings between the Mac and the router, so it is a floor on the
+  rate in both directions at once. Use `serve`/`--peer` for upload and download separately.
+- Nothing is uploaded. It does ping 1.1.1.1 and 8.8.8.8, look up a few names and load
+  captive.apple.com; `--lan-only` skips those. `--internet-speed` (off by default) uses Apple's
+  servers.
+- With a VPN on, ordinary checks go through the tunnel even when tied to the Wi-Fi interface.
+  Only `traceroute -i` and questions to the router itself skip it.
+
 ## Quick Start
 
 ```bash
@@ -126,5 +152,6 @@ extract archive.tar.gz # Extract files
 ```bash
 ./test/runner.zsh unit/scripts/fixy
 ./test/runner.zsh --unit disp_test.zsh
+./test/runner.zsh --unit wifi_debug_test.zsh
 ./test/runner.zsh functional/scripts
 ```

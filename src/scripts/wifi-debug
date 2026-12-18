@@ -1,0 +1,1627 @@
+#!/usr/bin/env python3
+"""wifi-debug - Read everything about the current Wi-Fi and test every hop (macOS).
+
+DESCRIPTION:
+  One command, one pass, about a minute. It tests whatever Wi-Fi this Mac is on, asks
+  nothing, prints the report and saves it. It reads the connection details (addresses,
+  router, DNS, channel, signal, VPN), then tests each hop: radio, address, router, modem,
+  internet, names and web pages. It works without internet, so run it on a broken Wi-Fi.
+
+  Only built-in macOS tools and the Python standard library are used. The speed test
+  runs between this Mac and the router and never leaves the house. What does leave is
+  what `ping` would send: pings and traceroutes to 1.1.1.1 and 8.8.8.8, a few DNS
+  lookups (one returns this connection's public IP), and the small captive.apple.com
+  page macOS itself loads on every join. --lan-only turns those off too. Results are
+  never uploaded anywhere.
+
+USAGE:
+  wifi-debug                    # Test the Wi-Fi this Mac is on
+  wifi-debug --minutes 10       # Watch longer, for problems that come and go
+  wifi-debug --sudo             # Add firewall, driver and address-handshake data
+  wifi-debug serve              # On a second computer: be the speed test's far end
+  wifi-debug --peer 192.168.50.20   # Separate upload and download to that computer
+
+OUTPUT:
+  ${XDG_STATE_HOME:-~/.local/state}/wifi-debug/<time>/ (newest is also "latest"):
+    summary.md      the report that was printed
+    results.json    every measurement
+    pings.tsv, radio.tsv, timeline.tsv, history.tsv, events.txt, system-log.txt.gz, raw/
+
+Style Guide: https://google.github.io/styleguide/pyguide.html
+"""
+
+import argparse
+import concurrent.futures as futures
+import contextlib
+import datetime as dt
+import errno
+import gzip
+import ipaddress
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+INTERNET = {"1.1.1.1": "1.1.1.1", "8.8.8.8": "8.8.8.8"}
+MODEM_IP = "192.168.100.1"  # Where nearly every cable modem answers
+DNS_NAMES = ("apple.com", "cloudflare.com", "wikipedia.org")
+WEB_CHECK = "captive.apple.com/hotspot-detect.html"
+PEER_PORT = 52017
+PEER_SECONDS = 6
+
+# Darwin socket constants that Python's socket module does not export.
+SO_TRAFFIC_CLASS = 0x1086
+TC_NORMAL = 0  # What web pages and downloads use
+TC_PRIORITY = 900  # What Apple's ping uses; it can skip past a stuck normal queue
+
+PING_EVERY = 0.2
+LOST_AFTER = 3.0
+
+# One JSON line per second from CoreWLAN. Names are hidden from scripts by macOS.
+RADIO_JS = """
+ObjC.import('CoreWLAN'); ObjC.import('Foundation');
+const out = $.NSFileHandle.fileHandleWithStandardOutput;
+while (true) {
+  const i = $.CWWiFiClient.sharedWiFiClient.interface, c = i.wlanChannel, n = c.isNil();
+  out.writeData($(JSON.stringify({power: i.powerOn, rssi: +i.rssiValue,
+    noise: +i.noiseMeasurement, rate: +i.transmitRate, phy: +i.activePHYMode,
+    security: +i.security,
+    channel: n ? 0 : +c.channelNumber, width: n ? 0 : +c.channelWidth,
+    band: n ? 0 : +c.channelBand}) + "\\n").dataUsingEncoding(4));
+  delay(1);
+}
+"""
+WIDTHS = {1: 20, 2: 40, 3: 80, 4: 160}
+BANDS = {1: "2.4 GHz", 2: "5 GHz", 3: "6 GHz"}
+STANDARDS = {1: "802.11a", 2: "802.11b", 3: "802.11g", 4: "Wi-Fi 4", 5: "Wi-Fi 5"}
+STANDARDS.update({6: "Wi-Fi 6", 7: "Wi-Fi 7"})
+SECURITY = {0: "no password", 1: "WEP", 2: "WPA", 3: "WPA/WPA2", 4: "WPA2", 11: "WPA3"}
+SECURITY.update({9: "WPA2 Enterprise", 12: "WPA3 Enterprise", 13: "WPA2/WPA3"})
+HISTORY_HOURS = 12
+
+LOG_PREDICATE = (
+    'process == "airportd" OR subsystem == "com.apple.IPConfiguration" OR '
+    'process == "nesessionmanager" OR process == "symptomsd" OR '
+    '(process == "configd" AND (eventMessage CONTAINS "network changed" OR '
+    'eventMessage CONTAINS[c] "captive")) OR '
+    '(process == "kernel" AND (sender CONTAINS "BCMWLAN" OR sender CONTAINS "IO80211")) OR '
+    '(process == "mDNSResponder" AND messageType >= 16)'
+)
+HISTORY_PREDICATE = (
+    '(process == "airportd" AND eventMessage CONTAINS "LQM: rssi") OR '
+    '(process == "nesessionmanager" AND eventMessage CONTAINS "status changed to") OR '
+    '(process == "configd" AND (eventMessage CONTAINS "network changed" OR '
+    '(subsystem == "com.apple.IPConfiguration" AND (eventMessage CONTAINS " link " OR '
+    'eventMessage CONTAINS "netmask"))))'
+)
+KEY_EVENTS = re.compile(
+    r"DHCP \w+: (INIT|SELECT|BOUND|REQUEST|setting|removing|status|switched|.*(conflict|timed out))"
+    r"|link (IN)?ACTIVE|link address changed|IPMonitor\] network changed|No lease"
+    r"|Datapath timeout|DNSFailureSymptom|[Cc]aptive|status changed to"
+    r"|(?i:deauth|disassoc|auth\w* fail|join\w* fail|assoc\w* fail|beacon lost|roam\w* fail)"
+)
+
+SNAPSHOT = {
+    "macos": "sw_vers",
+    "uptime": "/usr/bin/uptime",
+    "ifconfig": "/sbin/ifconfig -a",
+    "wifi-summary": "/usr/sbin/ipconfig getsummary {iface}",
+    "dhcp-lease": "/usr/sbin/ipconfig getpacket {iface}",
+    "dhcpv6-lease": "/usr/sbin/ipconfig getv6packet {iface}",
+    "routes": "/usr/sbin/netstat -rn",
+    "route-internet": "/sbin/route -n get 1.1.1.1",
+    "arp": "/usr/sbin/arp -an",
+    "ndp": "/usr/sbin/ndp -an",
+    "ipv6-routers": "/usr/sbin/ndp -rn",
+    "dns-config": "/usr/sbin/scutil --dns",
+    "network-info": "/usr/sbin/scutil --nwi",
+    "vpn-list": "/usr/sbin/scutil --nc list",
+    "proxy": "/usr/sbin/scutil --proxy",
+    "service-order": "/usr/sbin/networksetup -listnetworkserviceorder",
+    "wifi-dns-override": "/usr/sbin/networksetup -getdnsservers Wi-Fi",
+    "interface-errors": "/usr/sbin/netstat -I {iface} -bd",
+    "protocol-stats": "/usr/sbin/netstat -s",
+    "system-extensions": "/usr/bin/systemextensionsctl list",
+    "firewall": "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate",
+    "power": "/usr/bin/pmset -g",
+    "top-talkers": "/usr/bin/nettop -P -d -x -L 2 -s 5 -J bytes_in,bytes_out",
+}
+ROOT_SNAPSHOT = {
+    "root-wdutil": "/usr/bin/wdutil info",
+    "root-pf-rules": "/sbin/pfctl -s rules",
+    "root-pf-info": "/sbin/pfctl -s info",
+    "root-pf-anchors": "/sbin/pfctl -v -s Anchors",
+}
+
+
+# ============================================================================
+# Small helpers
+# ============================================================================
+
+
+def say(text="", color=""):
+    """Print a progress line, colored only on a terminal."""
+    codes = {"bold": "1", "red": "31", "green": "32", "yellow": "33", "cyan": "36"}
+    if color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+        text = f"\033[{codes[color]}m{text}\033[0m"
+    print(text, flush=True)
+
+
+def run(cmd, timeout=15):
+    """Run a command and return (exit code, combined output). Never raises."""
+    argv = cmd.split() if isinstance(cmd, str) else cmd
+    try:
+        p = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+        )
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as e:
+        return 124, (e.stdout or b"").decode("utf-8", "replace") + f"\n[stopped after {timeout}s]"
+    except OSError as e:
+        return 127, f"[could not run: {e}]"
+
+
+def clock(epoch=None):
+    return dt.datetime.fromtimestamp(epoch or time.time()).strftime("%H:%M:%S")
+
+
+def percentile(values, q):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, int(len(ordered) * q))], 1)
+
+
+def is_private(ip):
+    """True for home, carrier-NAT and link-local addresses."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")
+
+
+def error_name(exc):
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "no answer"
+    return os.strerror(exc.errno) if getattr(exc, "errno", None) else str(exc) or "error"
+
+
+def wifi_interface():
+    out = run("/usr/sbin/networksetup -listallhardwareports")[1]
+    m = re.search(r"Hardware Port: Wi-Fi\nDevice: (\w+)", out)
+    return m.group(1) if m else "en0"
+
+
+# ============================================================================
+# Connection state
+# ============================================================================
+
+
+def net_state(iface):
+    """Describe the Wi-Fi connection as this Mac sees it right now."""
+    out = run(["/sbin/ifconfig", iface], 5)[1]
+    ipv4 = re.search(r"inet ([\d.]+) netmask 0x([0-9a-f]{8})", out)
+    mac = re.search(r"ether ([0-9a-f:]+)", out)
+    v6 = [a for a in re.findall(r"inet6 ([0-9a-f:]+)", out) if a[0] in "23"]
+    state = {
+        "active": "status: active" in out,
+        "mac": mac.group(1) if mac else "",
+        "ip": ipv4.group(1) if ipv4 else "",
+        "prefix": bin(int(ipv4.group(2), 16)).count("1") if ipv4 else 0,
+        "ipv6": v6,
+        "router": "",
+        "dhcp_server": "",
+        "router_mac": "",
+    }
+    if ipv4:
+        for key, option in (("router", "router"), ("dhcp_server", "server_identifier")):
+            code, value = run(["/usr/sbin/ipconfig", "getoption", iface, option], 5)
+            state[key] = value.strip() if code == 0 else ""
+    if state["router"]:
+        m = re.search(
+            r" at ([0-9a-f:]{11,17}) ", run(["/usr/sbin/arp", "-n", state["router"]], 5)[1]
+        )
+        state["router_mac"] = m.group(1) if m else ""
+    m = re.search(r"interface: (\w+)", run("/sbin/route -n get 1.1.1.1", 5)[1])
+    state["internet_via"] = m.group(1) if m else ""
+    return state
+
+
+def is_hotspot(state, iface):
+    """Apple hotspots always hand out 172.20.10.x; others are marked as metered."""
+    if state["router"].startswith("172.20.10."):
+        return True
+    return "IsExpensive : TRUE" in run(["/usr/sbin/ipconfig", "getsummary", iface], 5)[1]
+
+
+def vpn_name(state):
+    """Name of the VPN carrying internet traffic, or "" when there is none."""
+    if not state["internet_via"].startswith(("utun", "ipsec", "ppp")):
+        return ""
+    listing = run("/usr/sbin/scutil --nc list", 5)[1]
+    names = re.findall(r'\((?:Connected|Connecting|Disconnecting)\).*?"([^"]+)"', listing)
+    return names[0] if names else f"VPN on {state['internet_via']}"
+
+
+def has_address(state):
+    return bool(state["ip"]) and not state["ip"].startswith("169.254.") and bool(state["router"])
+
+
+class Session:
+    """Output folder plus the recorders that run for the whole session."""
+
+    def __init__(self, iface, root):
+        base = os.path.join(
+            os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "wifi-debug"
+        )
+        self.dir = os.path.join(base, dt.datetime.now().strftime("%Y-%m-%d_%H%M%S"))
+        os.makedirs(os.path.join(self.dir, "raw"), mode=0o700)
+        latest = os.path.join(base, "latest")
+        if os.path.islink(latest):
+            os.unlink(latest)
+        if not os.path.exists(latest):
+            os.symlink(os.path.basename(self.dir), latest)
+        self.iface = iface
+        self.root = root
+        self.started = time.time()
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.radio = []  # (epoch, dict)
+        self.changes = []  # (epoch, field, old, new)
+        self.procs = []
+        self.threads = []
+
+    def path(self, *parts):
+        return os.path.join(self.dir, *parts)
+
+    def write(self, name, text):
+        with open(self.path(name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def append(self, name, *fields):
+        with self.lock, open(self.path(name), "a", encoding="utf-8") as f:
+            f.write("\t".join(str(x) for x in fields) + "\n")
+
+    def start(self):
+        """Keep the Mac awake and start the background recorders."""
+        self.procs.append(subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]))
+        for target in (self._watch_state, self._watch_radio):
+            t = threading.Thread(target=target, daemon=True)
+            t.start()
+            self.threads.append(t)
+        if self.root:
+            self._start_capture()
+
+    def close(self):
+        self.stop.set()
+        for p in self.procs:
+            if p.stdin:
+                with contextlib.suppress(OSError):
+                    p.stdin.close()  # Tells the root helper to stop tcpdump
+            else:
+                p.terminate()
+        for p in self.procs:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(timeout=3)
+        for t in self.threads:
+            t.join(timeout=3)
+
+    def _watch_state(self):
+        """Log every change of address, router or route, once a second."""
+        last = {}
+        while not self.stop.is_set():
+            now, state = time.time(), net_state(self.iface)
+            for key, value in state.items():
+                if last and last[key] != value:
+                    self.changes.append((now, key, last[key], value))
+                if not last or last[key] != value:
+                    self.append("timeline.tsv", f"{now:.1f}", clock(now), key, value or "-")
+            last = state
+            self.stop.wait(1)
+
+    def _watch_radio(self):
+        p = subprocess.Popen(
+            ["/usr/bin/osascript", "-l", "JavaScript", "-e", RADIO_JS],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.procs.append(p)
+        assert p.stdout is not None
+        for line in p.stdout:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            now = time.time()
+            r["width"] = WIDTHS.get(r["width"], 0)
+            r["band"] = BANDS.get(r["band"], "?")
+            self.radio.append((now, r))
+            fields = [r[k] for k in ("rssi", "noise", "rate", "channel", "width", "band")]
+            self.append("radio.tsv", f"{now:.1f}", clock(now), *fields)
+
+    def _start_capture(self):
+        """Capture address assignment traffic only (ARP, DHCP, IPv6 setup), not browsing."""
+        script = (
+            '/usr/sbin/tcpdump -i "$1" -n -U -w - "arp or icmp6 or udp port 67 or udp port 68"'
+            " 2>/dev/null & t=$!; read -r _; kill $t"
+        )
+        with open(self.path("raw", "addressing.pcap"), "wb") as f:
+            self.procs.append(
+                subprocess.Popen(
+                    ["/usr/bin/sudo", "-n", "/bin/sh", "-c", script, "wifi-debug", self.iface],
+                    stdin=subprocess.PIPE,
+                    stdout=f,
+                    stderr=subprocess.DEVNULL,
+                )
+            )
+
+        def keep_sudo():
+            while not self.stop.wait(60):
+                run("/usr/bin/sudo -n -v", 5)
+
+        threading.Thread(target=keep_sudo, daemon=True).start()
+
+
+# ============================================================================
+# Pings and the router-only speed test
+# ============================================================================
+
+
+def echo_request(ident, seq, size):
+    """ICMP echo request with a zero payload, so the checksum is only the header's."""
+    total = 0x0800 + ident + seq
+    total = (total >> 16) + (total & 0xFFFF)
+    return struct.pack("!BBHHH", 8, 0, ~(total + (total >> 16)) & 0xFFFF, ident, seq) + bytes(size)
+
+
+def parse_echo_reply(data):
+    """Return (ident, seq) for an echo reply, else None. macOS includes the IP header."""
+    start = (data[0] & 0x0F) * 4 if data and data[0] >> 4 == 4 else 0
+    if len(data) < start + 8 or data[start] != 0:
+        return None
+    return struct.unpack("!HH", data[start + 4 : start + 8])
+
+
+def icmp_socket(traffic_class=TC_NORMAL):
+    """ICMP socket that needs no root on macOS."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+    with contextlib.suppress(OSError):
+        s.setsockopt(socket.SOL_SOCKET, SO_TRAFFIC_CLASS, traffic_class)
+    s.setblocking(False)
+    return s
+
+
+class Pinger(threading.Thread):
+    """Ping several targets at once, five times a second, and keep every result."""
+
+    def __init__(self, targets, on_result=None, every=PING_EVERY):
+        super().__init__(daemon=True)
+        self.targets = targets  # name -> (ip, traffic class)
+        self.on_result = on_result
+        self.every = every
+        self.results = []  # (sent epoch, name, rtt ms | None when lost | error text)
+        self.done = threading.Event()
+        base = secrets.randbelow(0xF000)
+        self.idents = {name: base + i for i, name in enumerate(targets)}
+        self.names = {v: k for k, v in self.idents.items()}
+
+    def _record(self, sent, name, value):
+        self.results.append((sent, name, value))
+        if self.on_result:
+            self.on_result(sent, name, value)
+
+    def _open(self):
+        return {tc: icmp_socket(tc) for _, tc in self.targets.values()}
+
+    def run(self):
+        socks, pending, seq = self._open(), {}, 0
+        due = last_reply = time.monotonic()
+        stopping = None
+        while True:
+            now = time.monotonic()
+            if self.done.is_set() and stopping is None:
+                stopping = now + 1.0
+            if stopping and (now >= stopping or not pending):
+                break
+            if not stopping and now >= due:
+                due = now + self.every if now - due > 1 else due + self.every
+                seq = (seq + 1) & 0xFFFF
+                for name, (ip, tc) in self.targets.items():
+                    try:
+                        socks[tc].sendto(echo_request(self.idents[name], seq, 56), (ip, 0))
+                        pending[(self.idents[name], seq)] = (now, time.time())
+                    except OSError as e:
+                        self._record(time.time(), name, error_name(e))
+            wait = max(0.0, min(0.05, due - time.monotonic()))
+            for s in select.select(list(socks.values()), [], [], wait)[0]:
+                with contextlib.suppress(OSError):
+                    while True:
+                        key = parse_echo_reply(s.recv(2048))
+                        if key in pending:
+                            sent, wall = pending.pop(key)
+                            last_reply = time.monotonic()
+                            rtt = round((last_reply - sent) * 1000, 2)
+                            self._record(wall, self.names[key[0]], rtt)
+            now = time.monotonic()
+            for key in [k for k, (sent, _) in pending.items() if now - sent > LOST_AFTER]:
+                self._record(pending.pop(key)[1], self.names[key[0]], None)
+            if now - last_reply > LOST_AFTER + 1:
+                # A socket opened before a VPN or route change can stay dead forever.
+                for s in socks.values():
+                    s.close()
+                socks, last_reply = self._open(), now
+        for s in socks.values():
+            s.close()
+
+    def finish(self):
+        self.done.set()
+        self.join(timeout=5)
+        return self.results
+
+
+def ping_stats(results, name, start, end):
+    """Summarize one target over a time window."""
+    rows = sorted((t, v) for t, n, v in results if n == name and start <= t < end)
+    if not rows:
+        return None
+    good = [v for _, v in rows if isinstance(v, float)]
+    errors = sorted({v for _, v in rows if isinstance(v, str)})
+    longest, since = 0.0, None
+    for t, v in rows:
+        if isinstance(v, float):
+            since = None
+        else:
+            since = since or t
+            longest = max(longest, t - since + PING_EVERY)
+    return {
+        "sent": len(rows),
+        "loss": round(100 * (1 - len(good) / len(rows)), 1),
+        "p50": percentile(good, 0.5),
+        "p95": percentile(good, 0.95),
+        "max": percentile(good, 1.0),
+        "longest_outage_s": round(longest, 1),
+        "errors": errors,
+    }
+
+
+def router_speed(ip, step_seconds=2.0, size=1400):
+    """Push growing batches of full-size pings at the router and time what comes back.
+
+    Every ping goes up and comes back down, so the rate is what the Wi-Fi link carried
+    in each direction at the same time. It is a floor: the router may answer slowly.
+    """
+    steps, window, ident = [], 16, secrets.randbelow(0xFFFF)
+    s = icmp_socket()
+    with contextlib.suppress(OSError):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    seq = 0
+    while window <= 1024:
+        pending, rtts, lost, start = {}, [], 0, time.monotonic()
+        while time.monotonic() - start < step_seconds:
+            while len(pending) < window:
+                seq = (seq + 1) & 0xFFFF
+                try:
+                    s.sendto(echo_request(ident, seq, size), (ip, 0))
+                except OSError as e:
+                    if e.errno not in (errno.ENOBUFS, errno.EAGAIN):
+                        s.close()
+                        return {"mbps": 0, "steps": steps, "error": error_name(e)}
+                    break
+                pending[seq] = time.monotonic()
+            if select.select([s], [], [], 0.02)[0]:
+                with contextlib.suppress(OSError):
+                    for _ in range(256):
+                        key = parse_echo_reply(s.recv(2048))
+                        if key and key[0] == ident and key[1] in pending:
+                            rtts.append((time.monotonic() - pending.pop(key[1])) * 1000)
+            now = time.monotonic()
+            for q in [q for q, sent in pending.items() if now - sent > 1]:
+                del pending[q]
+                lost += 1
+        took = time.monotonic() - start
+        steps.append(
+            {
+                "in_flight": window,
+                "mbps": round(len(rtts) * (size + 28) * 8 / took / 1e6, 1),
+                "loss": round(100 * lost / max(1, lost + len(rtts)), 1),
+                "p50": percentile(rtts, 0.5),
+                "p95": percentile(rtts, 0.95),
+            }
+        )
+        if len(steps) > 2 and steps[-1]["mbps"] < 1.1 * max(x["mbps"] for x in steps[:-1]):
+            break
+        window *= 2
+    s.close()
+    return {"mbps": max(x["mbps"] for x in steps), "steps": steps}
+
+
+# ============================================================================
+# One-shot checks
+# ============================================================================
+
+
+def dns_addresses(data):
+    """IPv4 addresses in a DNS answer to a one-name question."""
+    found, count = [], struct.unpack("!H", data[6:8])[0]
+    with contextlib.suppress(IndexError, struct.error, ValueError):
+        at = data.index(0, 12) + 5  # Past the question
+        for _ in range(count):
+            while data[at] and data[at] < 0xC0:
+                at += data[at] + 1
+            at += 2 if data[at] else 1
+            kind, _, _, size = struct.unpack("!HHIH", data[at : at + 10])
+            at += 10
+            if kind == 1 and size == 4:
+                found.append(socket.inet_ntoa(data[at : at + 4]))
+            at += size
+    return found
+
+
+def dns_query(server, name, timeout=2.0, port=53):
+    """Look up an A record straight from one server, bypassing every cache on the Mac."""
+    txid = secrets.token_bytes(2)
+    labels = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+    query = txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + labels + b"\x00\x00\x01\x00\x01"
+    start = time.monotonic()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.connect((server, port))
+            s.send(query)
+            while True:
+                data = s.recv(2048)
+                if len(data) >= 12 and data[:2] == txid:
+                    break
+        except OSError as e:
+            return {"ok": False, "error": error_name(e)}
+    rcode = data[3] & 0x0F
+    # 3 means "no such name", which is still a working server.
+    ms = round((time.monotonic() - start) * 1000, 1)
+    return {"ok": rcode in (0, 3), "ms": ms, "rcode": rcode, "ips": dns_addresses(data)}
+
+
+def check_dns(servers):
+    """Ask each server for common names plus a made-up one that nothing has cached."""
+
+    def ask(server):
+        answers = [dns_query(server, n) for n in DNS_NAMES * 2]
+        # A router whose internet is down may answer every name with an address of its own.
+        # A real server finds public addresses for real names and none for a made-up one.
+        fresh = dns_query(server, f"wd-{secrets.token_hex(4)}.example.com")
+        answers.append(fresh)
+        times = [a["ms"] for a in answers if a["ok"]]
+        failed = [a for a in answers if not a["ok"]]
+        ips = sorted({ip for a in answers[:-1] for ip in a.get("ips", [])})
+        found_real = any(not is_private(ip) for ip in ips)
+        return {
+            "asked": len(answers),
+            "answered": len(times),
+            "fresh_ok": fresh["ok"] and not fresh.get("ips") and found_real,
+            "made_up_answer": fresh.get("ips", []),
+            "ips": ips,
+            "p50": percentile(times, 0.5),
+            "max": percentile(times, 1.0),
+            "errors": sorted({a.get("error") or f"rcode {a['rcode']}" for a in failed}),
+        }
+
+    with futures.ThreadPoolExecutor(max(1, len(servers))) as pool:
+        return dict(zip(servers, pool.map(ask, servers)))
+
+
+def system_nameservers():
+    found = re.findall(r"nameserver\[\d+\] : ([\d.]+)\s", run("/usr/sbin/scutil --dns", 5)[1])
+    return list(dict.fromkeys(found))
+
+
+def check_system_dns():
+    """Look a name up the way apps do: VPN, DNS profiles and all."""
+    start = time.monotonic()
+    out = run(["/usr/bin/dscacheutil", "-q", "host", "-a", "name", "wikipedia.org"], 8)[1]
+    return {"ok": "ip_address" in out, "ms": round((time.monotonic() - start) * 1000)}
+
+
+def check_public_ip():
+    """The address the internet sees, from a special name that 1.1.1.1 answers itself."""
+    argv = "/usr/bin/dig +short +time=2 +tries=1 @1.1.1.1 ch txt whoami.cloudflare"
+    m = re.search(r'"([0-9a-f.:]+)"', run(argv, 4)[1])
+    return m.group(1) if m else ""
+
+
+def read_lease(iface):
+    """What the router handed out over DHCP."""
+    packet = run(["/usr/sbin/ipconfig", "getpacket", iface], 5)[1]
+    hours = re.search(r"lease_time \(uint32\): 0x([0-9a-f]+)", packet)
+    dns = re.search(r"domain_name_server \(ip_mult\): \{(.*?)\}", packet)
+    return {
+        "hours": round(int(hours.group(1), 16) / 3600, 1) if hours else None,
+        "dns": dns.group(1).split(", ") if dns else [],
+    }
+
+
+def parse_nearby(text):
+    """Channels of the other networks in range, from system_profiler."""
+    others = text.partition("Other Local Wi-Fi Networks:")[2]
+    return [int(c) for c in re.findall(r"^\s+Channel: (\d+)", others, re.M)]
+
+
+def check_tcp(ip, port, timeout=4.0):
+    start = time.monotonic()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.connect((ip, port))
+            ms = round((time.monotonic() - start) * 1000, 1)
+            return {"ok": True, "ms": ms, "from": s.getsockname()[0]}
+        except OSError as e:
+            return {"ok": False, "error": error_name(e)}
+
+
+def check_web(scheme, family=""):
+    keys = ("http_code", "time_namelookup", "time_connect", "time_appconnect", "time_total")
+    fmt = "\n" + " ".join("%{" + k + "}" for k in keys) + " %{errormsg}"
+    argv = ["/usr/bin/curl", "-sS", "-m", "8", "-w", fmt, f"{scheme}://{WEB_CHECK}"]
+    out = run(argv + ([family] if family else []), 12)[1]
+    body, _, tail = out.rstrip().rpartition("\n")
+    fields = tail.split(" ", len(keys))
+    result = {"ok": "Success" in body, "raw": tail[:200]}
+    if len(fields) >= len(keys) and fields[0].isdigit():
+        result.update(dict(zip(keys, (float(x) for x in fields[: len(keys)]))))
+        result["error"] = fields[len(keys)].strip() if len(fields) > len(keys) else ""
+    return result
+
+
+def check_mtu(ip):
+    """Largest unfragmented packet that gets through (1500 is normal, VPNs use less)."""
+
+    def fits(total):
+        argv = ["/sbin/ping", "-D", "-s", str(total - 28), "-c", "3", "-i", "0.3", "-t", "3", ip]
+        return total if run(argv, 6)[0] == 0 else 0
+
+    with futures.ThreadPoolExecutor(5) as pool:
+        return max(pool.map(fits, (1500, 1492, 1420, 1380, 1280)))
+
+
+def check_trace(argv_extra):
+    out = run(["/usr/sbin/traceroute", "-n", "-q", "1", "-w", "1", "-m", "10", *argv_extra], 15)[1]
+    hops = re.findall(r"^\s*\d+\s+(\*|[\d.]+)(?:\s+([\d.]+) ms)?", out, re.M)
+    return [{"ip": ip, "ms": float(ms) if ms else None} for ip, ms in hops]
+
+
+def check_ipv6(state):
+    if not state["ipv6"]:
+        return {"has_address": False}
+    code, out = run("/sbin/ping6 -c 5 -i 0.3 2606:4700:4700::1111", 8)
+    return {
+        "has_address": True,
+        "ping_ok": code == 0,
+        "web": check_web("http", "-6"),
+        "raw": out[-200:],
+    }
+
+
+def check_natpmp(router):
+    """Ask the router how long it has been up and what its internet address is."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(1.5)
+        try:
+            s.connect((router, 5351))
+            s.send(b"\x00\x00")
+            data = s.recv(64)
+        except OSError as e:
+            return {"ok": False, "error": error_name(e)}
+    if len(data) < 12 or data[1] != 128:
+        return {"ok": False, "error": "unexpected answer"}
+    result, uptime = struct.unpack("!HI", data[2:8])
+    return {"ok": result == 0, "uptime_s": uptime, "external_ip": socket.inet_ntoa(data[8:12])}
+
+
+def find_gateways(local_ip, router, port=1900):
+    """Find devices that say they are routers (UPnP). Returns {ip: description URL}."""
+    found = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(0.3)
+        with contextlib.suppress(OSError):
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+        for version in (1, 2):
+            message = (
+                "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+                'MAN: "ssdp:discover"\r\nMX: 1\r\n'
+                f"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:{version}\r\n\r\n"
+            ).encode()
+            for target in ("239.255.255.250", router):
+                with contextlib.suppress(OSError):
+                    s.sendto(message, (target, port))
+        end = time.monotonic() + 2.5
+        while time.monotonic() < end:
+            with contextlib.suppress(OSError):
+                data, (ip, _) = s.recvfrom(4096)
+                location = gateway_location(data)
+                if location:
+                    found.setdefault(ip, location)
+    return found
+
+
+def gateway_location(reply):
+    """Description URL from an SSDP reply, only if the device says it is an internet gateway.
+
+    Some devices (a Philips Hue bridge, for one) answer every search with their own type.
+    """
+    if not re.search(rb"(?im)^(st|usn|nt):.*InternetGatewayDevice", reply):
+        return None
+    m = re.search(rb"(?im)^location:\s*(\S+)", reply)
+    return m.group(1).decode("ascii", "replace") if m else None
+
+
+class RouterInfo:
+    """Read-only questions to the router's UPnP service; needs no login."""
+
+    def __init__(self, router, url):
+        self.services = {}
+        if urllib.parse.urlsplit(url).hostname != router:
+            return  # Only ever talk to the router itself
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with contextlib.suppress(OSError, ValueError):
+            with self.opener.open(url, timeout=3) as r:
+                xml = r.read(300_000).decode("utf-8", "replace")
+            for block in re.findall(r"<service>(.*?)</service>", xml, re.S):
+                kind = re.search(r"<serviceType>(.*?)</serviceType>", block, re.S)
+                control = re.search(r"<controlURL>(.*?)</controlURL>", block, re.S)
+                if kind and control:
+                    target = urllib.parse.urljoin(url, control.group(1).strip())
+                    if urllib.parse.urlsplit(target).hostname == router:
+                        self.services[kind.group(1).strip()] = target
+
+    def ask(self, service, action):
+        """Call one Get* action and return its values."""
+        for kind, url in self.services.items():
+            if f":{service}:" not in kind:
+                continue
+            body = (
+                '<?xml version="1.0"?><s:Envelope '
+                'xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                f'<u:{action} xmlns:u="{kind}"></u:{action}></s:Body></s:Envelope>'
+            )
+            headers = {
+                "Content-Type": 'text/xml; charset="utf-8"',
+                "SOAPAction": f'"{kind}#{action}"',
+            }
+            request = urllib.request.Request(url, body.encode(), headers)
+            with contextlib.suppress(OSError, ValueError):
+                with self.opener.open(request, timeout=3) as r:
+                    text = r.read(50_000).decode("utf-8", "replace")
+                return dict(re.findall(r"<(New\w+)[^>]*>([^<]*)</", text))
+        return {}
+
+    def status(self):
+        info = {}
+        for service in ("WANIPConnection", "WANPPPConnection"):
+            info.update(self.ask(service, "GetStatusInfo"))
+            info.update(self.ask(service, "GetExternalIPAddress"))
+        info.update(self.ask("WANCommonInterfaceConfig", "GetCommonLinkProperties"))
+        return info
+
+    def traffic(self):
+        """Total bytes the whole house has sent and received, with the time read."""
+        sent = self.ask("WANCommonInterfaceConfig", "GetTotalBytesSent")
+        received = self.ask("WANCommonInterfaceConfig", "GetTotalBytesReceived")
+        try:
+            up = int(sent["NewTotalBytesSent"])
+            return time.monotonic(), up, int(received["NewTotalBytesReceived"])
+        except (KeyError, ValueError):
+            return None
+
+
+def house_traffic(first, second):
+    """Mbps up and down through the router between two readings."""
+    if not first or not second or second[0] <= first[0]:
+        return None
+    took = second[0] - first[0]
+    # Some routers keep 32-bit counters that wrap around.
+    up, down = ((b - a) % (1 << 32) if b < a else b - a for a, b in zip(first[1:], second[1:]))
+    return {"up_mbps": round(up * 8 / took / 1e6, 1), "down_mbps": round(down * 8 / took / 1e6, 1)}
+
+
+def check_neighbors(state):
+    """Ping the other devices at home, to tell "this Mac" from "everything"."""
+    if state["prefix"] < 24 or not is_private(state["ip"]):
+        return {}
+    network = ipaddress.ip_network(f"{state['ip']}/{state['prefix']}", strict=False)
+    skip = {state["ip"], state["router"]}
+    hosts = [str(h) for h in network.hosts() if str(h) not in skip]
+    sweep = Pinger({h: (h, TC_NORMAL) for h in hosts}, every=60)
+    sweep.start()
+    time.sleep(2)
+    alive = [n for _, n, v in sweep.finish() if isinstance(v, float)][:12]
+    if not alive:
+        return {}
+    start = time.time()
+    pinger = Pinger({h: (h, TC_NORMAL) for h in alive})
+    pinger.start()
+    time.sleep(3)
+    results = pinger.finish()
+    return {h: ping_stats(results, h, start, time.time()) for h in alive}
+
+
+def looks_like_home_router(ip):
+    """A private address of the kind home routers and ISP gateways give their own LAN side.
+
+    Providers' first hops often use private addresses too (Comcast's 172.30.x.250), so a
+    private hop alone does not prove a second router.
+    """
+    addr = ipaddress.ip_address(ip)
+    if addr in ipaddress.ip_network("192.168.0.0/16"):
+        return True
+    in_range = addr in ipaddress.ip_network("10.0.0.0/8") or addr in ipaddress.ip_network(
+        "172.16.0.0/12"
+    )
+    return in_range and ip.rsplit(".", 1)[-1] in ("1", "254")
+
+
+def private_hops(trace):
+    """Addresses inside the house (or carrier NAT) at the start of a route."""
+    hops = []
+    for hop in trace:
+        if hop["ip"] == "*":
+            continue
+        if not is_private(hop["ip"]):
+            break
+        hops.append(hop["ip"])
+    return hops
+
+
+# ============================================================================
+# Optional far end for separate upload and download numbers
+# ============================================================================
+
+
+def serve(port):
+    """Sink and source bytes for --peer. Only answers devices on the local network."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("", port))
+        listener.listen(4)
+        say(f"Ready on port {port}. On the other computer: wifi-debug --peer <this computer's IP>")
+        say("Press Ctrl-C to stop.")
+        while True:
+            conn, (ip, _) = listener.accept()
+            with conn, contextlib.suppress(OSError):
+                if not is_private(ip):
+                    continue
+                conn.settimeout(PEER_SECONDS * 3)
+                mode, chunk = conn.recv(1), bytes(1 << 17)
+                if mode == b"U":
+                    total, start = 0, time.monotonic()
+                    while True:
+                        n = len(conn.recv(1 << 17))
+                        if not n:
+                            break
+                        total += n
+                    conn.sendall(struct.pack("!Qd", total, time.monotonic() - start))
+                elif mode == b"D":
+                    end = time.monotonic() + PEER_SECONDS
+                    while time.monotonic() < end:
+                        conn.sendall(chunk)
+                say(f"{clock()} tested {'upload' if mode == b'U' else 'download'} with {ip}")
+
+
+def peer_speed(host, port=PEER_PORT, seconds=PEER_SECONDS):
+    """Measure upload, then download, against `wifi-debug serve`."""
+    result = {}
+    try:
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.settimeout(seconds * 3)
+            s.sendall(b"U")
+            chunk, end = bytes(1 << 17), time.monotonic() + seconds
+            while time.monotonic() < end:
+                s.sendall(chunk)
+            s.shutdown(socket.SHUT_WR)
+            answer = b""
+            while len(answer) < 16:
+                part = s.recv(16 - len(answer))
+                if not part:
+                    raise ConnectionError("the other computer hung up")
+                answer += part
+            total, took = struct.unpack("!Qd", answer)
+            result["up_mbps"] = round(total * 8 / took / 1e6, 1)
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.settimeout(seconds * 3)
+            s.sendall(b"D")
+            total, start = 0, time.monotonic()
+            while True:
+                n = len(s.recv(1 << 17))
+                if not n:
+                    break
+                total += n
+            result["down_mbps"] = round(total * 8 / (time.monotonic() - start) / 1e6, 1)
+    except OSError as e:
+        result["error"] = error_name(e)
+    return result
+
+
+# ============================================================================
+# One pass over whatever network the Mac is on
+# ============================================================================
+
+
+def radio_summary(session, start, end):
+    rows = [r for t, r in session.radio if start <= t < end and r["rssi"] < 0]
+    if not rows:
+        return {}
+    last = rows[-1]
+    return {
+        "rssi": statistics.median(r["rssi"] for r in rows),
+        "rssi_worst": min(r["rssi"] for r in rows),
+        "noise": statistics.median(r["noise"] for r in rows),
+        "snr": statistics.median(r["rssi"] - r["noise"] for r in rows),
+        "rate": statistics.median(r["rate"] for r in rows),
+        "rate_worst": min(r["rate"] for r in rows),
+        "channels": sorted({f"{r['channel']} ({r['band']}, {r['width']} MHz)" for r in rows}),
+        "channel": last["channel"],
+        "standard": STANDARDS.get(last["phy"], "unknown standard"),
+        "security": SECURITY.get(last["security"], "other security"),
+    }
+
+
+def take_snapshot(session, pool):
+    """Save the output of every read-only command, all at once."""
+
+    def save(name, argv):
+        code, out = run(argv, 20)
+        session.write(f"raw/{name}.txt", f"$ {' '.join(argv)}\n[exit {code}]\n{out}")
+
+    jobs = [
+        pool.submit(save, n, c.format(iface=session.iface).split()) for n, c in SNAPSHOT.items()
+    ]
+    if session.root:
+        for name, cmd in ROOT_SNAPSHOT.items():
+            jobs.append(pool.submit(save, name, ["/usr/bin/sudo", "-n", *cmd.split()]))
+    return jobs
+
+
+def measure(session, opts, quiet):
+    """Run every check on the current network. Returns a JSON-ready dict.
+
+    The one-off checks run together first. Idle ping times come from a quiet stretch
+    after them, so the tool does not measure its own traffic.
+    """
+    began, state = time.time(), net_state(session.iface)
+    vpn, router = vpn_name(state), state["router"]
+    nameservers = system_nameservers()
+    result = {"began": clock(began), "state": state, "vpn": vpn, "nameservers": nameservers}
+    internet = not opts.lan_only
+
+    targets = {}
+    if router:
+        targets["router"] = (router, TC_NORMAL)
+        targets["router-priority"] = (router, TC_PRIORITY)
+    if not is_hotspot(state, session.iface):
+        targets["modem"] = (MODEM_IP, TC_NORMAL)
+    if internet:
+        targets.update({name: (ip, TC_NORMAL) for name, ip in INTERNET.items()})
+
+    def log_ping(sent, name, value):
+        shown = "lost" if value is None else value
+        session.append("pings.tsv", f"{sent:.2f}", clock(sent), name, shown)
+
+    pinger = Pinger(targets, log_ping)
+    pinger.start()
+
+    with futures.ThreadPoolExecutor(40) as pool:
+        jobs = take_snapshot(session, pool)
+        checks = {"lease": pool.submit(read_lease, session.iface)}
+        servers = list(dict.fromkeys(([router] if router else []) + nameservers))
+        if internet:
+            servers += [ip for ip in INTERNET.values() if ip not in servers]
+            checks["system_dns"] = pool.submit(check_system_dns)
+            checks["public_ip"] = pool.submit(check_public_ip)
+            checks["web"] = pool.submit(check_web, "http")
+            checks["web_secure"] = pool.submit(check_web, "https")
+            checks["mtu"] = pool.submit(check_mtu, INTERNET["1.1.1.1"])
+            checks["trace"] = pool.submit(check_trace, ["1.1.1.1"])
+            checks["trace_around_vpn"] = pool.submit(check_trace, ["-i", session.iface, "1.1.1.1"])
+            checks["ipv6"] = pool.submit(check_ipv6, state)
+            for ip in INTERNET.values():
+                checks[f"tcp {ip}:443"] = pool.submit(check_tcp, ip, 443)
+            checks["dns"] = pool.submit(check_dns, servers)
+        if router:
+            checks["natpmp"] = pool.submit(check_natpmp, router)
+            checks["gateways"] = pool.submit(find_gateways, state["ip"], router)
+            for port in (53, 80, 443):
+                checks[f"tcp router:{port}"] = pool.submit(check_tcp, router, port)
+            checks["tcp modem:80"] = pool.submit(check_tcp, MODEM_IP, 80)
+
+        info, traffic = None, None
+        if router:
+            url = checks["gateways"].result().get(router)
+            if url:
+                info = RouterInfo(router, url)
+                result["router_says"] = info.status()
+                traffic = info.traffic()
+        for name, job in checks.items():
+            result[name] = job.result()
+        futures.wait(jobs)
+        say(
+            "Timing pings"
+            + (f" for {opts.minutes:g} minutes (Ctrl-C ends this early)" if opts.minutes else "")
+            + "..."
+        )
+        quiet_start = time.time()
+        try:
+            time.sleep(quiet)
+        except KeyboardInterrupt:
+            if not opts.minutes:
+                raise
+            say("\nDone watching. Finishing the other checks...", "yellow")
+        quiet_end = time.time()
+
+        if info:
+            result["house_traffic"] = house_traffic(traffic, info.traffic())
+        load_start = load_end = quiet_end
+        if router:
+            say("Speed test to the router (nothing leaves the house)...")
+            load_start = time.time()
+            result["router_speed"] = router_speed(router)
+            load_end = time.time()
+            if opts.peer:
+                say(f"Upload and download to {opts.peer}...")
+                result["peer_speed"] = peer_speed(opts.peer)
+            if opts.internet_speed:
+                say("Internet speed through Apple's servers...")
+                code, out = run("/usr/bin/networkQuality -c -s", 60)
+                with contextlib.suppress(ValueError):
+                    q = json.loads(out)
+                    result["internet_speed"] = {
+                        "up_mbps": round(q.get("ul_throughput", 0) / 1e6, 1),
+                        "down_mbps": round(q.get("dl_throughput", 0) / 1e6, 1),
+                    }
+            time.sleep(3)
+            if not is_hotspot(state, session.iface):
+                result["neighbors"] = check_neighbors(state)
+
+    results, end = pinger.finish(), time.time()
+    result["pings"] = {
+        name: {
+            "idle": ping_stats(results, name, quiet_start, quiet_end),
+            "busy": ping_stats(results, name, load_start, load_end),
+        }
+        for name in targets
+    }
+    result["radio"] = radio_summary(session, began, end)
+    result["window"] = [began, end]
+    ignore = ("ipv6", "router_mac", "internet_via")
+    result["changed_during_test"] = [
+        f"{clock(t)} {key}: {old or 'none'} -> {new or 'none'}"
+        for t, key, old, new in list(session.changes)
+        if began + 1 <= t < end and key not in ignore
+    ]
+    result["router_macs"] = sorted(
+        {
+            new
+            for t, k, _, new in list(session.changes)
+            if k == "router_mac" and began <= t < end and new
+        }
+        | ({state["router_mac"]} if state["router_mac"] else set())
+    )
+    return result
+
+
+# ============================================================================
+# After the timing is done: nearby networks and macOS's own Wi-Fi log
+# ============================================================================
+
+
+def scan_nearby(session, result):
+    """Looking for other networks briefly leaves this one, so never do it while timing."""
+    text = run("/usr/sbin/system_profiler SPAirPortDataType", 20)[1]
+    session.write("raw/wifi-nearby.txt", text)
+    result["nearby_channels"] = parse_nearby(text)
+
+
+def log_show(start, end, predicate, timeout):
+    stamp = [dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S") for t in (start, end)]
+    argv = ["/usr/bin/log", "show", "--info", "--style", "compact", "--start", stamp[0]]
+    return run(argv + ["--end", stamp[1], "--predicate", predicate], timeout)[1]
+
+
+def parse_lqm(text):
+    """Pull the 5-second link reports out of the log: what the Wi-Fi chip itself counted."""
+    rows = []
+    for line in text.splitlines():
+        if "LQM: rssi" not in line:
+            continue
+        row = {"time": line[:19]}
+        for key in ("rssi", "snr", "cca", "txRate", "txFrames", "txFail", "txRetrans", "channel"):
+            m = re.search(rf"(?<![A-Za-z_]){key}\s*=\s*(-?[\d.]+)", line)
+            row[key] = float(m.group(1)) if m else 0.0
+        if row["rssi"] < 0:
+            rows.append(row)
+    return rows
+
+
+def lqm_summary(rows):
+    if not rows:
+        return {}
+    frames = sum(r["txFrames"] for r in rows) or 1
+    return {
+        "samples": len(rows),
+        "rssi": statistics.median(r["rssi"] for r in rows),
+        "send_rate": statistics.median(r["txRate"] for r in rows),
+        "failed_pct": round(100 * sum(r["txFail"] for r in rows) / frames, 1),
+        "retried_pct": round(100 * sum(r["txRetrans"] for r in rows) / frames, 1),
+        "channel_busy_pct": statistics.median(r["cca"] for r in rows),
+        "channels": sorted({int(r["channel"]) for r in rows}),
+    }
+
+
+def send_delays(text):
+    """How long normal traffic waited inside the Wi-Fi chip, from the driver's own log."""
+    found = re.findall(r"LQM-WiFi: BE : Count: (\d+) avgLatencyMs:(\d+) maxLatencyMs:(\d+)", text)
+    busy = [(int(avg), int(top)) for count, avg, top in found if int(count)]
+    if not busy:
+        return {}
+    return {"typical_ms": statistics.median(a for a, _ in busy), "max_ms": max(m for _, m in busy)}
+
+
+def save_history(session):
+    """Recent link quality by ten minutes, plus every join and address change."""
+    # One long query is slow, so read it in 2-hour pieces at once.
+    starts = [session.started - hours * 3600 for hours in range(HISTORY_HOURS, 0, -2)]
+    with futures.ThreadPoolExecutor(len(starts)) as pool:
+        pieces = pool.map(lambda t: log_show(t, t + 7200, HISTORY_PREDICATE, 90), starts)
+        text = "\n".join(pieces)
+    blocks = {}
+    for row in parse_lqm(text):
+        blocks.setdefault(row["time"][:15] + "0", []).append(row)
+    lines = ["time\trssi\tsend_rate\tfailed_pct\tretried_pct\tchannel_busy_pct\tchannels"]
+    for start, rows in blocks.items():
+        s = lqm_summary(rows)
+        keys = ("rssi", "send_rate", "failed_pct", "retried_pct", "channel_busy_pct", "channels")
+        lines.append("\t".join([start] + [str(s[k]) for k in keys]))
+    lines += ["", "# Joins, drops and addresses"]
+    lines += [x[:200] for x in text.splitlines() if "LQM: rssi" not in x and x[:2] == "20"]
+    session.write("history.tsv", "\n".join(lines) + "\n")
+
+
+def harvest_logs(session, result):
+    """Save the log for this run and add the chip's own counts to the result."""
+    text = log_show(session.started - 60, time.time(), LOG_PREDICATE, 60)
+    with gzip.open(session.path("system-log.txt.gz"), "wt", encoding="utf-8") as f:
+        f.write(text)
+    events = [x[:260] for x in text.splitlines() if KEY_EVENTS.search(x)]
+    session.write("events.txt", "\n".join(events) + "\n")
+    lo, hi = (dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S") for t in result["window"])
+    during = "\n".join(x for x in text.splitlines() if lo <= x[:19] <= hi)
+    result["link_report"] = lqm_summary(parse_lqm(during))
+    result["stalls_logged"] = sum("Datapath timeout" in e for e in events if lo <= e[:19] <= hi)
+    result["send_delays"] = send_delays(during)
+    # Apps asking a VPN to start while it is still trying to reconnect.
+    result["vpn_stuck_messages"] = during.count("session in state reasserting")
+    pcap = session.path("raw", "addressing.pcap")
+    if os.path.exists(pcap) and os.path.getsize(pcap) > 24:
+        session.write("raw/addressing.txt", run(["/usr/sbin/tcpdump", "-nevv", "-r", pcap], 20)[1])
+
+
+# ============================================================================
+# Findings
+# ============================================================================
+
+PROBLEM, WARNING, GOOD = "PROBLEM", "WARNING", "OK"
+
+
+def hop_is_bad(stats):
+    return bool(stats) and (stats["loss"] > 3 or (stats["p95"] or 0) > 150)
+
+
+def describe(stats):
+    if not stats:
+        return "not tested"
+    if stats["p50"] is None:
+        return f"100% lost ({', '.join(stats['errors']) or 'no answer'})"
+    return f"{stats['loss']}% lost, typically {stats['p50']} ms, worst 5% over {stats['p95']} ms"
+
+
+def internet_is_bad(m):
+    """Bad only when both targets are bad, so one odd server is not blamed on the line."""
+    idle = [m["pings"][n]["idle"] for n in INTERNET if n in m["pings"]]
+    return bool(idle) and all(hop_is_bad(s) for s in idle)
+
+
+def apps_are_broken(m):
+    """True when names or web pages fail the way apps would see it."""
+    checks = [m[k]["ok"] for k in ("system_dns", "web") if k in m]
+    return bool(checks) and not all(checks)
+
+
+def line_works(m):
+    """Did this Mac reach the internet without the VPN? None when that is unknown.
+
+    Two checks skip the tunnel even while a VPN is on: traceroute tied to the Wi-Fi
+    interface, and asking the router itself for a name it cannot have cached. Only the
+    first is proof. The second shows the router is online, not that it lets us through.
+    """
+    router_dns = m.get("dns", {}).get(m["state"]["router"])
+    hops = m.get("trace_around_vpn")
+    if router_dns is None and hops is None:
+        return None
+    reached = any(h["ip"] != "*" and not is_private(h["ip"]) for h in hops or [])
+    if reached:
+        return True
+    return None if router_dns and router_dns["fresh_ok"] else False
+
+
+def analyze(m):
+    """Findings, nearest hop first: [(level, layer, text)]."""
+    found = []
+
+    def add(level, layer, text):
+        found.append((level, layer, text))
+
+    state, pings, vpn = m["state"], m["pings"], m["vpn"]
+
+    # 1. Joining and addressing
+    if not state["active"]:
+        return [(PROBLEM, "Joining the Wi-Fi", "The Mac never connected to the network at all.")]
+    if not has_address(state):
+        got = state["ip"] or "none"
+        text = (
+            f"Connected to the radio, but the router never gave it a usable address (got: {got})."
+        )
+        return [(PROBLEM, "Getting an address (DHCP)", text)]
+    if state["dhcp_server"] and state["dhcp_server"] != state["router"]:
+        text = f"Addresses come from {state['dhcp_server']}, but the router is {state['router']}. "
+        add(WARNING, "Getting an address (DHCP)", text + "A second router may still be plugged in.")
+    if m["changed_during_test"]:
+        text = "The connection changed mid-test: " + "; ".join(m["changed_during_test"][:6])
+        add(PROBLEM, "Staying connected", text)
+    if len(m["router_macs"]) > 1:
+        text = f"Different devices answered as the router: {', '.join(m['router_macs'])}."
+        add(WARNING, "Staying connected", text)
+
+    # 2. Radio
+    radio, link = m["radio"], m.get("link_report", {})
+    if radio:
+        text = (
+            f"Signal {radio['rssi']:.0f} dBm (worst {radio['rssi_worst']}), "
+            f"{radio['rate']:.0f} Mbps link, channel {', '.join(radio['channels'])}"
+        )
+        weak = radio["rssi"] <= -75 or radio["snr"] < 15
+        add(WARNING if weak else GOOD, "Radio signal", text + (": weak." if weak else "."))
+    if link:
+        text = (
+            f"{link['failed_pct']}% of frames failed, {link['retried_pct']}% were resent, "
+            f"channel {link['channel_busy_pct']:.0f}% busy"
+        )
+        bad = link["failed_pct"] > 10
+        add(PROBLEM if bad else GOOD, "Radio delivery", text + ".")
+    if m.get("stalls_logged"):
+        text = f"macOS logged {m['stalls_logged']} Wi-Fi stalls (Datapath timeout)."
+        add(WARNING, "Radio delivery", text)
+    delays = m.get("send_delays", {})
+    if delays:
+        text = (
+            f"Frames waited {delays['typical_ms']:.0f} ms to send, {delays['max_ms']} ms at worst."
+        )
+        add(WARNING if delays["max_ms"] > 500 else GOOD, "Radio delivery", text)
+
+    # 3. Mac to router
+    idle = pings["router"]["idle"]
+    priority = pings["router-priority"]["idle"]
+    router_bad = hop_is_bad(idle)
+    if router_bad and not hop_is_bad(priority):
+        text = f"Normal traffic: {describe(idle)}. Priority traffic is fine, so one queue is stuck."
+        add(PROBLEM, "Mac to router", text)
+    else:
+        add(PROBLEM if router_bad else GOOD, "Mac to router", describe(idle) + ".")
+    speed = m.get("router_speed")
+    if speed:
+        busy = pings["router"]["busy"]
+        slow = speed["mbps"] < 30
+        text = f"At least {speed['mbps']} Mbps up and down at the same time"
+        if busy and busy["p50"] is not None:
+            text += f"; {busy['p95']} ms delay (worst 5%) while busy"
+        add(WARNING if slow else GOOD, "Speed to router", text + ".")
+    if m.get("peer_speed"):
+        p = m["peer_speed"]
+        text = p.get("error") or f"{p['up_mbps']} Mbps up, {p['down_mbps']} Mbps down."
+        add(WARNING if p.get("error") else GOOD, "Speed to your other computer", text)
+    neighbors = m.get("neighbors") or {}
+    if neighbors:
+        slow = [ip for ip, s in neighbors.items() if hop_is_bad(s)]
+        text = f"{len(neighbors) - len(slow)} of {len(neighbors)} other devices answered cleanly."
+        add(GOOD, "Other devices at home", text)
+
+    # 4. Router to the internet
+    says = m.get("router_says") or {}
+    if says:
+        status = says.get("NewConnectionStatus", "unknown")
+        hours = int(says.get("NewUptime") or 0) / 3600
+        text = f"The router says its internet link is {status}, up {hours:.1f} hours."
+        add(GOOD if status == "Connected" else PROBLEM, "Router's own view", text)
+    outside = says.get("NewExternalIPAddress") or m.get("natpmp", {}).get("external_ip", "")
+    inside = private_hops(m.get("trace_around_vpn") or [])
+    if outside and outside != "0.0.0.0" and is_private(outside):
+        text = (
+            f"The router's internet address is private ({outside}), so it is behind another router."
+        )
+        add(WARNING, "Double router", text)
+    elif (
+        len(inside) > 1
+        and not state["router"].startswith("172.20.10.")
+        and any(looks_like_home_router(ip) for ip in inside[1:])
+    ):
+        text = f"Traffic passes another router before the internet: {' -> '.join(inside)}."
+        add(WARNING, "Double router", text)
+    others = [ip for ip in m.get("gateways", {}) if ip != state["router"]]
+    if others:
+        add(WARNING, "Double router", f"Another device also acts as a router: {', '.join(others)}.")
+    house = m.get("house_traffic")
+    if house:
+        text = (
+            f"The whole house was using {house['down_mbps']} Mbps down, {house['up_mbps']} Mbps up."
+        )
+        add(WARNING if house["up_mbps"] > 25 else GOOD, "House traffic", text)
+    if "1.1.1.1" in pings:
+        path = f"through {vpn}" if vpn else "no VPN"
+        text = "; ".join(f"{n}: {describe(pings[n]['idle'])}" for n in INTERNET) + f" ({path})."
+        bad = internet_is_bad(m)
+        add(PROBLEM if bad else GOOD, "Router to internet", text)
+        modem = pings.get("modem", {}).get("idle")
+        if bad and not router_bad and not vpn and modem:
+            if modem["p50"] is None:
+                text = (
+                    "The modem does not answer either. Suspect the modem, its cable or the router."
+                )
+            else:
+                text = "The modem answers, so the fault is past it: the internet provider's side."
+            add(PROBLEM, "Modem", text)
+
+    if m.get("vpn_stuck_messages"):
+        count = m["vpn_stuck_messages"]
+        text = f"The VPN was stuck reconnecting; apps asked for it {count} times and got nothing."
+        add(PROBLEM, "VPN", text)
+    if vpn and "trace_around_vpn" in m:
+        works = line_works(m)
+        text = "A trace that skips the VPN reached the internet."
+        if works is None:
+            text = "The router can look names up, but a trace that skips the VPN got nowhere."
+        elif not works:
+            text = "A trace that skips the VPN did not get out of the house either."
+        level = {True: GOOD, None: WARNING, False: PROBLEM}[works]
+        add(level, "Line without the VPN", text)
+
+    # 5. Names, web, packet size, IPv6
+    for server, d in m.get("dns", {}).items():
+        label = "the router" if server == state["router"] else server
+        text = f"{label} answered {d['answered']} of {d['asked']} lookups"
+        text += f", typically {d['p50']} ms." if d["answered"] else f" ({', '.join(d['errors'])})."
+        bad = d["answered"] < d["asked"] * 0.8 or (d["p50"] or 0) > 500
+        add(PROBLEM if bad else GOOD, "Name lookups (DNS)", text)
+        if d.get("made_up_answer"):
+            text = f"{label} gave {', '.join(d['made_up_answer'])} for a name that does not exist. "
+            add(
+                WARNING, "Name lookups (DNS)", text + "Routers do this when their internet is down."
+            )
+    if "system_dns" in m and not m["system_dns"]["ok"]:
+        add(PROBLEM, "Name lookups (DNS)", "Apps on this Mac cannot look up names.")
+    if "web" in m:
+        web, secure = m["web"], m["web_secure"]
+        if web["ok"] and secure["ok"]:
+            add(GOOD, "Web pages", f"Loads in {web.get('time_total', 0):.2f} s.")
+        else:
+            detail = web.get("error") or secure.get("error") or web["raw"] or "wrong page"
+            add(PROBLEM, "Web pages", f"Apple's test page failed: {detail}")
+    mtu = m.get("mtu")
+    if mtu is not None and not internet_is_bad(m):
+        limit = 1280 if vpn else 1492
+        text = f"Largest packet that gets through: {mtu or 'under 1280'} bytes."
+        add(WARNING if mtu < limit else GOOD, "Packet size", text)
+    v6 = m.get("ipv6", {})
+    if v6.get("has_address") and not vpn:
+        ok = v6["ping_ok"] and v6["web"]["ok"]
+        text = "IPv6 works." if ok else "The Mac has an IPv6 address but IPv6 does not work."
+        add(GOOD if ok else PROBLEM, "IPv6", text)
+    return found
+
+
+def network_works(m):
+    if not has_address(m["state"]) or hop_is_bad(m["pings"]["router"]["idle"]):
+        return False
+    return not internet_is_bad(m) and not apps_are_broken(m)
+
+
+def conclude(m):
+    """One or two sentences on where it breaks."""
+    vpn = m["vpn"]
+    reached_router = has_address(m["state"]) and not hop_is_bad(m["pings"]["router"]["idle"])
+    if vpn and reached_router and not network_works(m):
+        if line_works(m):
+            return (
+                f"The internet line works, but {vpn} cannot get through it, and everything on "
+                "this Mac waits for the VPN. Turn it off and run this again to confirm."
+            )
+        if line_works(m) is False:
+            return (
+                "Nothing gets past the router, not even checks that skip the VPN. Suspect the "
+                "router, the modem or the internet provider, not the VPN."
+            )
+        return (
+            f"Nothing gets out, and it is not clear whether {vpn} or the line is to blame. Turn "
+            "the VPN off and run this again, or see if another device has internet here."
+        )
+    for level, layer, text in analyze(m):
+        if level == PROBLEM:
+            return f"Nearest thing that fails: {layer}. {text}"
+    working = "Everything works right now."
+    if "web" not in m:
+        working = "The Wi-Fi and router work right now. The internet was not tested."
+    return (
+        f"{working} If the trouble comes and goes, run this again while it is "
+        "happening, or use --minutes 10."
+    )
+
+
+def connection_details(m):
+    """The facts about this connection: [(label, text)]."""
+    state, radio, lease = m["state"], m["radio"], m.get("lease") or {}
+    rows = []
+    if radio:
+        channels = ", ".join(radio["channels"])
+        rows.append(("Wi-Fi", f"{radio['standard']}, {radio['security']}, channel {channels}"))
+        text = f"{radio['rssi']:.0f} dBm, noise {radio['noise']:.0f} dBm, "
+        rows.append(("Signal", text + f"{radio['rate']:.0f} Mbps link"))
+        nearby = m.get("nearby_channels")
+        if nearby:
+            same = nearby.count(radio["channel"])
+            text = f"{len(nearby)} other networks in range, {same} on this channel"
+            rows.append(("Nearby", text))
+    address = f"{state['ip']}/{state['prefix']}" if state["ip"] else "no address"
+    rows.append(("This Mac", f"{address} (MAC {state['mac'] or 'unknown'})"))
+    rows.append(("IPv6", ", ".join(state["ipv6"]) or "none"))
+    if state["router"]:
+        rows.append(("Router", f"{state['router']} (MAC {state['router_mac'] or 'unknown'})"))
+    if state["dhcp_server"]:
+        hours = f", lease {lease['hours']:g} h" if lease.get("hours") else ""
+        rows.append(("DHCP", f"from {state['dhcp_server']}{hours}"))
+    given = ", ".join(lease.get("dns") or [])
+    using = ", ".join(m.get("nameservers") or []) or "none"
+    rows.append(("DNS", using + (f" (the router offers {given})" if given else "")))
+    rows.append(("VPN", m["vpn"] or "off"))
+    if "public_ip" in m:
+        via = " (through the VPN)" if m["vpn"] and m["public_ip"] else ""
+        rows.append(("Public IP", (m["public_ip"] or "unknown") + via))
+    says = m.get("router_says") or {}
+    outside = says.get("NewExternalIPAddress") or m.get("natpmp", {}).get("external_ip")
+    if outside:
+        rows.append(("Router's IP", f"{outside} on the internet side"))
+    return rows
+
+
+def write_report(session, result):
+    result["conclusion"] = conclude(result)
+    result["details"] = connection_details(result)
+    result["findings"] = analyze(result)
+    lines = [
+        "# Wi-Fi report",
+        "",
+        f"{dt.datetime.fromtimestamp(session.started):%Y-%m-%d %H:%M}, interface {session.iface}",
+        "",
+        f"**{result['conclusion']}**",
+        "",
+        "## Connection",
+        "",
+        *(f"- {label}: {text}" for label, text in result["details"]),
+        "",
+        "## Checks, nearest hop first",
+        "",
+        *(f"- {level} | {layer}: {text}" for level, layer, text in result["findings"]),
+        "",
+        "Thresholds are rough guides. Check results.json, pings.tsv and events.txt.",
+    ]
+    session.write("summary.md", "\n".join(lines) + "\n")
+    session.write("results.json", json.dumps(result, indent=1, default=str) + "\n")
+
+
+def print_report(session, result):
+    say("\nConnection", "bold")
+    for label, text in result["details"]:
+        say(f"  {label:<12} {text}")
+    say("\nChecks, nearest hop first", "bold")
+    colors = {PROBLEM: "red", WARNING: "yellow", GOOD: "green"}
+    for level, layer, text in result["findings"]:
+        say(f"  {level:<8} {layer}: {text}", colors[level])
+    say("\n" + result["conclusion"], "bold")
+    say(f"\nSaved in {session.dir}")
+
+
+# ============================================================================
+# Command line
+# ============================================================================
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="wifi-debug",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "command", nargs="?", choices=["serve"], help="run the speed test's far end"
+    )
+    parser.add_argument("--minutes", type=float, default=0, help="watch the Wi-Fi this much longer")
+    parser.add_argument("--peer", metavar="IP", help="computer running 'wifi-debug serve'")
+    parser.add_argument("--lan-only", action="store_true", help="send nothing past the router")
+    parser.add_argument(
+        "--internet-speed",
+        action="store_true",
+        help="also measure internet speed with macOS's networkQuality (uses Apple's servers)",
+    )
+    parser.add_argument(
+        "--sudo",
+        action="store_true",
+        help="ask for your password to add firewall, driver and address-handshake data",
+    )
+    opts = parser.parse_args(argv)
+    if not 0 <= opts.minutes <= 720:
+        parser.error("--minutes must be between 0 and 720")
+    if opts.lan_only and opts.internet_speed:
+        parser.error("--lan-only and --internet-speed cannot be combined")
+    return opts
+
+
+def main(argv=None):
+    opts = parse_args(argv)
+    if opts.command == "serve":
+        with contextlib.suppress(KeyboardInterrupt):
+            serve(PEER_PORT)
+        return 0
+    if sys.platform != "darwin":
+        print("wifi-debug is macOS-only (except 'wifi-debug serve')", file=sys.stderr)
+        return 1
+
+    root = opts.sudo and subprocess.run(["/usr/bin/sudo", "-v"]).returncode == 0
+    session = Session(wifi_interface(), root)
+    quiet = max(20, opts.minutes * 60)
+    say(f"Testing this Wi-Fi (about {(quiet + 45) / 60:.0f} min)...", "bold")
+    session.start()
+    try:
+        try:
+            result = measure(session, opts, quiet)
+        finally:
+            session.close()
+        say("Reading nearby networks and the system log...")
+        with futures.ThreadPoolExecutor(3) as pool:
+            jobs = [
+                pool.submit(scan_nearby, session, result),
+                pool.submit(save_history, session),
+                pool.submit(harvest_logs, session, result),
+            ]
+            for job in jobs:
+                job.result()
+    except KeyboardInterrupt:
+        say(f"\nStopped before the report was ready. Partial data is in {session.dir}", "yellow")
+        return 130
+    result.update(options=vars(opts), root=root)
+    write_report(session, result)
+    print_report(session, result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

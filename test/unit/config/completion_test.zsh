@@ -136,8 +136,8 @@ else
   fail "bashcompinit should be enabled"
 fi
 
-test_case "Custom completion files (_theme, _disp) exist and have valid zsh syntax"
-custom_completions=("_theme" "_disp")
+test_case "Custom completion files (_theme, _disp, _wifi-debug) exist and have valid zsh syntax"
+custom_completions=("_theme" "_disp" "_wifi-debug")
 completions_ok=true
 for comp_file in "${custom_completions[@]}"; do
   comp_path="$ZSH_DIR/completions/$comp_file"
