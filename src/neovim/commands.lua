@@ -143,6 +143,45 @@ api.nvim_create_user_command("StartupTime", function()
   vim.notify("Use :Lazy profile for accurate startup timing", vim.log.levels.INFO)
 end, { desc = "Show startup profiling instructions" })
 
+-- Install the newest version of every outdated Mason package. :MasonUpdate only
+-- refreshes the registries; this does the upgrade. Headless (src/setup/update.sh)
+-- it blocks until done and exits non-zero if an install fails.
+api.nvim_create_user_command("MasonUpgradeAll", function()
+  local headless = #api.nvim_list_uis() == 0
+  local function report(msg)
+    if headless then
+      io.stdout:write(msg .. "\n") -- vim.notify is swallowed without a UI
+    else
+      vim.notify(msg)
+    end
+  end
+  local ok, registry = pcall(require, "mason-registry")
+  local ok_cmd, mason_cmd = pcall(require, "mason.api.command")
+  if not (ok and ok_cmd) then
+    vim.notify("mason.nvim is not available", vim.log.levels.WARN)
+    return
+  end
+  registry.refresh()
+  local outdated = {}
+  for _, pkg in ipairs(registry.get_installed_packages()) do
+    local has_latest, latest = pcall(pkg.get_latest_version, pkg)
+    local installed = pkg:get_installed_version()
+    if has_latest and installed ~= latest then
+      table.insert(outdated, pkg.name)
+      report(("  %s %s -> %s"):format(pkg.name, installed or "?", latest))
+    end
+  end
+  if #outdated == 0 then
+    report("Mason packages are up to date")
+    return
+  end
+  table.sort(outdated)
+  report("Upgrading " .. #outdated .. " Mason package(s)")
+  -- Call the Lua function, not vim.cmd("MasonInstall ..."): inside vim.cmd Mason's
+  -- stderr progress lines are raised as errors and abort the headless run.
+  mason_cmd.MasonInstall(outdated, { quiet = headless })
+end, { desc = "Upgrade all outdated Mason packages" })
+
 -- =============================================================================
 -- WORKSPACE UTILITIES
 -- =============================================================================

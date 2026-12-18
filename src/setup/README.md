@@ -44,6 +44,14 @@ Main installation script with platform detection.
 - Fedora/RHEL (dnf/yum)
 - Arch Linux (pacman)
 
+### update.sh
+
+Updates everything in place (`update` alias): Homebrew formulae and casks, pipx, npm,
+gems, Rust/cargo, Go tools, Node LTS via fnm, Neovim plugins (`Lazy! sync`, which also
+rebuilds Tree-sitter parsers), Mason packages (`:MasonUpdate` then `:MasonUpgradeAll`),
+Zinit and its plugins, and the dotfiles repo itself. `--dry-run` shows what would change;
+`--skip-system`, `--skip-packages`, `--skip-languages` and `--skip-tools` narrow it.
+
 ### symlinks.sh
 
 Creates dotfile symlinks with automatic backups.

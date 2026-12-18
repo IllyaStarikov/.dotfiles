@@ -463,7 +463,7 @@ require("lazy").setup({
   },
   -- Mini.nvim suite - Modern Neovim plugins
   {
-    "echasnovski/mini.nvim",
+    "nvim-mini/mini.nvim",
     version = false,
     event = "VeryLazy",
     config = function()
@@ -585,9 +585,8 @@ require("lazy").setup({
         query = {
           [""] = "rainbow-delimiters",
           lua = "rainbow-blocks",
-          -- Explicitly disable for markdown
-          markdown = "",
-          markdown_inline = "",
+          -- markdown/markdown_inline: off via the noop strategy above and the
+          -- blacklist below; an empty query name here fails :checkhealth
         },
         highlight = {
           "RainbowDelimiterRed",
@@ -1207,7 +1206,7 @@ require("lazy").setup({
     end,
   },
   {
-    "williamboman/mason.nvim",
+    "mason-org/mason.nvim",
     cmd = "Mason",
     build = ":MasonUpdate",
     opts = {
@@ -1239,8 +1238,8 @@ require("lazy").setup({
     end,
   },
   {
-    "williamboman/mason-lspconfig.nvim",
-    dependencies = { "williamboman/mason.nvim", "neovim/nvim-lspconfig" },
+    "mason-org/mason-lspconfig.nvim",
+    dependencies = { "mason-org/mason.nvim", "neovim/nvim-lspconfig" },
   },
 
   -- Snippet Engine
@@ -1294,10 +1293,8 @@ require("lazy").setup({
       "nvim-treesitter/nvim-treesitter",
       "saghen/blink.cmp", -- Modern completion for slash commands and variables
       "nvim-telescope/telescope.nvim", -- Optional: For using slash commands
-      {
-        "stevearc/dressing.nvim", -- Optional: Improves `vim.ui.select`
-        opts = {},
-      },
+      -- vim.ui.select/input come from snacks.nvim (plugins/snacks.lua); the archived
+      -- dressing.nvim used to be listed here and overrode them when this loaded.
     },
     config = function()
       require("plugins.ai").setup()
@@ -1324,10 +1321,8 @@ require("lazy").setup({
   -- configured via plugins/markdown-preview.lua)
   {
     "nvim-treesitter/nvim-treesitter",
-    -- Pin to last commit supporting Neovim 0.11 (c82bf96f dropped 0.11).
-    -- Remove this pin once Neovim is upgraded to 0.12+.
+    -- main branch needs Neovim 0.12+ and tree-sitter-cli 0.26.1+ (brew, not npm)
     branch = "main",
-    commit = "90cd6580e720caedacb91fdd587b747a6e77d61f",
     lazy = false, -- main branch does not support lazy-loading (per upstream README)
     priority = 1000, -- High priority to load first
     build = ":TSUpdate",

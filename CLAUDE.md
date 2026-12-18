@@ -168,7 +168,7 @@ cortex agent on/off    # Toggle AI agent mode
 
 ### Actual Metrics (July 2026, post production-readiness audit)
 
-- **52 Neovim plugins** managed by lazy.nvim (per `src/neovim/lazy-lock.json`)
+- **51 Neovim plugins** managed by lazy.nvim (per `src/neovim/lazy-lock.json`)
 - **3 Zsh plugins** via Zinit (fast-syntax-highlighting, autosuggestions, completions)
 - **0 tmux plugins** (pure configuration, no TPM - simpler and faster)
 - **79 `*_test.{zsh,lua,sh}` test files** under `test/` (run `find test -name '*_test.zsh' -o -name '*_test.lua' -o -name '*_test.sh' | wc -l` to verify) across unit, functional, integration, performance, smoke, e2e, security, stress, and workflows categories. The exact subset run by `./test/runner.zsh --all` depends on category discovery; consult the runner output.
@@ -271,7 +271,7 @@ Test Categories:
 src/neovim/
 ├── core/           # Performance tuning, options, globals
 ├── keymaps/        # Categorized key bindings
-├── plugins/        # 52 plugin specifications (in plugins.lua)
+├── plugins/        # 51 plugin specifications (in plugins.lua)
 ├── snippets/       # Language-specific snippets
 ├── colors/         # Per-colorscheme highlight overrides
 ├── init.lua        # Entry point

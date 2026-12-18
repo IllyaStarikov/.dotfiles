@@ -385,9 +385,13 @@ update_tools() {
   if command_exists nvim; then
     echo "Updating Neovim plugins..."
     if [[ "${DRY_RUN}" == false ]]; then
+        # "Lazy! sync" = install + clean + update; the nvim-treesitter build hook
+        # (:TSUpdate) refreshes parsers when that plugin changes.
         update_with_fallback "Neovim plugin sync" nvim --headless +"Lazy! sync" +qa
-        update_with_fallback "Lazy clean" nvim --headless +"Lazy! clean" +qa
-        update_with_fallback "Mason LSP update" nvim --headless +"MasonUpdate" +qa
+        # :MasonUpdate only refreshes registries; :MasonUpgradeAll (commands.lua)
+        # installs the newer versions of outdated LSPs, linters and formatters.
+        update_with_fallback "Mason registry update" nvim --headless +"MasonUpdate" +qa
+        update_with_fallback "Mason package upgrade" nvim --headless +"MasonUpgradeAll" +qa
         # Archive Neovim plugin caches for rebuild
         echo "Archiving Neovim caches..."
         local NVIM_CACHE_BACKUP="$HOME/.dotfiles-cleanup-backups/nvim-cache-$(date +%Y%m%d_%H%M%S)"

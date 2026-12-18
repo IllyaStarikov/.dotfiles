@@ -227,11 +227,11 @@ function M.setup()
     },
   })
 
-  -- Set up vim.ui overrides after setup (dressing.nvim is now disabled)
-  -- Set directly to Snacks modules (required for healthcheck to pass)
+  -- Set up vim.ui overrides after setup (dressing.nvim was archived and removed).
+  -- Use the functions themselves: :checkhealth snacks compares against
+  -- Snacks.picker.select and Snacks.input.input (the module table only works via __call).
   vim.ui.select = snacks.picker.select
-  -- Snacks.input is a callable that returns the input handler
-  vim.ui.input = require("snacks").input
+  vim.ui.input = snacks.input.input
 end
 
 return M

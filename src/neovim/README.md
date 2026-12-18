@@ -76,6 +76,7 @@ nvim
 :Lazy              # Plugin manager UI
 :Lazy profile      # Performance profiling
 :Mason             # LSP installer
+:MasonUpgradeAll   # Upgrade every outdated Mason package (:MasonUpdate only refreshes)
 ```
 
 ## Key Bindings
