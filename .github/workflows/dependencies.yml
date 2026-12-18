@@ -76,10 +76,15 @@ jobs:
       - name: update documentation
         run: |
           echo "::group::Update docs"
-          # Update year in copyright notices
+          # Extend the LICENSE year range to this year, keeping the first year:
+          # "Copyright (c) 2017 X" or "(c) 2017-2025 X" -> "(c) 2017-<this year> X".
+          # (The old find/sed over every *.md replaced "(c) 2017" with the
+          # bare current year and also edited the styleguide submodule.)
           current_year=$(date +%Y)
-          find . -type f \( -name "*.md" -o -name "LICENSE" \) -exec \
-            sed -i "s/Copyright.*[0-9]\{4\}/Copyright $current_year/g" {} \;
+          sed -i -E \
+            -e "s/^(Copyright \(c\) )([0-9]{4})(-[0-9]{4})? /\1\2-${current_year} /" \
+            -e "s/^(Copyright \(c\) )([0-9]{4})-\2 /\1\2 /" \
+            LICENSE
 
           # Update last updated date in README
           if grep -q "Last Updated:" README.md; then
