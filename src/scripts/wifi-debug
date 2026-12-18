@@ -149,8 +149,19 @@ ROOT_SNAPSHOT = {
 # ============================================================================
 
 
+# Control characters, except tab and newline. Text from the network (router answers,
+# network names) could carry terminal escape sequences, so they are dropped before printing.
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def printable(text):
+    """Return text without control characters, so it cannot drive the terminal."""
+    return CONTROL_CHARS.sub("", str(text))
+
+
 def say(text="", color=""):
     """Print a progress line, colored only on a terminal."""
+    text = printable(text)
     codes = {"bold": "1", "red": "31", "green": "32", "yellow": "33", "cyan": "36"}
     if color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
         text = f"\033[{codes[color]}m{text}\033[0m"
@@ -270,6 +281,7 @@ class Session:
             os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "wifi-debug"
         )
         self.dir = os.path.join(base, dt.datetime.now().strftime("%Y-%m-%d_%H%M%S"))
+        os.umask(0o077)  # Results hold addresses, network names and logs: keep them private
         os.makedirs(os.path.join(self.dir, "raw"), mode=0o700)
         latest = os.path.join(base, "latest")
         if os.path.islink(latest):
@@ -768,6 +780,13 @@ def gateway_location(reply):
     return m.group(1).decode("ascii", "replace") if m else None
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so a reply from the router can never send a request elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib then raises HTTPError, an OSError the callers already catch
+
+
 class RouterInfo:
     """Read-only questions to the router's UPnP service; needs no login."""
 
@@ -775,7 +794,7 @@ class RouterInfo:
         self.services = {}
         if urllib.parse.urlsplit(url).hostname != router:
             return  # Only ever talk to the router itself
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
         with contextlib.suppress(OSError, ValueError):
             with self.opener.open(url, timeout=3) as r:
                 xml = r.read(300_000).decode("utf-8", "replace")
@@ -806,7 +825,8 @@ class RouterInfo:
             with contextlib.suppress(OSError, ValueError):
                 with self.opener.open(request, timeout=3) as r:
                     text = r.read(50_000).decode("utf-8", "replace")
-                return dict(re.findall(r"<(New\w+)[^>]*>([^<]*)</", text))
+                values = re.findall(r"<(New\w+)[^>]*>([^<]*)</", text)
+                return {key: printable(value) for key, value in values}
         return {}
 
     def status(self):

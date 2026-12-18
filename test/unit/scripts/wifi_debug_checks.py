@@ -449,6 +449,70 @@ class Safety(unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(all(wd.is_private(ip) for ip in seen), seen)
 
+    def router(self, post_reply):
+        """A fake router on 127.0.0.1 whose control URL answers with post_reply(handler)."""
+        kind = "urn:schemas-upnp-org:service:WANIPConnection:1"
+        hits = []
+
+        class Router(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                body = f"<service><serviceType>{kind}</serviceType><controlURL>/c</controlURL>"
+                self.wfile.write((body + "</service>").encode())
+
+            def do_POST(self):
+                hits.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                post_reply(self)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Router)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/d.xml"
+        return wd.RouterInfo("127.0.0.1", url), hits
+
+    def test_router_redirects_are_refused(self):
+        def redirect(handler):
+            handler.send_response(303)
+            handler.send_header("Location", "/elsewhere")
+            handler.end_headers()
+
+        info, hits = self.router(redirect)
+        self.assertEqual(info.status(), {})
+        self.assertNotIn("/elsewhere", hits)
+
+    def test_router_text_cannot_drive_the_terminal(self):
+        def reply(handler):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"<NewConnectionStatus>Up\x1b[2J\x07</NewConnectionStatus>")
+
+        info, _ = self.router(reply)
+        self.assertEqual(info.status()["NewConnectionStatus"], "Up[2J")
+        with mock.patch.object(sys, "stdout") as out:
+            out.isatty.return_value = False
+            wd.say("router says \x1b]0;title\x07 ok\x9b")
+        printed = "".join(call.args[0] for call in out.write.call_args_list)
+        self.assertEqual(printed, "router says ]0;title ok\n")
+
+    def test_results_are_private(self):
+        old = wd.os.umask(0o022)
+        self.addCleanup(wd.os.umask, old)
+        with (
+            tempfile.TemporaryDirectory() as home,
+            mock.patch.dict(wd.os.environ, {"XDG_STATE_HOME": home}),
+        ):
+            session = wd.Session("en0", False)
+            session.write("summary.md", "x")
+            self.assertEqual(wd.os.stat(session.dir).st_mode & 0o777, 0o700)
+            self.assertEqual(wd.os.stat(session.path("summary.md")).st_mode & 0o777, 0o600)
+
     def test_bad_options(self):
         for argv in (["--minutes", "-1"], ["--lan-only", "--internet-speed"], ["nope"], ["--here"]):
             with self.assertRaises(SystemExit), mock.patch.object(sys, "stderr"):
