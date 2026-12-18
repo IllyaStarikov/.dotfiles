@@ -363,7 +363,7 @@ install_macos_packages() {
   if [[ ${#core_packages[@]} -eq 0 ]]; then
     core_packages=(
       "git" "git-extras" "git-lfs" "neovim" "vim" "tmux" "tmuxinator"
-      "alacritty" "starship" "ripgrep" "fd" "bat" "eza" "fzf" "zoxide"
+      "starship" "ripgrep" "fd" "bat" "eza" "fzf" "zoxide"
       "gh" "jq" "tree" "htop" "ranger" "wget" "curl" "gnupg" "pinentry-mac"
       "colordiff" "coreutils" "readline" "ncurses" "sqlite" "openssl@3"
       "ca-certificates" "lua" "luajit" "luarocks"
@@ -375,8 +375,8 @@ install_macos_packages() {
       "pyenv" "pyenv-virtualenv" "node" "ruby" "rust" "rustup" "go"
       "openjdk" "julia" "cmake" "ninja" "llvm" "gcc" "colima" "lima"
       "cloc" "ctags" "dos2unix" "git-filter-repo" "git-quick-stats"
-      "gnu-sed" "marksman" "texlab" "tree-sitter" "telnet" "unbound"
-      "automake" "autoconf" "libtool" "pkg-config" "lazygit"
+      "gnu-sed" "texlab" "tree-sitter" "telnet" "unbound"
+      "automake" "autoconf" "libtool" "pkgconf" "lazygit"
     )
   fi
 
@@ -391,7 +391,7 @@ install_macos_packages() {
     formatter_packages=(
       "prettier" "shfmt" "stylua" "clang-format" "astyle" "swiftformat"
       "taplo" "shellcheck" "yamllint" "xmlstarlet" "perl" "perltidy"
-      "latexindent" "postgresql@14" "pgformatter" "nasm"
+      "latexindent" "pgformatter" "nasm"
     )
   fi
 

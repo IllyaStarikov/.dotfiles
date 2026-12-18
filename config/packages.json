@@ -9,7 +9,6 @@
       "vim",
       "tmux",
       "tmuxinator",
-      "alacritty",
       "starship",
       "ripgrep",
       "fd",
@@ -59,7 +58,6 @@
       "git-filter-repo",
       "git-quick-stats",
       "gnu-sed",
-      "marksman",
       "texlab",
       "tree-sitter",
       "telnet",
@@ -67,7 +65,7 @@
       "automake",
       "autoconf",
       "libtool",
-      "pkg-config",
+      "pkgconf",
       "lazygit"
     ],
     "lsp": [
@@ -91,7 +89,6 @@
       "perl",
       "perltidy",
       "latexindent",
-      "postgresql@14",
       "pgformatter",
       "nasm"
     ],
