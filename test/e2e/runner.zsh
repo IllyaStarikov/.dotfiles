@@ -135,7 +135,7 @@ run_docker_test() {
   # Use the pinned Dockerfile.ubuntu maintained alongside the CI workflow.
   # The previous inline `create_dockerfile()` generated an `archlinux:latest`
   # spec with `pacman -Syu` — non-reproducible and known to break the e2e
-  # job randomly. Ubuntu 24.04 is pinned in test/e2e/Dockerfile.ubuntu and
+  # job randomly. Ubuntu 26.04 is pinned in test/e2e/Dockerfile.ubuntu and
   # the CI workflow builds the same file, so dev-local runs match CI.
   local dockerfile="${PROJECT_ROOT}/test/e2e/Dockerfile.ubuntu"
   if [[ ! -f "$dockerfile" ]]; then

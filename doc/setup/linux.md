@@ -6,7 +6,7 @@ This guide covers Linux-specific installation details and troubleshooting.
 
 The setup has been tested on:
 
-- **Ubuntu** 20.04, 22.04, 24.04
+- **Ubuntu** 20.04, 22.04, 24.04, 26.04
 - **Fedora** 35, 36, 37, 38
 - **Arch Linux** (rolling)
 - **openSUSE** Leap 15.4+, Tumbleweed

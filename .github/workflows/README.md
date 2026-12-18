@@ -11,6 +11,32 @@ CI/CD pipelines for testing, linting, security, and deployment.
 - `security.yml` - Secret scanning
 - `test.yml` - Test suite execution
 
+## Action Pinning
+
+Every action is pinned to a full commit SHA with its release tag in a trailing comment:
+
+```yaml
+uses: actions/checkout@<40-char sha> # v7.0.1
+```
+
+Dependabot (`../dependabot.yml`) proposes bumps weekly. To bump by hand, resolve the tag with
+`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` (this dereferences annotated tags), read
+the release notes for breaking changes, then run `actionlint` and
+`./test/runner.zsh --workflows`.
+
+Behaviour to keep in mind with the current majors (all run on Node 24):
+
+- `actions/checkout` v6+ stores persisted credentials under `$RUNNER_TEMP`, not in
+  `.git/config`; v7 refuses fork-PR checkouts under `pull_request_target`/`workflow_run`
+  unless `allow-unsafe-pr-checkout` is set.
+- `actions/github-script` v9: `require('@actions/github')` fails (ESM-only). Use the injected
+  `getOctokit`, and never redeclare it with `const`/`let`.
+- `anchore/scan-action` v6+ writes reports to a temp dir; read `steps.<id>.outputs.sarif`
+  rather than a file in the workspace.
+- `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after
+  the assets upload; with `generate_release_notes: true` a rerun replaces the notes, keeping
+  `body_path` as the intro.
+
 ## Key Workflows
 
 ### Tests (`test.yml`)
