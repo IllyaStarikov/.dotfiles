@@ -23,8 +23,13 @@ source "${DOTFILES}/src/lib/init.zsh" 2>/dev/null || {
 : ${FAILED:=0}
 : ${SKIPPED:=0}
 
+# Why checks were skipped, as "test case: reason". The runner lists these.
+(( ${+SKIP_REASONS} )) || typeset -ga SKIP_REASONS=()
+: ${__CURRENT_TEST_CASE:=}
+
 # Test framework functions
 test_case() {
+  __CURRENT_TEST_CASE="$1"
   echo -e "${BLUE}▶${NC} $1"
 }
 
@@ -34,14 +39,28 @@ pass() {
   return 0
 }
 
+# Record a failure. The message is printed as it is, followed by the line of
+# the test file that failed.
 fail() {
-  echo -e "  ${RED}✗ FAILED${NC}: ${1:-Test failed}"
+  local frame location=""
+  # The first caller outside this directory is the test itself.
+  for frame in "${funcfiletrace[@]}"; do
+    [[ "$frame" == */lib/(test_helpers|framework).zsh:* ]] && continue
+    location="$frame"
+    break
+  done
+
+  echo -en "  ${RED}✗ FAILED${NC}: "
+  print -r -- "${1:-Test failed}"
+  [[ -n "$location" ]] && print -r -- "    at ${location#$DOTFILES_DIR/}"
   : $((FAILED++)) # Use : to avoid set -e failure when FAILED=0
   return 1
 }
 
 skip() {
-  echo -e "  ${YELLOW}⚠ SKIPPED${NC}: ${1:-Not applicable}"
+  local reason="${1:-Not applicable}"
+  echo -e "  ${YELLOW}⚠ SKIPPED${NC}: $reason"
+  SKIP_REASONS+=("${__CURRENT_TEST_CASE:+$__CURRENT_TEST_CASE: }$reason")
   : $((SKIPPED++)) # Use : to avoid set -e failure when SKIPPED=0
   return 0
 }
@@ -165,143 +184,120 @@ run_test() {
 }
 
 # Assertion helpers
+#
+# Every assertion takes an optional message as its last argument. A failure
+# prints that message and then the values that were compared.
+
+# Fail with the caller's message, if there is one, and the detail.
+# Usage: _assertion_failed <message> <detail>
+_assertion_failed() {
+  local newline=$'\n'
+  fail "${1:+$1$newline    }$2"
+}
+
+# Print the first 300 characters of a value.
+_excerpt() {
+  print -rn -- "${1[1,300]}"
+  (( ${#1} > 300 )) && print -rn -- "... (${#1} characters)"
+  return 0
+}
+
+# True for a decimal integer, which may be padded with blanks as `wc` does.
+_is_integer() {
+  [[ "$1" =~ '^[[:blank:]]*-?[0-9]+[[:blank:]]*$' ]]
+}
+
 assert_file_exists() {
-  if [[ -f "$1" ]]; then
-    return 0
-  else
-    fail "File does not exist: $1"
-    return 1
-  fi
+  [[ -f "$1" ]] || _assertion_failed "${2:-}" "File does not exist: $1"
 }
 
 assert_file_executable() {
-  if [[ -x "$1" ]]; then
-    return 0
-  else
-    fail "File is not executable: $1"
-    return 1
-  fi
+  [[ -x "$1" ]] || _assertion_failed "${2:-}" "File is not executable: $1"
 }
 
 assert_symlink_exists() {
-  if [[ -L "$1" ]]; then
-    return 0
-  else
-    fail "Symlink does not exist: $1"
-    return 1
-  fi
-}
-
-assert_not_equals() {
-  if [[ "$1" != "$2" ]]; then
-    return 0
-  else
-    fail "Values should not be equal: $1"
-    return 1
-  fi
-}
-
-assert_less_than() {
-  if [[ "$1" -lt "$2" ]]; then
-    return 0
-  else
-    fail "$1 is not less than $2"
-    return 1
-  fi
-}
-
-assert_failure() {
-  local exit_code="${1:-$?}"
-  if [[ "$exit_code" -ne 0 ]]; then
-    return 0
-  else
-    fail "Command succeeded but should have failed"
-    return 1
-  fi
-}
-
-assert_empty() {
-  if [[ -z "$1" ]]; then
-    return 0
-  else
-    fail "Value is not empty: $1"
-    return 1
-  fi
-}
-
-assert_not_empty() {
-  if [[ -n "$1" ]]; then
-    return 0
-  else
-    fail "Value is empty"
-    return 1
-  fi
+  [[ -L "$1" ]] || _assertion_failed "${2:-}" "Symlink does not exist: $1"
 }
 
 assert_directory_exists() {
-  if [[ -d "$1" ]]; then
-    return 0
-  else
-    fail "Directory does not exist: $1"
-    return 1
-  fi
+  [[ -d "$1" ]] || _assertion_failed "${2:-}" "Directory does not exist: $1"
 }
 
 assert_command_exists() {
-  if command -v "$1" &>/dev/null; then
-    return 0
-  else
-    fail "Command not found: $1"
-    return 1
-  fi
+  command -v "$1" &>/dev/null || _assertion_failed "${2:-}" "Command not found: $1"
 }
 
-assert_contains() {
-  if [[ "$1" == *"$2"* ]]; then
-    return 0
-  else
-    fail "String does not contain expected text"
-    return 1
-  fi
+assert_empty() {
+  [[ -z "$1" ]] || _assertion_failed "${2:-}" "Value is not empty: $(_excerpt "$1")"
 }
 
-assert_not_contains() {
-  if [[ "$1" != *"$2"* ]]; then
-    return 0
-  else
-    fail "String contains unexpected text"
-    return 1
-  fi
+assert_not_empty() {
+  [[ -n "$1" ]] || _assertion_failed "${2:-}" "Value is empty"
 }
 
+# Usage: assert_equals <actual> <expected> [message]
 assert_equals() {
-  local actual="$1"
-  local expected="$2"
-  local message="${3:-Expected '$expected' but got '$actual'}"
+  [[ "$1" == "$2" ]] || _assertion_failed "${3:-}" "Expected '$2' but got '$1'"
+}
 
-  if [[ "$actual" == "$expected" ]]; then
-    return 0
+assert_not_equals() {
+  [[ "$1" != "$2" ]] || _assertion_failed "${3:-}" "Values should not be equal: $1"
+}
+
+# Numeric assertions reject operands that are not integers: zsh evaluates an
+# empty string or an unset name as 0, which would let a broken probe pass.
+assert_less_than() {
+  if ! _is_integer "$1" || ! _is_integer "$2"; then
+    _assertion_failed "${3:-}" "Not an integer: '$1' or '$2'"
   else
-    fail "$message"
-    return 1
+    [[ "$1" -lt "$2" ]] || _assertion_failed "${3:-}" "$1 is not less than $2"
   fi
 }
 
 assert_greater_than() {
-  if [[ "$1" -gt "$2" ]]; then
-    return 0
+  if ! _is_integer "$1" || ! _is_integer "$2"; then
+    _assertion_failed "${3:-}" "Not an integer: '$1' or '$2'"
   else
-    fail "$1 is not greater than $2"
-    return 1
+    [[ "$1" -gt "$2" ]] || _assertion_failed "${3:-}" "$1 is not greater than $2"
   fi
 }
 
+# Usage: assert_success [exit code] [message]   (default: the last exit code)
 assert_success() {
-  if [[ "$1" -eq 0 ]]; then
-    return 0
+  local exit_code="${1-$?}"
+  if ! _is_integer "$exit_code"; then
+    _assertion_failed "${2:-}" "Not an exit code: '$exit_code'"
   else
-    fail "Command did not succeed (exit code: $1)"
-    return 1
+    [[ "$exit_code" -eq 0 ]] \
+      || _assertion_failed "${2:-}" "Command did not succeed (exit code: $exit_code)"
+  fi
+}
+
+# Usage: assert_failure [exit code] [message]   (default: the last exit code)
+assert_failure() {
+  local exit_code="${1-$?}"
+  if ! _is_integer "$exit_code"; then
+    _assertion_failed "${2:-}" "Not an exit code: '$exit_code'"
+  else
+    [[ "$exit_code" -ne 0 ]] \
+      || _assertion_failed "${2:-}" "Command succeeded but should have failed"
+  fi
+}
+
+# Usage: assert_contains <text> <substring> [message]
+assert_contains() {
+  if [[ -z "$2" ]]; then
+    _assertion_failed "${3:-}" "The text to look for is empty"
+  elif [[ "$1" != *"$2"* ]]; then
+    _assertion_failed "${3:-}" "expected to contain: $2"$'\n'"    actual: $(_excerpt "$1")"
+  fi
+}
+
+assert_not_contains() {
+  if [[ -z "$2" ]]; then
+    _assertion_failed "${3:-}" "The text to look for is empty"
+  elif [[ "$1" == *"$2"* ]]; then
+    _assertion_failed "${3:-}" "expected not to contain: $2"$'\n'"    actual: $(_excerpt "$1")"
   fi
 }
 
@@ -310,78 +306,43 @@ assert_success() {
 # Note: uses BRE so `+` and `?` are literal; use `\+`, `\?`, `\|` for repetition
 # and alternation, matching the convention used throughout the test suite.
 assert_file_contains() {
-  local file="$1"
-  local pattern="$2"
-  local message="${3:-File '$file' should contain '$pattern'}"
-
-  if [[ ! -f "$file" ]]; then
-    fail "$message (file does not exist: $file)"
-    return 1
-  fi
-
-  if grep -q -- "$pattern" "$file"; then
-    return 0
+  if [[ ! -f "$1" ]]; then
+    _assertion_failed "${3:-}" "File does not exist: $1"
   else
-    fail "$message"
-    return 1
+    grep -q -- "$2" "$1" || _assertion_failed "${3:-}" "File '$1' should contain '$2'"
   fi
 }
 
 # Assert that a file is executable.
 # Usage: assert_executable <path> [message]
 assert_executable() {
-  local file="$1"
-  local message="${2:-File '$file' should be executable}"
-
-  if [[ -x "$file" ]]; then
-    return 0
-  else
-    fail "$message"
-    return 1
-  fi
+  assert_file_executable "$@"
 }
 
 # Assert that a value matches a regex pattern.
 # Usage: assert_match <value> <pattern> [message]
 assert_match() {
-  local value="$1"
-  local pattern="$2"
-  local message="${3:-Value '$value' should match pattern '$pattern'}"
-
-  if [[ "$value" =~ $pattern ]]; then
-    return 0
-  else
-    fail "$message"
-    return 1
-  fi
+  [[ "$1" =~ $2 ]] \
+    || _assertion_failed "${3:-}" "Value '$(_excerpt "$1")' should match pattern '$2'"
 }
 
-# Assert that a condition (passed as a string of test arguments) is true.
-# Usage: assert_true <condition> [message]
-# Note: condition is passed to `[[ ... ]]`, so use shell test syntax.
-# Trusted-input only: do not pass user input.
-assert_true() {
-  local condition="$1"
-  local message="${2:-Condition should be true: $condition}"
-
-  if eval "[[ $condition ]]"; then
-    return 0
-  else
-    fail "$message"
-    return 1
-  fi
-}
-
-# Run all test functions
+# Print the totals and return 1 when a check failed or when there was none.
+# This does not run anything: call run_test_functions first in a file that
+# defines test_* functions and does not call them itself.
 run_tests() {
   local total=$((PASSED + FAILED + SKIPPED))
+  if (( total == 0 )); then
+    fail "No checks ran in this file"
+    total=1
+  fi
+
   echo -e "\n${CYAN}━━━ Test Results ━━━${NC}"
   echo -e "${GREEN}Passed: $PASSED${NC}"
   [[ $FAILED -gt 0 ]] && echo -e "${RED}Failed: $FAILED${NC}"
   [[ $SKIPPED -gt 0 ]] && echo -e "${YELLOW}Skipped: $SKIPPED${NC}"
   echo -e "Total: $total"
 
-  [[ $FAILED -eq 0 ]] && return 0 || return 1
+  [[ $FAILED -eq 0 ]]
 }
 
 # Headless Neovim helper with timeout and error handling
@@ -599,4 +560,42 @@ teardown_test_env() {
   # Unset test variables
   unset NVIM_APPNAME
   unset NVIM_TEST_MODE
+}
+
+# Run every test_* function that the test file defined, in alphabetical order.
+# Each function gets one result: what it recorded itself through pass, fail,
+# skip or an assertion, or else its return status (0 passed, 77 skipped, any
+# other status failed).
+run_test_functions() {
+  local func rc failed_before skipped_before passed_before
+  for func in ${(ok)functions[(I)test_*]}; do
+    (( ${+__HELPER_FUNCTIONS[$func]} )) && continue
+
+    test_case "$func"
+    failed_before=$FAILED skipped_before=$SKIPPED passed_before=$PASSED
+    rc=0
+    "$func" || rc=$?
+
+    if (( FAILED > failed_before )); then
+      continue
+    elif (( rc != 0 && rc != 77 )); then
+      fail "$func returned $rc"
+    elif (( SKIPPED > skipped_before )); then
+      continue
+    elif (( rc == 77 )); then
+      skip "$func returned 77"
+    elif (( PASSED == passed_before )); then
+      pass
+    fi
+  done
+  return 0
+}
+
+# The functions defined up to here, which run_test_functions must not run.
+typeset -gA __HELPER_FUNCTIONS=()
+() {
+  local func
+  for func in ${(k)functions}; do
+    __HELPER_FUNCTIONS[$func]=1
+  done
 }

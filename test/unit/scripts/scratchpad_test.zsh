@@ -1,69 +1,74 @@
 #!/usr/bin/env zsh
-# Test suite for scratchpad script
-# Tests behavior, not implementation
+# Behavioral tests for scratchpad: run it with a stand-in editor and a private
+# temp directory, and look at the files it opens.
 
-# Test framework
 source "$(dirname "$0")/../../lib/test_helpers.zsh"
 
-# Script under test
 SCRIPT_PATH="$DOTFILES_DIR/src/scripts/scratchpad"
+WORK="$(mktemp -d "$TEST_TMP_DIR/scratchpad.XXXXXX")"
+SCRATCH_DIR="$WORK/scratch"
+mkdir -p "$SCRATCH_DIR" "$WORK/bin"
 
-# Test that script exists and is executable
+# An editor that writes to the file it is given
+print -r -- '#!/bin/sh
+echo "note" >"$1"' >"$WORK/bin/writing-editor"
+chmod +x "$WORK/bin/writing-editor"
+
+# Usage: scratch <editor> [argument]...
+# Sets REPLY to the output and `files` to the names of the files created.
+scratch() {
+  local editor="$1"
+  shift
+  rm -f "$SCRATCH_DIR"/*(N)
+  REPLY="$(EDITOR="$editor" TMPDIR="$SCRATCH_DIR" "$SCRIPT_PATH" "$@" 2>&1)" || return
+  files=("$SCRATCH_DIR"/*(N:t))
+}
+
 test_script_exists() {
-  assert_file_exists "$SCRIPT_PATH" "scratchpad script should exist"
-  assert_executable "$SCRIPT_PATH" "scratchpad script should be executable"
+  assert_file_executable "$SCRIPT_PATH" "scratchpad script should be executable"
 }
 
-# Test that common.sh is sourced
-test_common_sourced() {
-  local has_source
-  has_source=$(grep -c "source.*common.sh" "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $has_source -gt 0 ]" "Should source common.sh"
+test_opens_a_file_in_the_editor() {
+  local -a files
+  scratch "$WORK/bin/writing-editor"
+  assert_success $? "$REPLY"
+  assert_equals "${#files}" 1 "Should create one file in TMPDIR"
+  assert_equals "$(<$SCRATCH_DIR/$files[1])" note "The editor should get the file"
+  assert_contains "$REPLY" "saved at: $SCRATCH_DIR/$files[1]" "Should say where the file is"
 }
 
-# Test filename generation logic exists
-test_filename_generation() {
-  # Check for uuidgen or fallback logic
-  local has_uuidgen=$(grep -c "uuidgen" "$SCRIPT_PATH" || echo 0)
-  local has_fallback=$(grep -c "date.*RANDOM" "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $has_uuidgen -gt 0 ]" "Should try to use uuidgen"
-  assert_true "[ $has_fallback -gt 0 ]" "Should have fallback for filename generation"
+test_adds_the_extension() {
+  local -a files
+  scratch "$WORK/bin/writing-editor" py
+  assert_match "$files[1]" '^[^.]+\.py$' "Should end in .py"
+  scratch "$WORK/bin/writing-editor"
+  assert_not_contains "$files[1]" "." "Should have no extension by default"
 }
 
-# Test extension handling
-test_extension_handling() {
-  # Check that script handles extensions
-  local handles_ext=$(grep -c 'EXT="${1:+.$1}"' "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $handles_ext -gt 0 ]" "Should handle file extensions"
+test_names_are_unique() {
+  local -a files
+  local first
+  scratch "$WORK/bin/writing-editor"
+  first="$files[1]"
+  assert_not_empty "$first"
+  scratch "$WORK/bin/writing-editor"
+  assert_not_equals "$files[1]" "$first" "Two runs should use different names"
 }
 
-# Test cleanup trap is set
-test_cleanup_trap() {
-  local has_trap=$(grep -c "^trap.*cleanup" "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $has_trap -gt 0 ]" "Should set cleanup trap for interrupts"
+test_reports_an_unsaved_file() {
+  local -a files
+  scratch true
+  assert_equals "${#files}" 0 "Should leave no file behind"
+  assert_contains "$REPLY" "empty or not saved"
 }
 
-# Test editor selection logic
-test_editor_selection() {
-  # Check for EDITOR environment variable usage
-  local uses_editor=$(grep -c 'EDITOR="${EDITOR:-' "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $uses_editor -gt 0 ]" "Should respect EDITOR environment variable"
+test_help_does_not_open_the_editor() {
+  local -a files
+  scratch "$WORK/bin/writing-editor" --help
+  assert_contains "$REPLY" "Usage:"
+  assert_equals "${#files}" 0 "Should not create a file"
 }
 
-# Test temp directory handling
-test_temp_directory() {
-  # Check that it uses proper temp directory variables
-  local uses_tmpdir=$(grep -c 'TMPDIR\|TMP\|/tmp' "$SCRIPT_PATH" || echo 0)
-  assert_true "[ $uses_tmpdir -gt 0 ]" "Should use standard temp directory"
-}
-
-# Test that script creates unique filenames
-test_unique_filenames() {
-  # This is a behavioral test - we can't easily test actual file creation
-  # but we can verify the logic is there
-  local has_unique_logic=$(grep -E "uuidgen|RANDOM|date.*PID" "$SCRIPT_PATH" | wc -l)
-  assert_true "[ $has_unique_logic -gt 0 ]" "Should have logic for unique filenames"
-}
-
-# Run all tests
+run_test_functions
+rm -rf "$WORK"
 run_tests

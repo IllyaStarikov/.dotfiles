@@ -17,7 +17,8 @@ SCRIPT_PATH="$DOTFILES_DIR/src/scripts/tmux-auto"
 # always takes the "attach" branch and we capture the attach target).
 setup_tmux_mock() {
   MOCK_DIR=$(mktemp -d -t tmux-auto-mock.XXXXXX)
-  MOCK_LOG="$MOCK_DIR/calls.log"
+  export MOCK_LOG="$MOCK_DIR/calls.log"
+  : >"$MOCK_LOG"
   cat >"$MOCK_DIR/tmux" <<'MOCK'
 #!/usr/bin/env bash
 echo "tmux $*" >> "${MOCK_LOG:?}"
@@ -31,8 +32,10 @@ MOCK
   export PATH="$MOCK_DIR:$PATH"
 }
 
+# Leaves the recorded calls in $MOCK_CALLS.
 teardown_tmux_mock() {
   export PATH="$ORIGINAL_PATH"
+  MOCK_CALLS="$(<$MOCK_LOG)"
   rm -rf "$MOCK_DIR"
 }
 
@@ -46,7 +49,7 @@ test_script_exists() {
 test_has_shebang() {
   local first_line
   first_line=$(head -1 "$SCRIPT_PATH")
-  assert_equals "#!/usr/bin/env zsh" "$first_line" "Should have zsh shebang"
+  assert_equals "$first_line" "#!/usr/bin/env zsh" "Should have zsh shebang"
 }
 
 # ---- Behavioral tests -----------------------------------------------------
@@ -58,7 +61,7 @@ test_rejects_extra_args() {
   output=$("$SCRIPT_PATH" one two 2>&1)
   rc=$?
   teardown_tmux_mock
-  assert_equals 2 "$rc" "Should exit 2 on too many args, got $rc"
+  assert_equals "$rc" 2 "Should exit 2 on too many args"
   assert_contains "$output" "too many arguments" "Should print usage error"
 }
 
@@ -70,12 +73,7 @@ test_session_name_from_dir() {
   mkdir -p "$work"
   (cd "$work" && "$SCRIPT_PATH" >/dev/null 2>&1)
   teardown_tmux_mock
-  # tmux mock recorded calls; first call should be `tmux has-session -t myproject`.
-  if grep -q "has-session -t myproject" "$MOCK_LOG"; then
-    pass "Derived session name 'myproject' from cwd basename"
-  else
-    fail "Expected has-session for 'myproject'; mock log: $(cat "$MOCK_LOG")"
-  fi
+  assert_contains "$MOCK_CALLS" "has-session -t myproject"
   rm -rf "${work%/myproject}"
 }
 
@@ -89,11 +87,7 @@ test_session_name_sanitization() {
   (cd "$dotted" && "$SCRIPT_PATH" >/dev/null 2>&1)
   teardown_tmux_mock
   # `.foo.bar` → strip leading dot → `foo.bar` → replace dots with `_` → `foo_bar`.
-  if grep -q "has-session -t foo_bar" "$MOCK_LOG"; then
-    pass "Sanitized .foo.bar → foo_bar"
-  else
-    fail "Expected has-session for 'foo_bar'; mock log: $(cat "$MOCK_LOG")"
-  fi
+  assert_contains "$MOCK_CALLS" "has-session -t foo_bar"
   rm -rf "$work"
 }
 
@@ -105,13 +99,9 @@ test_accepts_path_argument() {
   mkdir -p "$work"
   "$SCRIPT_PATH" "$work" >/dev/null 2>&1
   teardown_tmux_mock
-  if grep -q "has-session -t widget" "$MOCK_LOG"; then
-    pass "cd'd into path argument before deriving session name"
-  else
-    fail "Expected has-session for 'widget'; mock log: $(cat "$MOCK_LOG")"
-  fi
+  assert_contains "$MOCK_CALLS" "has-session -t widget"
   rm -rf "${work%/widget}"
 }
 
-# Run all tests
+run_test_functions
 run_tests

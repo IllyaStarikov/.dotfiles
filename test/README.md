@@ -16,7 +16,19 @@ CI=1 ./test/runner.zsh
 
 # Run quick tests only
 ./test/runner.zsh --quick
+
+# Run one file, a directory, or everything whose path contains some text
+./test/runner.zsh unit/nvim/init_zsh_test.zsh
+./test/runner.zsh unit/nvim
+./test/runner.zsh integration/setup
+./test/runner.zsh '*_zsh_test.zsh'
 ```
+
+A test can be named by its path below `test/`, by any existing absolute or
+relative path, by part of its path, or with a quoted glob. Several names are
+combined. Every category is searched unless a category (`--unit`) or a level
+(`--quick`) is given. A name that matches nothing is an error, and so is an
+unknown option.
 
 ## Test Philosophy
 
@@ -70,6 +82,7 @@ test/
 ├── smoke/              # Quick validation tests (smoke + regression)
 ├── stress/             # Edge case and extreme condition tests
 ├── unit/               # Unit tests (< 5s)
+│   ├── framework/      # Tests of runner.zsh and lib/ themselves
 │   ├── config/         # App configuration tests (kitty, wezterm, tmux, etc.)
 │   ├── lib/            # Library function tests
 │   ├── nvim/           # Neovim configuration tests
@@ -88,15 +101,23 @@ test/
 
 ## Exit Codes
 
-- `0` - All tests passed
-- `1` - One or more tests failed
+- `0` - At least one test file ran and none failed
+- `1` - A test file failed, or every selected file was skipped
+- `2` - Usage error, or a selection that matches no test file
 
-Failure propagation: the runner executes each test file through a wrapper
-that installs an EXIT trap escalating to exit 1 whenever `$FAILED` > 0. Test
-files therefore do NOT need to manage their own exit codes (an unconditional
-`exit 0` at the end of a file no longer masks failed assertions). Inside
+Failure propagation: the runner starts each test file through a wrapper that
+reports the file's `pass`/`fail`/`skip` counts when the shell exits. A file with
+a failed assertion fails whatever its exit status is, so an unconditional
+`exit 0` or an EXIT trap of its own cannot hide the failure. Inside
 `run_test_functions`, a `test_*` function returning non-zero is counted as a
 failure even if it never calls `fail()`.
+
+Skips: a file that cannot run at all calls `skip "reason"` and exits 77; it is
+counted as skipped, not passed. Single checks skipped with `skip "reason"` inside
+a file that runs are counted and listed at the end of the summary.
+
+A file that defines `test_*` functions must call them, either itself or through
+`run_test_functions`. `unit/framework/helpers_test.zsh` checks this.
 
 Gotcha: `assert_x || assert_y` chains count a failure for every missed
 alternative (each assert calls `fail()` internally before `||` moves on).

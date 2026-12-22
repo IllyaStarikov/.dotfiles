@@ -44,9 +44,19 @@ SKIPPED=0
 WARNINGS=0
 TOTAL_TIME=0
 
-# Test patterns
-TEST_PATTERN=""
+# Test selection by path. SELECTION holds "category:path below test/" entries.
+typeset -ra CATEGORIES=(
+  unit functional integration performance smoke e2e security stress workflows
+)
+typeset -a TEST_PATTERNS SELECTION
 EXCLUDE_PATTERN=""
+
+# Results the tests report to the runner. This directory is not exported and is
+# not inside TEST_TMP_DIR, which tests may empty.
+RESULTS_DIR=""
+
+# Checks skipped inside test files, as "test name: reason"
+typeset -a SKIPPED_CHECKS
 
 # Test result tracking for detailed reporting
 # Format: "name|status|duration|message"
@@ -196,7 +206,12 @@ usage() {
   cat <<EOF
 ${BOLD}Dotfiles Unified Test Runner${NC}
 
-${BOLD}Usage:${NC} $0 [OPTIONS] [TEST_PATTERN]
+${BOLD}Usage:${NC} $0 [OPTIONS] [TEST...]
+
+${BOLD}Selecting Tests:${NC}
+  A TEST is a test file, a directory, the start or any part of a path below
+  test/, or a quoted glob. Several are combined. Without a level or category
+  option, every category is searched. A TEST that matches nothing is an error.
 
 ${BOLD}Test Levels:${NC}
   --quick         Run essential tests only (< 30s)
@@ -225,20 +240,28 @@ ${BOLD}Output Options:${NC}
 ${BOLD}Execution Options:${NC}
   --parallel      Currently a no-op (broken counters/races) — pending rewrite
   --bail          Stop on first failure
-  --exclude PAT   Exclude tests matching pattern
+  --exclude PAT   Exclude tests whose path below test/ matches a regex
 
 ${BOLD}Examples:${NC}
   $0                          # Run standard tests
   $0 --quick                  # Quick smoke test
   $0 --unit nvim              # Run Neovim unit tests
+  $0 unit/nvim/init_zsh_test.zsh  # Run one test file
+  $0 integration/setup        # Run the setup integration tests
   $0 --full --ci              # Full CI test run
-  $0 --debug "test_*.zsh"     # Debug specific tests
+  $0 --debug "*_zsh_test.zsh"  # Debug specific tests
 
 ${BOLD}Environment Variables:${NC}
   TEST_TMP_DIR    Temporary directory for tests
+  TEST_TIMEOUT    Time limit for each test file, in seconds
   CI              Set to 1 for CI mode
   DEBUG           Set to 1 for debug output
   NO_COLOR        Set to 1 to disable colors
+
+${BOLD}Exit Status:${NC}
+  0  At least one test file ran and none failed
+  1  A test failed, or every selected test was skipped
+  2  Usage error, or nothing matched
 
 EOF
   exit 0
@@ -248,77 +271,116 @@ EOF
 # TEST DISCOVERY
 # ============================================================================
 
-discover_tests() {
+# Print a usage error and exit.
+usage_error() {
+  print -r -- "$1" >&2
+  print -r -- "Run '$TEST_DIR/runner.zsh --help' for usage." >&2
+  exit 2
+}
+
+# Set `reply` to the test files of a category, as sorted paths below test/.
+category_files() {
   local category="$1"
-  local pattern="${2:-*.zsh}"
-  local test_files=()
+  local -a files
 
   case "$category" in
-    unit)
-      test_files=($(find "$TEST_DIR/unit" -name "$pattern" -type f 2>/dev/null | sort))
+    security)
+      # Security test is at top level
+      files=("$TEST_DIR"/security_test.zsh(N.))
       ;;
-    functional)
-      test_files=($(find "$TEST_DIR/functional" -name "$pattern" -type f 2>/dev/null | sort))
-      ;;
-    integration)
-      test_files=($(find "$TEST_DIR/integration" -name "$pattern" -type f 2>/dev/null | sort))
-      ;;
-    performance)
-      test_files=($(find "$TEST_DIR/performance" -name "$pattern" -type f 2>/dev/null | sort))
-      ;;
-    smoke)
-      test_files=($(find "$TEST_DIR/smoke" -name "$pattern" -type f 2>/dev/null | sort))
+    workflows)
+      # Workflow validation tests are unit tests over .github/workflows/*.yml
+      # and live with them. This category selects just those.
+      files=("$TEST_DIR"/unit/config/workflow*.zsh(N.))
       ;;
     e2e)
       # docker-e2e-test.zsh runs INSIDE a Docker container (it expects
       # /home/testuser, CI=true, etc.), so the host runner skips it.
       # The test/e2e/runner.zsh entrypoint launches Docker and copies
       # the script in.
-      test_files=($(find "$TEST_DIR/e2e" -name "$pattern" -type f \
-        ! -name "runner.zsh" \
-        ! -name "docker-e2e-test.zsh" \
-        2>/dev/null | sort))
+      files=("$TEST_DIR"/e2e/**/*.zsh(N.))
+      files=("${(@)files:#*/(runner|docker-e2e-test).zsh}")
       ;;
-    security)
-      # Security test is at top level
-      if [[ -f "$TEST_DIR/security_test.zsh" ]]; then
-        test_files=("$TEST_DIR/security_test.zsh")
-      fi
-      ;;
-    stress)
-      test_files=($(find "$TEST_DIR/stress" -name "$pattern" -type f 2>/dev/null | sort))
-      ;;
-    workflows)
-      # Workflow validation tests live under test/unit/config/ as
-      # workflow*.zsh because they are unit tests over the
-      # .github/workflows/*.yml files. The dedicated `workflows`
-      # category re-runs them as a focused subset.
-      test_files=($(find "$TEST_DIR/unit/config" -name "workflow*.zsh" -type f 2>/dev/null | sort))
-      ;;
-    all)
-      test_files=($(find "$TEST_DIR" -name "$pattern" -type f \
-        ! -path "*/helpers/*" \
-        ! -path "*/.git/*" \
-        ! -path "*/lib/*" \
-        ! -path "*/logs/*" \
-        ! -path "*/examples/*" \
-        ! -name "runner.zsh" \
-        2>/dev/null | sort))
+    *)
+      files=("$TEST_DIR/$category"/**/*.zsh(N.))
       ;;
   esac
 
-  # Apply exclude pattern if set
-  if [[ -n "$EXCLUDE_PATTERN" ]]; then
-    local filtered=()
-    for file in "${test_files[@]}"; do
-      if [[ ! "$file" =~ $EXCLUDE_PATTERN ]]; then
-        filtered+=("$file")
-      fi
+  reply=("${(@)files#$TEST_DIR/}")
+}
+
+# Set `reply` to the files that a TEST argument selects from a list of paths
+# below test/. Usage: match_files <argument> <path>...
+match_files() {
+  local pattern="$1" candidate root="${TEST_DIR:A}"
+  shift
+
+  # An existing file or directory, relative to test/ or to the current directory
+  for candidate in "$TEST_DIR/$pattern" "$pattern"; do
+    [[ -e "$candidate" ]] || continue
+    candidate="${candidate:A}"
+    if [[ "$candidate" == "$root" ]]; then
+      reply=("$@")
+    elif [[ "$candidate" == "$root"/* ]]; then
+      candidate="${candidate#$root/}"
+      reply=("${(@M)@:#$candidate(|/*)}")
+    else
+      continue
+    fi
+    (( ${#reply} )) && return
+  done
+
+  # Only the path below test/ is matched, never the location of the checkout.
+  pattern="${pattern#$TEST_DIR/}"
+  pattern="${pattern#./}"
+  pattern="${pattern#test/}"
+  if [[ "$pattern" == *[\*\?\[]* ]]; then
+    reply=("${(@M)@:#(${~pattern}|*/${~pattern})}")
+  else
+    reply=("${(@M)@:#*$pattern*}")
+  fi
+}
+
+# Fill SELECTION from the enabled categories, the TEST arguments and --exclude.
+# Usage: select_tests <category>...
+select_tests() {
+  local category file pattern
+  local -a files unmatched reply
+  local -A category_of wanted
+
+  # A file that belongs to two enabled categories runs once, in the first one.
+  for category in "$@"; do
+    category_files "$category"
+    if (( ${#reply} == 0 && ${#TEST_PATTERNS} == 0 )); then
+      log WARN "No $category tests found"
+    fi
+    for file in "${reply[@]}"; do
+      (( ${+category_of[$file]} )) && continue
+      category_of[$file]="$category"
+      files+=("$file")
     done
-    test_files=("${filtered[@]}")
+  done
+
+  for pattern in "${TEST_PATTERNS[@]}"; do
+    match_files "$pattern" "${files[@]}"
+    (( ${#reply} )) || unmatched+=("$pattern")
+    for file in "${reply[@]}"; do
+      wanted[$file]=1
+    done
+  done
+  if (( ${#unmatched} )); then
+    usage_error "No tests matched: ${(j:, :)unmatched} (searched: ${(j:, :)@})
+Name a test file, a directory, part of a path below test/, or a quoted glob:
+  unit/nvim/init_zsh_test.zsh   unit/nvim   integration/setup   '*_zsh_test.zsh'"
   fi
 
-  echo "${test_files[@]}"
+  SELECTION=()
+  for file in "${files[@]}"; do
+    (( ${#TEST_PATTERNS} )) && (( ! ${+wanted[$file]} )) && continue
+    [[ -n "$EXCLUDE_PATTERN" && "$file" =~ $EXCLUDE_PATTERN ]] && continue
+    SELECTION+=("${category_of[$file]}:$file")
+  done
+  (( ${#SELECTION} )) || usage_error "No tests to run (searched: ${(j:, :)@})"
 }
 
 # ============================================================================
@@ -391,10 +453,19 @@ fi
 # bootstrap (sandboxed HOMEs have no zinit checkout).
 export DOTFILES_SKIP_ZINIT_INSTALL=1
 
-# Many test files end with an unconditional `exit 0` or fall off the end, so
-# the file's exit status does not reflect fail() calls. Escalate to exit 1
-# whenever any assertion failed; otherwise preserve the original status.
-trap 'if [[ ${FAILED:-0} -gt 0 ]]; then exit 1; fi' EXIT
+# Report the counters and the reasons for skipped checks to the runner. Many
+# test files end with an unconditional `exit 0`, so the exit status alone does
+# not show a failed assertion. zshexit also runs when a test sets its own EXIT
+# trap, and never in a subshell.
+typeset -r __runner_counts_file="$2"
+zshexit() {
+  emulate -L zsh
+  {
+    print -r -- "${PASSED:-0} ${FAILED:-0} ${SKIPPED:-0}"
+    (( ${#SKIP_REASONS} )) && print -rl -- "${(@)SKIP_REASONS//$'\n'/ }"
+  } >|"$__runner_counts_file"
+}
+set -- "$1"
 
 # Run the actual test
 source "$1"
@@ -442,9 +513,14 @@ EOF
     fi
   fi
 
+  test_timeout="${TEST_TIMEOUT:-$test_timeout}"
+
   # Use timeout command (macOS doesn't support --kill-after)
   # Using arrays to properly handle command and arguments
   local -a timeout_cmd
+  local counts_file="$RESULTS_DIR/counts"
+  rm -f "$counts_file"
+  local -a test_cmd=(zsh "$wrapper_script" "$test_file" "$counts_file")
   local has_timeout=1
 
   if command -v gtimeout >/dev/null 2>&1; then
@@ -467,17 +543,17 @@ EOF
   if [[ $VERBOSE -eq 1 ]]; then
     # Run with or without timeout in verbose mode
     if [[ $has_timeout -eq 1 ]]; then
-      "${timeout_cmd[@]}" $test_timeout zsh "$wrapper_script" "$test_file" 2>&1 </dev/null
+      "${timeout_cmd[@]}" $test_timeout "${test_cmd[@]}" 2>&1 </dev/null
     else
-      zsh "$wrapper_script" "$test_file" 2>&1 </dev/null
+      "${test_cmd[@]}" 2>&1 </dev/null
     fi
     test_status=$?
   else
     # Run with or without timeout in quiet mode
     if [[ $has_timeout -eq 1 ]]; then
-      test_output=$("${timeout_cmd[@]}" $test_timeout zsh "$wrapper_script" "$test_file" 2>&1 </dev/null)
+      test_output=$("${timeout_cmd[@]}" $test_timeout "${test_cmd[@]}" 2>&1 </dev/null)
     else
-      test_output=$(zsh "$wrapper_script" "$test_file" 2>&1 </dev/null)
+      test_output=$("${test_cmd[@]}" 2>&1 </dev/null)
     fi
     test_status=$?
   fi
@@ -485,14 +561,38 @@ EOF
   local end_time=$(date +%s)
   local duration=$((end_time - start_time))
 
+  # A failed assertion fails the test whatever its exit status is.
+  local failed_checks=0 _
+  local -a skip_reasons
+  if [[ -s "$counts_file" ]]; then
+    skip_reasons=("${(@f)$(<$counts_file)}")
+    read -r _ failed_checks _ <<<"$skip_reasons[1]"
+    shift skip_reasons
+  fi
+  if (( failed_checks > 0 )) && [[ $test_status -eq 0 || $test_status -eq 77 ]]; then
+    test_status=1
+  fi
+
   # Process result
-  if [[ $test_status -eq 0 ]]; then
+  if [[ $test_status -eq 77 ]]; then
+    # automake convention: the file cannot run here, e.g. a tool is missing
+    local reason="${(j:; :)skip_reasons}"
+    if [[ -z "$reason" ]]; then
+      local -a output_lines=("${(@f)${test_output:-no reason given}}")
+      reason="$output_lines[-1]"
+    fi
+    [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
+    log WARN "$test_name - SKIPPED ($reason)"
+    ((SKIPPED++))
+    TEST_RESULTS+=("$test_name|skip|$duration|$reason")
+  elif [[ $test_status -eq 0 ]]; then
     # Clear the rest of the line after the progress bar for clean output
     # Only clear if progress bar was shown (not in CI/NO_COLOR mode)
     [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
     log SUCCESS "$test_name (${duration}s)"
     ((PASSED++))
     TEST_RESULTS+=("$test_name|pass|$duration|")
+    SKIPPED_CHECKS+=("${(@)skip_reasons/#/$test_name: }")
   elif [[ $test_status -eq 124 ]] || [[ $test_status -eq 137 ]] || [[ $test_status -eq 143 ]]; then
     # Timeout exit codes: 124 (timeout), 137 (SIGKILL), 143 (SIGTERM)
     [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
@@ -534,18 +634,10 @@ EOF
 
 run_test_category() {
   local category="$1"
-  local pattern="${TEST_PATTERN:-*.zsh}"
+  local -a test_files=("${(@)${(@M)SELECTION:#$category:*}#$category:}")
+  local total=${#test_files}
 
   log INFO "Running $category tests..."
-
-  local test_files=($(discover_tests "$category" "$pattern"))
-  local total=${#test_files[@]}
-
-  if [[ $total -eq 0 ]]; then
-    log WARN "No $category tests found matching pattern: $pattern"
-    return 0
-  fi
-
   log INFO "Found $total $category test(s)"
 
   # --parallel was a known-broken option: PASSED/FAILED counters are not
@@ -557,15 +649,15 @@ run_test_category() {
     log WARN "--parallel is currently a no-op (broken counters/races); running sequentially"
   fi
 
-  local count=0
+  local count=0 rc=0 test_file
   for test_file in "${test_files[@]}"; do
     ((count++))
 
     # Show progress bar before running test
     [[ $VERBOSE -eq 0 ]] && show_progress "$count" "$total"
 
-    run_test "$test_file"
-    local rc=$?
+    run_test "$TEST_DIR/$test_file"
+    rc=$?
 
     # After the last test, ensure we have a clean line
     if [[ $count -eq $total ]] && [[ $VERBOSE -eq 0 ]]; then
@@ -578,6 +670,7 @@ run_test_category() {
   done
 
   [[ $VERBOSE -eq 0 ]] && echo # New line after progress bar
+  return 0
 }
 
 # ============================================================================
@@ -587,6 +680,7 @@ run_test_category() {
 setup_test_environment() {
   # Create temp directory
   mkdir -p "$TEST_TMP_DIR"
+  RESULTS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles_results.XXXXXX")" || exit 1
 
   # Export environment variables for tests
   export DOTFILES_DIR
@@ -601,6 +695,7 @@ cleanup_test_environment() {
   if [[ -d "$TEST_TMP_DIR" ]]; then
     rm -rf "$TEST_TMP_DIR"
   fi
+  rm -rf "$RESULTS_DIR"
 
   log DEBUG "Test environment cleaned up"
 }
@@ -624,6 +719,9 @@ generate_report() {
     x_mark="[FAIL]"
   fi
 
+  local skipped="$SKIPPED"
+  (( ${#SKIPPED_CHECKS} )) && skipped="$SKIPPED files, ${#SKIPPED_CHECKS} checks in other files"
+
   echo
   echo "$sep"
   echo "${BOLD}Test Results Summary${NC}"
@@ -631,7 +729,7 @@ generate_report() {
   echo
   printf "  ${GREEN}%-12s${NC} %s\n" "Passed:" "$PASSED"
   printf "  ${RED}%-12s${NC} %s\n" "Failed:" "$FAILED"
-  printf "  ${YELLOW}%-12s${NC} %s\n" "Skipped:" "$SKIPPED"
+  printf "  ${YELLOW}%-12s${NC} %s\n" "Skipped:" "$skipped"
   [[ $WARNINGS -gt 0 ]] && printf "  ${YELLOW}%-12s${NC} %s\n" "Warnings:" "$WARNINGS"
   echo
   printf "  ${BOLD}%-12s${NC} %s\n" "Total:" "$total"
@@ -654,7 +752,16 @@ generate_report() {
     echo
   fi
 
-  if [[ $FAILED -eq 0 ]]; then
+  if (( ${#SKIPPED_CHECKS} )); then
+    echo "${YELLOW}Skipped Checks:${NC}"
+    echo "$subsep"
+    print -rl -- "  ${(@)^SKIPPED_CHECKS}"
+    echo
+  fi
+
+  if [[ $FAILED -eq 0 && $PASSED -eq 0 ]]; then
+    echo "${YELLOW}${BOLD}No test ran: everything was skipped${NC}"
+  elif [[ $FAILED -eq 0 ]]; then
     echo "${GREEN}${BOLD}All tests passed!${NC}"
   else
     echo "${RED}${BOLD}Tests failed!${NC}"
@@ -728,6 +835,7 @@ generate_github_summary() {
 | Passed | $PASSED |
 | Failed | $FAILED |
 | Skipped | $SKIPPED |
+| Skipped checks | ${#SKIPPED_CHECKS} |
 | **Total** | $total |
 | **Success Rate** | ${success_rate}% |
 | **Duration** | ${TOTAL_TIME}s |
@@ -757,24 +865,29 @@ main() {
   local start_time=$(date +%s)
 
   # Parse arguments
+  local level_given=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       # Test levels
       --quick)
         TEST_LEVEL="quick"
+        level_given=1
         shift
         ;;
       --standard)
         TEST_LEVEL="standard"
+        level_given=1
         shift
         ;;
       --full)
         TEST_LEVEL="full"
+        level_given=1
         shift
         ;;
       --ci)
         CI_MODE=1
         TEST_LEVEL="full"
+        level_given=1
         shift
         ;;
 
@@ -849,6 +962,7 @@ main() {
         shift
         ;;
       --exclude)
+        [[ -n "${2:-}" ]] || usage_error "--exclude needs a pattern"
         EXCLUDE_PATTERN="$2"
         shift 2
         ;;
@@ -858,17 +972,19 @@ main() {
         usage
         ;;
 
-      # Test pattern
+      -*)
+        usage_error "Unknown option: $1"
+        ;;
+
+      # Test file, directory or pattern
       *)
-        TEST_PATTERN="$1"
+        TEST_PATTERNS+=("$1")
         shift
         ;;
     esac
   done
 
-  # Setup
   setup_colors
-  setup_test_environment
 
   # Determine what to run based on level
   if [[ $RUN_ALL -eq 1 ]]; then
@@ -882,8 +998,11 @@ main() {
     RUN_STRESS=1
     RUN_WORKFLOWS=1
   elif [[ $RUN_UNIT -eq 0 && $RUN_FUNCTIONAL -eq 0 && $RUN_INTEGRATION -eq 0 && $RUN_PERFORMANCE -eq 0 && $RUN_SMOKE -eq 0 && $RUN_E2E -eq 0 && $RUN_SECURITY -eq 0 && $RUN_STRESS -eq 0 && $RUN_WORKFLOWS -eq 0 ]]; then
-    # No specific category selected, use test level
-    case "$TEST_LEVEL" in
+    # No specific category selected, use the test level. A named test is looked
+    # up in every category unless a level was asked for.
+    local level="$TEST_LEVEL"
+    (( ${#TEST_PATTERNS} && ! level_given )) && level="any"
+    case "$level" in
       quick)
         RUN_UNIT=1
         ;;
@@ -898,8 +1017,28 @@ main() {
         RUN_PERFORMANCE=1
         RUN_WORKFLOWS=1
         ;;
+      any)
+        RUN_UNIT=1
+        RUN_FUNCTIONAL=1
+        RUN_INTEGRATION=1
+        RUN_PERFORMANCE=1
+        RUN_SMOKE=1
+        RUN_E2E=1
+        RUN_SECURITY=1
+        RUN_STRESS=1
+        RUN_WORKFLOWS=1
+        ;;
     esac
   fi
+
+  local _cat _flag
+  local -a enabled_categories
+  for _cat in "${CATEGORIES[@]}"; do
+    _flag="RUN_${(U)_cat}"
+    (( ${(P)_flag} )) && enabled_categories+=("$_cat")
+  done
+  select_tests "${enabled_categories[@]}"
+  setup_test_environment
 
   # Print header
   local sep="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -909,35 +1048,17 @@ main() {
   echo "${BOLD}Dotfiles Test Runner${NC}"
   echo "$sep"
   echo "Level: $TEST_LEVEL"
-  [[ -n "$TEST_PATTERN" ]] && echo "Pattern: $TEST_PATTERN"
+  (( ${#TEST_PATTERNS} )) && echo "Pattern: ${(j:, :)TEST_PATTERNS}"
   [[ -n "$EXCLUDE_PATTERN" ]] && echo "Exclude: $EXCLUDE_PATTERN"
   echo "$sep"
   echo
 
-  # Run tests. Iterate so --bail can short-circuit instead of falling through
-  # `[[ $RUN_X -eq 1 ]] && run_test_category` chains where each && only
-  # short-circuits the next category, not the rest.
-  local _enabled_categories=(
-    "unit:$RUN_UNIT"
-    "functional:$RUN_FUNCTIONAL"
-    "integration:$RUN_INTEGRATION"
-    "performance:$RUN_PERFORMANCE"
-    "smoke:$RUN_SMOKE"
-    "e2e:$RUN_E2E"
-    "security:$RUN_SECURITY"
-    "stress:$RUN_STRESS"
-    "workflows:$RUN_WORKFLOWS"
-  )
-  local _entry _cat _on
-  for _entry in "${_enabled_categories[@]}"; do
-    _cat="${_entry%:*}"
-    _on="${_entry#*:}"
-    [[ $_on -eq 1 ]] || continue
+  # Run the categories that have selected tests, in order.
+  for _cat in "${CATEGORIES[@]}"; do
+    (( ${SELECTION[(I)$_cat:*]} )) || continue
     if ! run_test_category "$_cat"; then
-      if [[ $BAIL_ON_FAIL -eq 1 ]]; then
-        log WARN "Bailing on first failure (--bail set)"
-        break
-      fi
+      log WARN "Bailing on first failure (--bail set)"
+      break
     fi
   done
 
@@ -954,7 +1075,8 @@ main() {
   cleanup_test_environment
 
   # Exit with appropriate code
-  [[ $FAILED -eq 0 ]] && exit 0 || exit 1
+  (( FAILED == 0 && PASSED > 0 )) && exit 0
+  exit 1
 }
 
 # Run main function

@@ -4,6 +4,7 @@ Shared test framework and helpers for all test suites.
 
 ## Files
 
+- `framework.zsh` - `test_helpers.zsh` plus `log` and default paths, for older tests
 - `test_helpers.zsh` - Main test framework (assertions, helpers, Neovim test utilities)
 
 ## Usage
@@ -41,12 +42,26 @@ assert_contains "$text" "substring"
 assert_command_succeeds "command"
 ```
 
+Every assertion takes an optional message as its last argument. A failure prints
+the message, the compared values and the line that failed. Numeric assertions
+fail when an operand is not an integer, and `assert_contains` fails when the text
+to look for is empty.
+
 ### Test Results
 
 ```bash
 pass                    # Mark success
 fail "reason"          # Mark failure
 skip "reason"          # Skip test
+```
+
+### Running Test Functions
+
+```bash
+test_something() { assert_equals "$(my_command)" "expected"; }
+
+run_test_functions     # Run every test_* function in this file, one result each
+run_tests              # Print totals; status 1 on a failure or if nothing ran
 ```
 
 ### Helpers
