@@ -230,7 +230,8 @@ src/git/gitmessage    → ~/.gitmessage
 
 # Language configs
 src/language/.clang-format      → ~/.clang-format
-src/language/clangd_config.yaml → ~/.config/clangd/config.yaml
+src/language/clangd_config.yaml → ~/Library/Preferences/clangd/config.yaml   (macOS only)
+src/language/clangd_config.yaml → ~/.config/clangd/config.yaml   (Linux only)
 src/language/isort.cfg          → ~/.isort.cfg
 src/language/latexmkrc          → ~/.latexmkrc
 src/language/markdownlint.json  → ~/.markdownlintrc

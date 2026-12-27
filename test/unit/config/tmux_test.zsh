@@ -19,7 +19,7 @@ TMUX_SANDBOX="$(mktemp -d /tmp/tmux_test.XXXXXX)" || exit 1
 tm() {
   env -u TMUX -u TMUX_PANE -u EDITOR -u VISUAL HOME="$TMUX_SANDBOX" \
     XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" \
-    tmux -u -L test "$@"
+    tmux -u -S "$TMUX_SANDBOX/socket" "$@"
 }
 
 # The binding of a key, with the runs of blanks that align list-keys squeezed.
@@ -125,6 +125,17 @@ test_multi_click_copies_only_outside_mouse_programs() {
     assert_contains "$(binding root $key)" copy-pipe-and-cancel
     assert_contains "$(binding copy-mode-vi $key)" copy-pipe-and-cancel
   done
+}
+
+# The status bar runs its scripts from here as soon as the config is loaded, so the path has to
+# be right by the next command. The shell of the status bar expands a tilde.
+test_dotfiles_path_is_set_when_the_config_is_loaded() {
+  local config="$DOTFILES_DIR/src/tmux.conf" dir
+  dir="$(tm set-environment -g DOTFILES /opt/elsewhere \; source-file "$config" \; \
+    show -gv @dotfiles)"
+  assert_equals "$dir" /opt/elsewhere "a DOTFILES of the environment should be used"
+  dir="$(tm set-environment -gu DOTFILES \; source-file "$config" \; show -gv @dotfiles)"
+  assert_equals "${dir/#\~/$TMUX_SANDBOX}" "$TMUX_SANDBOX/.dotfiles" "without DOTFILES"
 }
 
 # prefix r loads the file again into a running server.

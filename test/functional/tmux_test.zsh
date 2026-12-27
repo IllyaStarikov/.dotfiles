@@ -22,7 +22,7 @@ CLIENT_TERM=xterm-256color        # what the outer terminal calls itself
 tm() {
   env -u TMUX -u TMUX_PANE -u EDITOR -u VISUAL -u TERMINFO HOME="$TMUX_SANDBOX" \
     XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" SHELL=/bin/sh \
-    PATH="$TMUX_SANDBOX/bin:$PATH" TERM="$CLIENT_TERM" tmux -u -L test "$@"
+    PATH="$TMUX_SANDBOX/bin:$PATH" TERM="$CLIENT_TERM" tmux -u -S "$TMUX_SANDBOX/socket" "$@"
 }
 
 # Wait until a command succeeds, while reading what tmux draws on the client.

@@ -55,34 +55,41 @@ test_language_list_names_every_config() {
   assert_empty "$(diff <(print -r -- "$listed") <(print -r -- "$actual"))"
 }
 
+# Some links are made on one system only, and the map says so behind them. symlinks.sh asks uname
+# for the system, so a stand-in lets the test read the map for both.
 test_symlink_map_matches_what_the_setup_links() {
-  local home="${TEST_TMP_DIR:A}/readme_home"
-  mkdir -p "$home"
-  local links listed
-  # The map has one line for all scripts, each of which is linked under its own name.
-  links="$(HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.state" \
-    zsh "$SRC/setup/symlinks.sh" --dry-run 2>&1 \
-    | awk -v home="$home/" -v repo="$DOTFILES_DIR/" '
-        $1 == "From:" { source = substr($0, index($0, $2)); sub(repo, "", source) }
-        $1 == "To:" {
-          target = substr($0, index($0, $2)); sub(home, "~/", target)
-          name = source
-          if (sub(/^src\/scripts\//, "", name) && target == "~/.local/bin/" name) {
-            source = "src/scripts/*"; target = "~/.local/bin/*"
-          }
-          print source, target
-        }' | sort -u)"
-  assert_not_empty "$links" "symlinks.sh --dry-run should print the links"
+  local home="${TEST_TMP_DIR:A}/readme_home" bin="${TEST_TMP_DIR:A}/readme_bin"
+  mkdir -p "$home" "$bin"
+  print -l '#!/bin/sh' 'echo "$FAKE_SYSTEM"' >"$bin/uname"
+  chmod +x "$bin/uname"
+  local system other links listed
+  for system other in Darwin Linux Linux macOS; do
+    # The map has one line for all scripts, each of which is linked under its own name.
+    links="$(HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.state" \
+      FAKE_SYSTEM="$system" PATH="$bin:$PATH" \
+      zsh "$SRC/setup/symlinks.sh" --dry-run 2>&1 \
+      | awk -v home="$home/" -v repo="$DOTFILES_DIR/" '
+          $1 == "From:" { source = substr($0, index($0, $2)); sub(repo, "", source) }
+          $1 == "To:" {
+            target = substr($0, index($0, $2)); sub(home, "~/", target)
+            name = source
+            if (sub(/^src\/scripts\//, "", name) && target == "~/.local/bin/" name) {
+              source = "src/scripts/*"; target = "~/.local/bin/*"
+            }
+            print source, target
+          }' | sort -u)"
+    assert_not_empty "$links" "symlinks.sh --dry-run should print the links on $system"
 
-  listed="$(awk -v ostype="$OSTYPE" '
-    !/^src\/[^ ]+ +→ / { next }
-    /\(Linux only\)$/ && ostype !~ /^linux/ { next }
-    { sub(/\/$/, "", $1); sub(/\/$/, "", $3) }
-    $1 ~ /\/\*$/ { $3 = $3 "/*" }
-    { print $1, $3 }
-  ' "$README" | sort)"
-  assert_not_empty "$listed" "the map should be found"
-  assert_empty "$(diff <(print -r -- "$listed") <(print -r -- "$links"))"
+    listed="$(awk -v other="($other only)" '
+      !/^src\/[^ ]+ +→ / || index($0, other) { next }
+      { sub(/\/$/, "", $1); sub(/\/$/, "", $3) }
+      $1 ~ /\/\*$/ { $3 = $3 "/*" }
+      { print $1, $3 }
+    ' "$README" | sort)"
+    assert_not_empty "$listed" "the map should be found"
+    assert_empty "$(diff <(print -r -- "$listed") <(print -r -- "$links"))" \
+      "the map should list the links that are made on $system"
+  done
 }
 
 run_test_functions
