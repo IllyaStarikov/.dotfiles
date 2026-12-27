@@ -145,6 +145,40 @@ run_case() {
 }
 
 # ============================================================================
+# Choices
+# ============================================================================
+
+# LuaSnip changes a choice only while the cursor is at a stop inside it, so an alternative without
+# one ends the choice, or is never entered at all.
+test_every_alternative_of_a_choice_holds_the_cursor() {
+  run_case <<'LUA'
+local H = ...
+local types = require("luasnip.util.types")
+local count, stuck = 0, {}
+local function visit(node, where)
+  for n, alternative in ipairs(node.choices or {}) do
+    count = count + 1
+    if alternative.type == types.snippetNode and #alternative.insert_nodes == 0 then
+      table.insert(stuck, ("%s, alternative %d"):format(where, n))
+    end
+    visit(alternative, where)
+  end
+  for _, child in ipairs(node.nodes or {}) do
+    visit(child, where)
+  end
+end
+for file in vim.fs.dir(H.dir) do
+  local ft = file:match("^(.+)%.lua$")
+  for _, snip in ipairs(ft and H.ls.get_snippets(ft) or {}) do
+    visit(snip, ("%s: %q"):format(file, snip.trigger))
+  end
+end
+assert(count > 100, "only " .. count .. " alternatives were checked")
+H.eq(stuck, {}, "alternatives without a stop")
+LUA
+}
+
+# ============================================================================
 # Names taken from the file
 # ============================================================================
 
@@ -363,6 +397,26 @@ LUA
 }
 
 # ============================================================================
+# HTML
+# ============================================================================
+
+test_html_anchor_can_open_in_the_same_tab() {
+  run_case <<'LUA'
+local H = ...
+local new_tab = '<a href="#" target="_blank" rel="noopener">Link text</a>'
+H.eq(H.expand("html", "", "a"), { new_tab }, "a")
+H.ls.jump(1)
+H.ls.change_choice(1)
+H.eq(H.lines(), { '<a href="#">Link text</a>' }, "a, choice 2")
+H.ls.change_choice(1)
+H.eq(H.lines(), { new_tab }, "a, back to choice 1")
+H.ls.jump(1)
+local node = H.ls.session.current_nodes[vim.api.nvim_get_current_buf()]
+H.eq(node:get_text(), { "Link text" }, "the third placeholder")
+LUA
+}
+
+# ============================================================================
 # Markdown
 # ============================================================================
 
@@ -509,6 +563,21 @@ for trigger, keyword in pairs({ ["if"] = "then", ["while"] = "do" }) do
   H.ls.jump(1)
   local node = H.ls.session.current_nodes[vim.api.nvim_get_current_buf()]
   H.eq(node:get_buf_position(), { 1, 2 }, trigger .. ": the third stop is the body")
+end
+LUA
+}
+
+test_shell_redirect_steps_through_every_target() {
+  run_case <<'LUA'
+local H = ...
+H.expand("sh", "", "redirect")
+for _, expected in ipairs({ ">> file", "2>&1", "&> file", "< file", "> file" }) do
+  H.ls.change_choice(1)
+  H.eq(H.lines(), { expected }, "next target")
+end
+for _, expected in ipairs({ "< file", "&> file", "2>&1" }) do
+  H.ls.change_choice(-1)
+  H.eq(H.lines(), { expected }, "previous target")
 end
 LUA
 }

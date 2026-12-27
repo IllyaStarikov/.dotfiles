@@ -200,7 +200,7 @@ return {
     t('<a href="'),
     i(1, "#"),
     t('"'),
-    c(2, { { t(' target="_blank" rel="noopener"') }, t("") }),
+    c(2, { t(' target="_blank" rel="noopener"'), t("") }),
     t(">"),
     i(3, "Link text"),
     t("</a>"),

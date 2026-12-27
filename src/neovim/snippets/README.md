@@ -77,5 +77,8 @@ s("req", {
 The text of `i()` must be a string. For a default computed at expansion time, such as a name taken
 from the file, use a dynamic node as the `class` snippet in `python.lua` does.
 
+In a choice, write an alternative that is only text as `t("2>&1")`, not as `{ t("2>&1") }`. A table
+needs a placeholder: without one `Ctrl+j` cannot leave the alternative, or never gets to the choice.
+
 LuaSnip reloads a snippet file when it is saved. `test/unit/nvim/snippet_expansion_test.zsh`
 expands snippets and checks the text they insert, and checks the trigger table above.
