@@ -1,5 +1,5 @@
 --------------------------------------------------------------------------------
--- lsp/servers.lua - Language Server Protocol configuration
+-- lsp.lua - Language Server Protocol configuration
 --
 -- DESCRIPTION:
 --   Configures LSP servers for various programming languages. Integrates with
@@ -21,7 +21,6 @@
 --   - Work-specific override support
 --   - Blink.cmp completion integration
 --   - Consistent keybindings across servers
---   - Format on save for supported languages
 --
 -- USAGE:
 --   Called automatically from plugins configuration:
@@ -93,60 +92,62 @@ local function setup_lsp()
     end
   end
 
+  -- No work config took over: there is none, it declined, or it failed. work-init.lua sets this
+  -- flag on every work machine before that is known, and :WorkStatus reports it.
+  vim.g.work_lsp_override = nil
+
   -- Use native vim.lsp.config API (Neovim 0.11+)
   -- nvim-lspconfig still provides default configs in lsp/ directory
 
-  -- 1. Setup Mason for LSP management (skip if work override is active)
-  if not vim.g.work_lsp_override then
-    require("mason").setup({
-      ui = {
-        border = "rounded",
-        icons = {
-          package_installed = "✓",
-          package_pending = "➜",
-          package_uninstalled = "✗",
-        },
+  -- 1. Setup Mason for LSP management
+  require("mason").setup({
+    ui = {
+      border = "rounded",
+      icons = {
+        package_installed = "✓",
+        package_pending = "➜",
+        package_uninstalled = "✗",
       },
-    })
+    },
+  })
 
-    require("mason-lspconfig").setup({
-      -- Ensure these servers are installed
-      -- Note: sourcekit (Swift) must be installed via Xcode, not Mason
-      -- Note: solargraph (Ruby) may fail if system Ruby is too old
-      ensure_installed = {
-        -- keep-sorted start
-        "bashls", -- Bash/Shell
-        "clangd", -- C/C++
-        "cmake", -- CMake
-        "cssls", -- CSS
-        "dockerls", -- Docker
-        "emmet_ls", -- Emmet for HTML/CSS
-        "gopls", -- Go
-        "harper_ls", -- Grammar/style for prose (markdown, git commits)
-        "html", -- HTML
-        "jsonls", -- JSON
-        "lemminx", -- XML
-        "lua_ls", -- Lua
-        "marksman", -- Markdown
-        "perlnavigator", -- Perl
-        "pyright", -- Python
-        "rust_analyzer", -- Rust
-        -- "solargraph", -- Ruby (commented out - install via gem install solargraph instead)
-        -- sourcekit removed - not available in Mason, configured separately below
-        "taplo", -- TOML
-        "texlab", -- LaTeX
-        "ts_ls", -- TypeScript/JavaScript
-        "yamlls", -- YAML
-        "zls", -- Zig (can be used for assembly)
-        -- keep-sorted end
-      },
-      -- Disable automatic server setup to prevent duplicates.
-      -- (v2 of mason-lspconfig only knows ensure_installed and
-      -- automatic_enable; the old automatic_installation/handlers keys
-      -- were removed.)
-      automatic_enable = false,
-    })
-  end
+  require("mason-lspconfig").setup({
+    -- Ensure these servers are installed
+    -- Note: sourcekit (Swift) must be installed via Xcode, not Mason
+    -- Note: solargraph (Ruby) may fail if system Ruby is too old
+    ensure_installed = {
+      -- keep-sorted start
+      "bashls", -- Bash/Shell
+      "clangd", -- C/C++
+      "cmake", -- CMake
+      "cssls", -- CSS
+      "dockerls", -- Docker
+      "emmet_ls", -- Emmet for HTML/CSS
+      "gopls", -- Go
+      "harper_ls", -- Grammar/style for prose (markdown, git commits)
+      "html", -- HTML
+      "jsonls", -- JSON
+      "lemminx", -- XML
+      "lua_ls", -- Lua
+      "marksman", -- Markdown
+      "perlnavigator", -- Perl
+      "pyright", -- Python
+      "rust_analyzer", -- Rust
+      -- "solargraph", -- Ruby (commented out - install via gem install solargraph instead)
+      -- sourcekit removed - not available in Mason, configured separately below
+      "taplo", -- TOML
+      "texlab", -- LaTeX
+      "ts_ls", -- TypeScript/JavaScript
+      "yamlls", -- YAML
+      "zls", -- Zig (can be used for assembly)
+      -- keep-sorted end
+    },
+    -- Disable automatic server setup to prevent duplicates.
+    -- (v2 of mason-lspconfig only knows ensure_installed and
+    -- automatic_enable; the old automatic_installation/handlers keys
+    -- were removed.)
+    automatic_enable = false,
+  })
 
   -- 2. LSP server configurations (using native vim.lsp.config API)
 
@@ -155,15 +156,17 @@ local function setup_lsp()
   if not vim.g.diagnostics_configured then
     vim.g.diagnostics_configured = true
 
-    -- First, disable virtual text to prevent default display
     vim.diagnostic.config({
+      -- The "dotfiles/one_per_line" handler below draws the text instead
       virtual_text = false,
+      ["dotfiles/one_per_line"] = true,
       signs = {
         text = {
-          [vim.diagnostic.severity.ERROR] = " ",
-          [vim.diagnostic.severity.WARN] = " ",
-          [vim.diagnostic.severity.HINT] = "󰌵 ",
-          [vim.diagnostic.severity.INFO] = " ",
+          -- Escapes, because tools have silently dropped the bare glyphs from this file
+          [vim.diagnostic.severity.ERROR] = "\u{f00d} ",
+          [vim.diagnostic.severity.WARN] = "\u{f071} ",
+          [vim.diagnostic.severity.HINT] = "\u{f0335} ",
+          [vim.diagnostic.severity.INFO] = "\u{f05a} ",
         },
       },
       underline = true,
@@ -185,37 +188,35 @@ local function setup_lsp()
     -- writing never grows trailing gray text mid-sentence.
     local prose_filetypes = { markdown = true, gitcommit = true, text = true }
 
-    -- Custom handler that shows only one diagnostic per line (scoped to current buffer)
-    local function show_diagnostic_virtual_text()
-      local bufnr = vim.api.nvim_get_current_buf()
+    -- What each source shows now: bufnr -> diagnostic namespace -> diagnostics
+    local shown = {}
 
-      -- Clear previous virtual text for current buffer only
+    -- Draw the most severe diagnostic of each line, over all sources
+    local function render(bufnr)
+      if not vim.api.nvim_buf_is_loaded(bufnr) then
+        return
+      end
       vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
-      local diagnostics = vim.diagnostic.get(bufnr)
-      local prose = prose_filetypes[vim.bo[bufnr].filetype]
 
-      -- Group diagnostics by line
-      local line_diagnostics = {}
-      for _, diagnostic in ipairs(diagnostics) do
-        local skip = prose and diagnostic.severity > vim.diagnostic.severity.WARN
-        local line = diagnostic.lnum
-        if
-          not skip
-          and (not line_diagnostics[line] or diagnostic.severity < line_diagnostics[line].severity)
-        then
-          line_diagnostics[line] = diagnostic
+      local prose = prose_filetypes[vim.bo[bufnr].filetype]
+      local worst = {}
+      for _, diagnostics in pairs(shown[bufnr] or {}) do
+        for _, diagnostic in ipairs(diagnostics) do
+          local skip = prose and diagnostic.severity > vim.diagnostic.severity.WARN
+          local current = worst[diagnostic.lnum]
+          if not skip and (not current or diagnostic.severity < current.severity) then
+            worst[diagnostic.lnum] = diagnostic
+          end
         end
       end
 
-      -- Display virtual text for the most severe diagnostic on each line
-      for line, diagnostic in pairs(line_diagnostics) do
-        local msg = diagnostic.message
-        -- Truncate long messages
-        if #msg > 80 then
-          msg = msg:sub(1, 77) .. "..."
+      for line, diagnostic in pairs(worst) do
+        local msg = vim.split(diagnostic.message, "\n")[1]
+        if vim.fn.strchars(msg) > 80 then
+          msg = vim.fn.strcharpart(msg, 0, 77) .. "..."
         end
 
-        -- Add virtual text with extra spacing
+        -- pcall: the line may be gone by the time a source reports it
         pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, line, 0, {
           virt_text = {
             {
@@ -229,22 +230,25 @@ local function setup_lsp()
       end
     end
 
-    -- Update virtual text on diagnostic change and on focus/buffer entry.
-    -- Both registrations live in a named augroup with `clear = true` so
-    -- they're idempotent (LSP setup may run more than once during plugin
-    -- reload) — otherwise we accrue duplicate callbacks and the diagnostic
-    -- virtual text flickers as each handler races to render.
-    local diag_group = vim.api.nvim_create_augroup("dotfiles_lsp_diag_redraw", { clear = true })
-    vim.api.nvim_create_autocmd("DiagnosticChanged", {
-      group = diag_group,
-      callback = function()
-        show_diagnostic_virtual_text()
+    -- As a handler the text follows vim.diagnostic: it goes away when diagnostics are disabled
+    -- or hidden, and waits for the end of insert mode. Handlers run once per source.
+    vim.diagnostic.handlers["dotfiles/one_per_line"] = {
+      show = function(source, bufnr, diagnostics)
+        shown[bufnr] = shown[bufnr] or {}
+        shown[bufnr][source] = diagnostics
+        render(bufnr)
       end,
-    })
-    vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
-      group = diag_group,
-      callback = function()
-        show_diagnostic_virtual_text()
+      hide = function(source, bufnr)
+        if shown[bufnr] and shown[bufnr][source] then
+          shown[bufnr][source] = nil
+          render(bufnr)
+        end
+      end,
+    }
+    vim.api.nvim_create_autocmd("BufWipeout", {
+      group = vim.api.nvim_create_augroup("dotfiles_lsp_diag_text", { clear = true }),
+      callback = function(args)
+        shown[args.buf] = nil
       end,
     })
   end
@@ -265,9 +269,9 @@ local function setup_lsp()
 
   -- Simple on_attach function for LSP keybindings
   local on_attach = function(client, bufnr)
-    -- Disable semantic tokens for servers that don't properly support it
+    -- Disable semantic tokens for a server that doesn't properly support them
     -- This prevents errors when switching buffers with bufferline
-    if client.name == "clangd" or client.name == "pyright" or client.name == "marksman" then
+    if client.name == "marksman" then
       client.server_capabilities.semanticTokensProvider = nil
     end
 
@@ -306,15 +310,19 @@ local function setup_lsp()
     end
 
     local buf = vim.lsp.buf -- alias for convenience
-    local map = function(mode, lhs, rhs, desc)
+    local map = function(mode, lhs, rhs, desc, extra)
       if desc then
         desc = "[LSP] " .. desc
       end
-      vim.keymap.set(mode, lhs, rhs, {
-        buffer = bufnr,
-        silent = true,
-        noremap = true,
-        desc = desc,
+      local opts = { buffer = bufnr, silent = true, noremap = true, desc = desc }
+      vim.keymap.set(mode, lhs, rhs, vim.tbl_extend("force", opts, extra or {}))
+    end
+    local jump = function(count)
+      vim.diagnostic.jump({
+        count = count,
+        on_jump = function(_, buffer)
+          vim.diagnostic.open_float({ bufnr = buffer, scope = "cursor", focus = false })
+        end,
       })
     end
 
@@ -322,34 +330,47 @@ local function setup_lsp()
     map("n", "gd", buf.definition, "Go to definition")
     map("n", "gD", buf.declaration, "Go to declaration")
     map("n", "gi", buf.implementation, "Go to implementation")
-    map("n", "gr", buf.references, "Find references")
-    map("n", "K", buf.hover, "Hover documentation")
+    -- Without nowait gr would wait for 'timeoutlen', because Neovim maps grn, gra, grr, gri, grt
+    -- and grx. Those are out of reach in these buffers: use <F2>, <F4>, gr and gi.
+    map("n", "gr", buf.references, "Find references", { nowait = true })
+    -- In TeX buffers K stays with VimTeX, which opens the documentation of the package.
+    if client.name ~= "texlab" then
+      map("n", "K", buf.hover, "Hover documentation")
+    end
     map("n", "<F2>", buf.rename, "Rename symbol")
     map("n", "<F4>", buf.code_action, "Code actions")
     map("n", "gl", vim.diagnostic.open_float, "Show diagnostics") -- Show diagnostics in floating window
     map("n", "[d", function()
-      vim.diagnostic.jump({ count = -1, float = true })
+      jump(-1)
     end, "Prev diagnostic")
     map("n", "]d", function()
-      vim.diagnostic.jump({ count = 1, float = true })
+      jump(1)
     end, "Next diagnostic")
   end
 
   -- Enable language servers only if they exist
   local servers = {
     pyright = {
-      -- Prevent pyright from using home directory as workspace root
-      -- Note: ~/pyproject.toml exists for global ruff config, which breaks default detection
-      -- Root markers searched in order; first match wins
-      root_markers = {
-        "pyrightconfig.json", -- Most specific marker first
-        "setup.py",
-        "setup.cfg",
-        "requirements.txt",
-        "Pipfile",
-        -- pyproject.toml excluded to avoid matching ~/pyproject.toml
-        ".git",
-      },
+      -- The nearest Python project, else the repository. Never the home directory: it holds a
+      -- link to the global pyproject.toml. A list in root_markers cannot leave a directory out.
+      root_dir = function(bufnr, on_dir)
+        local home = vim.uv.fs_realpath(vim.env.HOME)
+        for _, markers in ipairs({
+          { "pyrightconfig.json" }, -- Most specific marker first
+          { "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile" },
+          { ".git" },
+        }) do
+          local root = vim.fs.root(bufnr, function(name, path)
+            return vim.tbl_contains(markers, name) and vim.uv.fs_realpath(path) ~= home
+          end)
+          if root then
+            return on_dir(root)
+          end
+        end
+        on_dir(nil) -- a single file still gets the server
+      end,
+      -- Without a root Neovim would fall back to the markers of nvim-lspconfig, which match there
+      root_markers = {},
       settings = {
         python = {
           analysis = {
@@ -359,7 +380,6 @@ local function setup_lsp()
             typeCheckingMode = "basic",
             -- Add completion-specific settings
             autoImportCompletions = true,
-            completeFunctionParens = true,
           },
         },
       },
@@ -374,22 +394,23 @@ local function setup_lsp()
         "--clang-tidy=false", -- Disable clang-tidy for better performance
       },
       filetypes = { "c", "cpp", "objc", "objcpp", "cuda", "proto" },
-      -- Root markers for project detection
+      -- The nearest of the first group, else the repository. No .clang-format: the global one
+      -- is linked into the home directory, which would become the root of every project.
       root_markers = {
-        ".clangd",
-        ".clang-tidy",
-        ".clang-format",
-        "compile_commands.json",
-        "compile_flags.txt",
-        "configure.ac",
+        {
+          ".clangd",
+          ".clang-tidy",
+          "compile_commands.json",
+          "compile_flags.txt",
+          "configure.ac",
+        },
         ".git",
       },
-      single_file_support = true,
     },
     -- Grammar/style checker for prose. Spell checking is left to Neovim's
     -- native spell (undercurls); sentence capitalization is too noisy for
     -- notes. Diagnostics arrive as hints -> underline only in prose buffers
-    -- (see show_diagnostic_virtual_text), never end-of-line text.
+    -- (see prose_filetypes), never end-of-line text.
     harper_ls = {
       filetypes = { "markdown", "gitcommit" },
       settings = {
@@ -408,9 +429,11 @@ local function setup_lsp()
     lua_ls = {
       settings = {
         Lua = {
+          runtime = { version = "LuaJIT" },
           diagnostics = { globals = { "vim" } },
           workspace = {
-            library = vim.api.nvim_list_runtime_paths(),
+            -- Not every plugin on 'runtimepath': the server would index them all for any Lua file
+            library = { vim.env.VIMRUNTIME, "${3rd}/luv/library" },
             checkThirdParty = false,
           },
           telemetry = { enable = false },
@@ -481,10 +504,20 @@ local function setup_lsp()
         json = {
           validate = { enable = true },
           format = { enable = true },
+          -- A list, unlike the map from URL to file pattern that yamlls reads
           schemas = {
-            ["https://json.schemastore.org/package.json"] = "package.json",
-            ["https://json.schemastore.org/tsconfig.json"] = "tsconfig*.json",
-            ["https://json.schemastore.org/eslintrc.json"] = ".eslintrc*",
+            {
+              fileMatch = { "package.json" },
+              url = "https://json.schemastore.org/package.json",
+            },
+            {
+              fileMatch = { "tsconfig*.json" },
+              url = "https://json.schemastore.org/tsconfig.json",
+            },
+            {
+              fileMatch = { ".eslintrc", ".eslintrc.json" },
+              url = "https://json.schemastore.org/eslintrc.json",
+            },
           },
         },
       },
@@ -526,18 +559,16 @@ local function setup_lsp()
         },
       },
     },
+    -- Not for plain JavaScript, TypeScript or XML: emmet offers a tag for any word, so
+    -- accepting a completion would turn `const total` into `const <total></total>`.
     emmet_ls = {
       filetypes = {
         "html",
         "css",
         "scss",
-        "javascript",
         "javascriptreact",
-        "typescript",
         "typescriptreact",
         "haml",
-        "xml",
-        "xsl",
         "pug",
         "slim",
         "sass",
@@ -545,17 +576,15 @@ local function setup_lsp()
       },
     },
     lemminx = {}, -- XML
-    cmake = {
-      settings = {
-        cmake = {
-          configProvider = {
-            enableSnippets = true,
-          },
-        },
-      },
-    },
+    cmake = {},
     bashls = {
       filetypes = { "sh", "bash", "zsh" },
+      settings = {
+        bashIde = {
+          -- "ShellCheck only supports sh/bash/dash/ksh", which it reports for a zsh shebang
+          shellcheckArguments = "-e SC1071",
+        },
+      },
     },
     zls = {}, -- Zig/Assembly
     solargraph = (function()
@@ -584,7 +613,27 @@ local function setup_lsp()
         },
       }
     end)(),
-    taplo = {}, -- TOML
+    taplo = {
+      -- Without a root taplo reports every file as excluded, so a file outside a repository gets
+      -- its own directory.
+      root_dir = function(bufnr, on_dir)
+        local name = vim.api.nvim_buf_get_name(bufnr)
+        local root = vim.fs.root(bufnr, { ".taplo.toml", "taplo.toml", ".git" })
+        on_dir(root or (name ~= "" and vim.fs.dirname(name) or nil))
+      end,
+      settings = {
+        evenBetterToml = {
+          schema = {
+            -- taplo 0.10.0 cannot read the current catalog of SchemaStore, so each file that
+            -- should be validated needs an entry: a regular expression for its URL.
+            associations = {
+              ["/Cargo\\.toml$"] = "https://json.schemastore.org/cargo.json",
+              ["/pyproject\\.toml$"] = "https://json.schemastore.org/pyproject.json",
+            },
+          },
+        },
+      },
+    },
     perlnavigator = {
       settings = {
         perlnavigator = {
@@ -597,20 +646,26 @@ local function setup_lsp()
     -- Only configure if on macOS with Xcode installed
     sourcekit = vim.fn.has("mac") == 1 and {
       cmd = { "xcrun", "sourcekit-lsp" },
-      filetypes = { "swift", "objc", "objcpp" },
-      root_markers = {
-        "Package.swift",
-        "*.xcodeproj",
-        "*.xcworkspace",
-        ".git",
-      },
+      filetypes = { "swift" }, -- clangd serves C, C++ and Objective-C
     } or nil,
   }
+
+  -- An on_attach in the "*" config would be replaced by the one that nvim-lspconfig sets for
+  -- pyright, clangd, texlab, ts_ls and rust_analyzer. The event reaches every client, so leave
+  -- out those that plugins start themselves: their buffers have mappings of their own.
+  vim.api.nvim_create_autocmd("LspAttach", {
+    group = vim.api.nvim_create_augroup("dotfiles_lsp_attach", { clear = true }),
+    callback = function(args)
+      local client = vim.lsp.get_client_by_id(args.data.client_id)
+      if client and vim.lsp.is_enabled(client.name) then
+        on_attach(client, args.buf)
+      end
+    end,
+  })
 
   -- Setup global defaults for all LSP clients
   vim.lsp.config("*", {
     capabilities = capabilities,
-    on_attach = on_attach,
 
     -- Bound the exit path. The default (false) means Nvim sends "shutdown"
     -- and then NEVER force-stops a server that ignores it; vim.lsp's
@@ -622,23 +677,21 @@ local function setup_lsp()
     exit_timeout = 500,
   })
 
-  -- Setup all configured servers (skip if work override is active)
-  if not vim.g.work_lsp_override then
-    local servers_to_enable = {}
+  -- Setup all configured servers
+  local servers_to_enable = {}
 
-    for server, config in pairs(servers) do
-      -- Skip nil configurations (e.g., sourcekit on non-Mac systems)
-      if config then
-        -- Configure the server with vim.lsp.config (Neovim 0.11+)
-        -- nvim-lspconfig provides base configs in lsp/ directory
-        vim.lsp.config(server, config)
-        table.insert(servers_to_enable, server)
-      end
+  for server, config in pairs(servers) do
+    -- Skip nil configurations (e.g., sourcekit on non-Mac systems)
+    if config then
+      -- Configure the server with vim.lsp.config (Neovim 0.11+)
+      -- nvim-lspconfig provides base configs in lsp/ directory
+      vim.lsp.config(server, config)
+      table.insert(servers_to_enable, server)
     end
-
-    -- Enable all configured servers
-    vim.lsp.enable(servers_to_enable)
   end
+
+  -- Enable all configured servers
+  vim.lsp.enable(servers_to_enable)
 
   -- Note: vim.lsp.enable() handles server startup automatically.
   -- No manual FileType autocmd needed for clangd — it would cause duplicates.

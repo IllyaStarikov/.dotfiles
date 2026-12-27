@@ -1,6 +1,6 @@
 -- Fixy formatter integration for Neovim
 -- Provides async formatting with the fixy script
--- Production-ready with comprehensive error handling and notification suppression
+-- Saves unsaved edits first, and never replaces text typed while the formatter runs
 
 local M = {}
 
@@ -30,6 +30,38 @@ local function fixy_exists()
   return vim.fn.executable(config.cmd) == 1
 end
 
+-- The bytes of a file, or nil when it cannot be read
+local function read_file(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local content = file:read("*a")
+  file:close()
+  return content
+end
+
+-- Load the file from disk into an unmodified buffer. A reload is one undoable change and keeps
+-- marks; every window that shows the buffer keeps its cursor and scroll position.
+local function reload(bufnr)
+  local views = {}
+  for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+    views[win] = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+  end
+
+  vim.api.nvim_buf_call(bufnr, function()
+    vim.cmd("silent! checktime " .. bufnr)
+  end)
+
+  for win, view in pairs(views) do
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_call(win, function()
+        vim.fn.winrestview(view)
+      end)
+    end
+  end
+end
+
 -- Format the current buffer with fixy
 function M.format_buffer()
   -- Validate environment first
@@ -47,285 +79,115 @@ function M.format_buffer()
     return
   end
 
+  -- Special buffers have no file to format, and saving one can have side effects.
   local filepath = vim.fn.expand("%:p")
-  if filepath == "" then
+  if filepath == "" or vim.bo[bufnr].buftype ~= "" then
     if config.notify_on_error then
       vim.notify("No file to format", vim.log.levels.WARN)
     end
     return
   end
 
-  -- Validate buffer and window state
-  if not vim.api.nvim_buf_is_valid(bufnr) then
-    debug_log("Invalid buffer " .. bufnr)
-    return
-  end
-
-  local winnr = vim.api.nvim_get_current_win()
-  if not vim.api.nvim_win_is_valid(winnr) then
-    debug_log("Invalid window " .. winnr)
-    return
-  end
-
-  -- Set the global flag IMMEDIATELY before any operations
-  vim.g._fixy_formatting = true
-  -- Also set a buffer-local flag for extra safety
+  -- Set before the save below: with auto-format on, its BufWritePost calls this function again.
+  -- autocmds.lua also reads the flag, to keep quiet about the reload.
   vim.b[bufnr]._fixy_formatting = true
 
-  debug_log("Starting format for buffer " .. bufnr .. " file: " .. filepath)
+  local group = vim.api.nvim_create_augroup("FixyFormat" .. bufnr, { clear = true })
+  local timeout_timer
 
-  -- Store original notification state for restoration
-  local notification_state = {
-    original_notify = vim.notify,
-    snacks_state = nil,
-    noice_state = nil,
-  }
-
-  -- Disable Snacks.nvim notifications
-  local snacks_ok, snacks = pcall(require, "snacks")
-  if snacks_ok and snacks then
-    notification_state.snacks_state = {
-      notifier_enabled = false,
-      notify_func = nil,
-      notifier_notify_func = nil,
-    }
-
-    -- Save and disable notifier config
-    if snacks.config and snacks.config.notifier then
-      notification_state.snacks_state.notifier_enabled = snacks.config.notifier.enabled
-      snacks.config.notifier.enabled = false
+  -- Every path out of a format goes through here.
+  local function finish()
+    if timeout_timer and not timeout_timer:is_closing() then
+      timeout_timer:stop()
+      timeout_timer:close()
     end
-
-    -- Save and disable notify function
-    if snacks.notify then
-      notification_state.snacks_state.notify_func = snacks.notify
-      snacks.notify = function() end
-    end
-
-    -- Save and disable notifier module
-    if snacks.notifier and snacks.notifier.notify then
-      notification_state.snacks_state.notifier_notify_func = snacks.notifier.notify
-      snacks.notifier.notify = function() end
-    end
-  end
-
-  -- Also handle noice.nvim if present
-  local noice_ok, noice = pcall(require, "noice")
-  if noice_ok and noice then
-    notification_state.noice_state = {
-      enabled = vim.g.noice_enabled,
-    }
-    vim.g.noice_enabled = false
-  end
-
-  -- Replace vim.notify to suppress ALL notifications
-  ---@diagnostic disable-next-line: duplicate-set-field, unused-local
-  vim.notify = function(msg, level)
-    -- Complete silence during formatting
-    -- Log suppressed notifications for debugging
-    if config.debug and msg then
-      debug_log("Suppressed notification: " .. tostring(msg))
-    end
-  end
-
-  -- Track the latest cursor position in case user continues typing
-  local latest_cursor = vim.api.nvim_win_get_cursor(winnr)
-  local latest_view = vim.fn.winsaveview()
-
-  -- Set up a one-time autocmd to capture cursor position right before formatting applies
-  local cursor_track_group =
-    vim.api.nvim_create_augroup("FixyCursorTrack" .. bufnr, { clear = true })
-  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "TextChanged", "TextChangedI" }, {
-    group = cursor_track_group,
-    buffer = bufnr,
-    callback = function()
-      -- Update latest cursor position as user types/moves
-      if vim.api.nvim_get_current_buf() == bufnr then
-        latest_cursor = vim.api.nvim_win_get_cursor(0)
-        latest_view = vim.fn.winsaveview()
-      end
-    end,
-  })
-
-  -- Function to restore notification state
-  local function restore_notifications()
-    -- Restore vim.notify
-    vim.notify = notification_state.original_notify
-
-    -- Restore Snacks.nvim
-    if notification_state.snacks_state then
-      local snacks_restore_ok, snacks_restore = pcall(require, "snacks")
-      if snacks_restore_ok and snacks_restore then
-        if notification_state.snacks_state.notify_func then
-          snacks_restore.notify = notification_state.snacks_state.notify_func
-        end
-        if snacks_restore.notifier and notification_state.snacks_state.notifier_notify_func then
-          snacks_restore.notifier.notify = notification_state.snacks_state.notifier_notify_func
-        end
-        if snacks_restore.config and snacks_restore.config.notifier then
-          snacks_restore.config.notifier.enabled = notification_state.snacks_state.notifier_enabled
-        end
-      end
-    end
-
-    -- Restore noice.nvim
-    if notification_state.noice_state then
-      vim.g.noice_enabled = notification_state.noice_state.enabled
-    end
-
-    debug_log("Notifications restored")
-  end
-
-  -- Function to cleanup formatting state
-  local function cleanup_formatting_state()
-    vim.g._fixy_formatting = nil
+    pcall(vim.api.nvim_del_augroup_by_id, group)
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.b[bufnr]._fixy_formatting = nil
     end
-    debug_log("Formatting state cleaned up for buffer " .. bufnr)
+    debug_log("Format finished for buffer " .. bufnr)
   end
 
-  -- Run fixy asynchronously with timeout protection
-  local job_id = nil
-  local timeout_timer
-
-  -- Set up timeout handler (vim.defer_fn returns a timer handle)
-  timeout_timer = vim.defer_fn(function()
-    if job_id and job_id > 0 then
-      vim.fn.jobstop(job_id)
-      debug_log("Format job timed out for buffer " .. bufnr)
-      cleanup_formatting_state()
-      restore_notifications()
-      if config.notify_on_error then
-        notification_state.original_notify("Fixy formatting timed out", vim.log.levels.WARN)
-      end
+  -- fixy formats the file on disk, so unsaved edits have to be there first.
+  if vim.bo[bufnr].modified then
+    local ok, err = pcall(vim.cmd, "silent update")
+    if not ok or vim.bo[bufnr].modified then
+      finish()
+      vim.notify(
+        "Not formatted, the buffer could not be saved" .. (ok and "" or ": " .. tostring(err)),
+        vim.log.levels.WARN
+      )
+      return
     end
-  end, config.timeout)
+  end
 
-  job_id = vim.fn.jobstart({ config.cmd, filepath }, {
-    on_exit = function(_, exit_code, _)
-      -- Cancel timeout timer (vim.defer_fn returns a libuv timer userdata)
-      if timeout_timer and not timeout_timer:is_closing() then
-        timeout_timer:stop()
-        timeout_timer:close()
+  debug_log("Starting format for buffer " .. bufnr .. " file: " .. filepath)
+
+  -- What the last save left on disk. A save while fixy runs moves this on.
+  local saved_content = read_file(filepath)
+  local saved_during_format = false
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      saved_content = read_file(filepath)
+      saved_during_format = true
+    end,
+  })
+
+  -- Bring the buffer up to date with the formatted file
+  local function apply()
+    if not vim.api.nvim_buf_is_loaded(bufnr) then
+      return
+    end
+
+    local content_changed = read_file(filepath) ~= saved_content
+    if not (vim.bo[bufnr].modified or saved_during_format) then
+      reload(bufnr)
+      if config.notifications and content_changed then
+        vim.notify("Formatted with fixy", vim.log.levels.INFO)
       end
+    elseif content_changed then
+      -- The buffer has edits that the formatted file lacks. Keep it, and mark it modified so
+      -- that 'autoread' does not replace it either.
+      vim.bo[bufnr].modified = true
+      vim.notify(
+        "Formatted the file on disk, but the buffer has newer edits and was left alone",
+        vim.log.levels.WARN
+      )
+    end
+  end
 
+  local timed_out = false
+  local job_id = vim.fn.jobstart({ config.cmd, filepath }, {
+    on_exit = function(_, exit_code, _)
       vim.schedule(function()
-        -- Clear cursor tracking autocmd safely
-        pcall(vim.api.nvim_del_augroup_by_id, cursor_track_group)
-
-        if exit_code == 0 then
-          -- Only proceed if buffer is still valid
-          if not vim.api.nvim_buf_is_valid(bufnr) then
-            return
-          end
-
-          -- Read the formatted content
-          local ok, formatted_lines = pcall(vim.fn.readfile, filepath)
+        if timed_out then
+          debug_log("Stopped the timed out format for buffer " .. bufnr)
+        elseif exit_code == 0 then
+          local ok, err = pcall(apply)
           if not ok then
-            return
-          end
-
-          -- Get current content
-          local current_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-
-          -- Check if content actually changed
-          local content_changed = false
-          if #formatted_lines ~= #current_lines then
-            content_changed = true
-          else
-            for i, line in ipairs(formatted_lines) do
-              if line ~= current_lines[i] then
-                content_changed = true
-                break
-              end
-            end
-          end
-
-          if content_changed then
-            -- Get the absolute latest cursor position right before we update
-            if vim.api.nvim_win_is_valid(winnr) and vim.api.nvim_get_current_buf() == bufnr then
-              latest_cursor = vim.api.nvim_win_get_cursor(winnr)
-              latest_view = vim.fn.winsaveview()
-            end
-
-            -- Mark globally and buffer-locally that fixy is formatting to prevent notifications
-            vim.g._fixy_formatting = true
-            vim.b[bufnr]._fixy_formatting = true
-
-            -- No need to disable autocommands, the global flag will handle it
-
-            -- Perform buffer operations
-            vim.api.nvim_buf_call(bufnr, function()
-              -- Save current undo state
-              local undolevels = vim.bo.undolevels
-              vim.bo.undolevels = -1
-
-              -- Make buffer modifiable
-              local modifiable = vim.bo.modifiable
-              vim.bo.modifiable = true
-
-              -- Update buffer lines directly
-              vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, formatted_lines)
-
-              -- Clear modified flag
-              vim.bo.modified = false
-
-              -- Restore undo levels
-              vim.bo.undolevels = undolevels
-
-              -- Restore modifiable state
-              vim.bo.modifiable = modifiable
-            end)
-
-            -- Restore cursor to the LATEST position
-            if vim.api.nvim_win_is_valid(winnr) and vim.api.nvim_win_get_buf(winnr) == bufnr then
-              vim.api.nvim_win_call(winnr, function()
-                -- Ensure cursor line is within bounds after formatting
-                local line_count = vim.api.nvim_buf_line_count(bufnr)
-                if latest_cursor[1] > line_count then
-                  latest_cursor[1] = line_count
-                end
-
-                pcall(vim.fn.winrestview, latest_view)
-                pcall(vim.api.nvim_win_set_cursor, winnr, latest_cursor)
-              end)
-            end
-
-            -- Clear formatting flags and restore notify after a delay
-            vim.defer_fn(function()
-              cleanup_formatting_state()
-              restore_notifications()
-            end, 500) -- Increased delay to 500ms for safety
-          end
-
-          if config.notifications and content_changed then
-            -- Use original_notify if we want to show success
-            notification_state.original_notify("Formatted with fixy", vim.log.levels.INFO)
+            vim.notify("Fixy: " .. tostring(err), vim.log.levels.ERROR)
           end
         else
           debug_log("Fixy formatting failed with exit code: " .. exit_code)
           if config.notify_on_error then
-            notification_state.original_notify(
+            vim.notify(
               "Fixy formatting failed (exit code: " .. exit_code .. ")",
               vim.log.levels.ERROR
             )
           end
-          -- Clear formatting flags on error too
-          vim.defer_fn(function()
-            cleanup_formatting_state()
-            restore_notifications()
-          end, 100)
         end
+        finish()
       end)
     end,
     on_stderr = function(_, data, _)
       if data and #data > 0 and data[1] ~= "" then
         vim.schedule(function()
-          local error_msg = table.concat(data, "\n")
+          local error_msg = vim.trim(table.concat(data, "\n"))
           debug_log("Fixy stderr: " .. error_msg)
           if config.notify_on_error then
-            notification_state.original_notify("Fixy error: " .. error_msg, vim.log.levels.ERROR)
+            vim.notify("Fixy error: " .. error_msg, vim.log.levels.ERROR)
           end
         end)
       end
@@ -333,22 +195,25 @@ function M.format_buffer()
   })
 
   if job_id <= 0 then
+    finish()
     debug_log("Failed to start fixy job")
     if config.notify_on_error then
-      notification_state.original_notify("Failed to start fixy", vim.log.levels.ERROR)
+      vim.notify("Failed to start fixy", vim.log.levels.ERROR)
     end
-    -- Clear flags and restore notify if job failed to start
-    cleanup_formatting_state()
-    restore_notifications()
-
-    -- Cancel timeout timer since job failed to start
-    if timeout_timer and not timeout_timer:is_closing() then
-      timeout_timer:stop()
-      timeout_timer:close()
-    end
-  else
-    debug_log("Fixy job started with ID: " .. job_id)
+    return
   end
+
+  debug_log("Fixy job started with ID: " .. job_id)
+
+  -- The job still counts as running until it has exited: it may be writing the file.
+  timeout_timer = vim.defer_fn(function()
+    timed_out = true
+    vim.fn.jobstop(job_id)
+    debug_log("Format job timed out for buffer " .. bufnr)
+    if config.notify_on_error then
+      vim.notify("Fixy formatting timed out", vim.log.levels.WARN)
+    end
+  end, config.timeout)
 end
 
 -- Format on save if auto-format is enabled

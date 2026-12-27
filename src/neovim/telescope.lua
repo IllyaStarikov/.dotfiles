@@ -18,6 +18,32 @@ function M.setup()
     return
   end
 
+  -- Open every marked entry, or run the picker's own action when nothing is marked. That action
+  -- also handles entries that are not files, such as commands or commits.
+  local function open_selected(prompt_bufnr)
+    local marked = action_state.get_current_picker(prompt_bufnr):get_multi_selection()
+    local entries = vim.tbl_filter(function(entry)
+      return entry.path or entry.filename or entry.bufnr
+    end, marked)
+    if #entries == 0 then
+      return actions.select_default(prompt_bufnr)
+    end
+
+    actions.close(prompt_bufnr)
+    for _, entry in ipairs(entries) do
+      if entry.bufnr and vim.api.nvim_buf_is_valid(entry.bufnr) then
+        vim.bo[entry.bufnr].buflisted = true
+        vim.cmd.buffer(entry.bufnr)
+      else
+        -- `path` is absolute; the entry's text is relative to the directory of the picker.
+        vim.cmd.edit(vim.fn.fnameescape(entry.path or entry.filename))
+      end
+      if entry.lnum then
+        pcall(vim.api.nvim_win_set_cursor, 0, { entry.lnum, math.max((entry.col or 1) - 1, 0) })
+      end
+    end
+  end
+
   -- PERFORMANCE & UI SETTINGS
   ---@diagnostic disable-next-line: redundant-parameter
   telescope.setup({
@@ -58,6 +84,19 @@ function M.setup()
         "%.pdf$",
         "%.zip$",
         "%.tar%.gz$",
+      },
+
+      -- Telescope's own arguments, plus --context=0: rg also reads the user's ripgreprc, and
+      -- context lines from there would be listed as results that lead nowhere.
+      vimgrep_arguments = {
+        "rg",
+        "--color=never",
+        "--no-heading",
+        "--with-filename",
+        "--line-number",
+        "--column",
+        "--smart-case",
+        "--context=0",
       },
 
       -- Layout configuration
@@ -103,24 +142,7 @@ function M.setup()
           ["<C-c>"] = actions.close,
           ["<Esc>"] = actions.close,
 
-          ["<CR>"] = function(prompt_bufnr)
-            local picker = action_state.get_current_picker(prompt_bufnr)
-            local multi_selections = picker:get_multi_selection()
-
-            if #multi_selections > 0 then
-              -- Open all selected files
-              actions.close(prompt_bufnr)
-              for _, entry in ipairs(multi_selections) do
-                local filename = entry[1] or entry.path or entry.filename
-                if filename then
-                  vim.cmd(string.format("edit %s", vim.fn.fnameescape(filename)))
-                end
-              end
-            else
-              -- Fall back to default action for single selection
-              actions.select_default(prompt_bufnr)
-            end
-          end,
+          ["<CR>"] = open_selected,
           ["<C-x>"] = actions.select_horizontal,
           ["<C-v>"] = actions.select_vertical,
           ["<C-t>"] = actions.select_tab,
@@ -143,24 +165,7 @@ function M.setup()
         n = {
           -- Normal mode mappings
           ["<Esc>"] = actions.close,
-          ["<CR>"] = function(prompt_bufnr)
-            local picker = action_state.get_current_picker(prompt_bufnr)
-            local multi_selections = picker:get_multi_selection()
-
-            if #multi_selections > 0 then
-              -- Open all selected files
-              actions.close(prompt_bufnr)
-              for _, entry in ipairs(multi_selections) do
-                local filename = entry[1] or entry.path or entry.filename
-                if filename then
-                  vim.cmd(string.format("edit %s", vim.fn.fnameescape(filename)))
-                end
-              end
-            else
-              -- Fall back to default action for single selection
-              actions.select_default(prompt_bufnr)
-            end
-          end,
+          ["<CR>"] = open_selected,
           ["<C-x>"] = actions.select_horizontal,
           ["<C-v>"] = actions.select_vertical,
           ["<C-t>"] = actions.select_tab,
@@ -212,8 +217,8 @@ function M.setup()
         theme = "dropdown",
         previewer = false,
         hidden = false,
-        -- Use ripgrep for better performance and submodule support
-        find_command = { "rg", "--files", "--color", "never" },
+        -- No find_command: Telescope would append the options of each search to the one table.
+        -- Its default is `rg --files`, where rg is installed.
       },
 
       live_grep = {
@@ -326,176 +331,6 @@ function M.setup()
   -- LOAD EXTENSIONS
   -- Load fzf native extension for better performance
   pcall(telescope.load_extension, "fzf")
-
-  -- CUSTOM FUNCTIONS
-  -- Create custom telescope functions for enhanced workflows
-
-  -- Find files with preview
-  -- (`theme = "..."` is only honored in the setup pickers table; at call time
-  -- the themes module must be applied explicitly.)
-  M.find_files_with_preview = function()
-    require("telescope.builtin").find_files(require("telescope.themes").get_ivy({
-      previewer = require("telescope.previewers").vim_buffer_cat.new({}),
-    }))
-  end
-
-  -- Search in current buffer
-  M.current_buffer_fuzzy_find = function()
-    require("telescope.builtin").current_buffer_fuzzy_find(
-      require("telescope.themes").get_dropdown({ previewer = false })
-    )
-  end
-
-  -- Live grep with args
-  M.live_grep_args = function()
-    require("telescope.builtin").live_grep({
-      ---@diagnostic disable-next-line: unused-local
-      additional_args = function(opts)
-        return { "--hidden", "--no-ignore" }
-      end,
-    })
-  end
-
-  -- Search dotfiles
-  M.search_dotfiles = function()
-    require("telescope.builtin").find_files({
-      prompt_title = "< Dotfiles >",
-      cwd = vim.g.dotfiles,
-      hidden = true,
-    })
-  end
-
-  -- Search Neovim config
-  M.search_nvim_config = function()
-    require("telescope.builtin").find_files({
-      prompt_title = "< Neovim Config >",
-      cwd = vim.fn.stdpath("config"),
-    })
-  end
-
-  -- Project search (look for git root or common project files)
-  M.project_files = function()
-    local opts = {}
-
-    local ok = pcall(require("telescope.builtin").git_files, opts)
-    if not ok then
-      require("telescope.builtin").find_files(opts)
-    end
-  end
-
-  -- LSP Symbol search functions
-  M.lsp_document_symbols = function()
-    require("telescope.builtin").lsp_document_symbols({
-      symbols = {
-        "Class",
-        "Function",
-        "Method",
-        "Constructor",
-        "Interface",
-        "Module",
-        "Struct",
-        "Trait",
-        "Field",
-        "Property",
-        "Enum",
-        "Constant",
-        "String",
-        "Number",
-        "Boolean",
-        "Array",
-        "Object",
-        "Key",
-        "Null",
-        "EnumMember",
-        "Event",
-        "Operator",
-        "TypeParameter",
-      },
-    })
-  end
-
-  M.lsp_workspace_symbols = function(query)
-    require("telescope.builtin").lsp_workspace_symbols({
-      query = query or vim.fn.input("Symbol Query: "),
-      symbols = {
-        "Class",
-        "Function",
-        "Method",
-        "Constructor",
-        "Interface",
-        "Module",
-        "Struct",
-        "Trait",
-        "Field",
-        "Property",
-        "Enum",
-        "Constant",
-        "String",
-        "Number",
-        "Boolean",
-        "Array",
-        "Object",
-        "Key",
-        "Null",
-        "EnumMember",
-        "Event",
-        "Operator",
-        "TypeParameter",
-      },
-    })
-  end
-
-  -- Dynamic symbol search with fallback
-  M.lsp_dynamic_workspace_symbols = function()
-    require("telescope.builtin").lsp_dynamic_workspace_symbols({
-      symbols = {
-        "Class",
-        "Function",
-        "Method",
-        "Constructor",
-        "Interface",
-        "Module",
-        "Struct",
-        "Trait",
-        "Field",
-        "Property",
-        "Enum",
-        "Constant",
-        "String",
-        "Number",
-        "Boolean",
-        "Array",
-        "Object",
-        "Key",
-        "Null",
-        "EnumMember",
-        "Event",
-        "Operator",
-        "TypeParameter",
-      },
-    })
-  end
-end
-
--- UTILITY FUNCTIONS
--- Additional utility functions for telescope integration
-
-function M.grep_word_under_cursor()
-  require("telescope.builtin").grep_string({
-    search = vim.fn.expand("<cword>"),
-  })
-end
-
-function M.find_string(search_term)
-  require("telescope.builtin").grep_string({
-    search = search_term or vim.fn.input("Grep for > "),
-  })
-end
-
-function M.find_files_by_extension(ext)
-  require("telescope.builtin").find_files({
-    find_command = { "rg", "--files", "--glob", "*." .. (ext or "lua") },
-  })
 end
 
 return M
