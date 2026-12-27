@@ -461,6 +461,35 @@ expect_fact "Mason's commands exist before and after it loads" mason_commands tr
 expect_fact ":LspInstall exists after it loads" late_LspInstall 2
 unset PROBE_LSP PROBE_MASON
 
+# The spec asks Mason for its tools only where nothing else provides them.
+mkdir -p "$SANDBOX/system_bin" "$XDG_DATA_HOME/nvim/mason/bin"
+for tool in "$SANDBOX/system_bin"/{stylua,shellcheck} "$XDG_DATA_HOME/nvim/mason/bin/shfmt"; do
+  print '#!/bin/sh' >"$tool"
+  chmod +x "$tool"
+done
+probe personal <<'LUA'
+local requested = {}
+local registry = require("mason-registry")
+registry.refresh = function(callback)
+  callback()
+end
+registry.get_package = function(name)
+  return {
+    is_installed = function()
+      return false
+    end,
+    install = function()
+      requested[#requested + 1] = name
+    end,
+  }
+end
+vim.env.PATH = vim.fn.stdpath("data") .. "/mason/bin:" .. vim.env.SANDBOX .. "/system_bin"
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
+out("requested", table.concat(requested, " "))
+LUA
+expect_fact "Mason installs only the tools that nothing else provides" requested shfmt
+rm "$XDG_DATA_HOME/nvim/mason/bin/shfmt"
+
 # =============================================================================
 # DEBUGGING
 # =============================================================================
@@ -1303,6 +1332,19 @@ for _, script in ipairs(vim.fn.getscriptinfo({ name = vim.env.VIMRUNTIME .. "/pl
   end
 end
 out("sourced", table.concat(sourced, " "))
+out("zip_autocmds", #vim.api.nvim_get_autocmds({ event = "BufReadCmd", pattern = "*.zip" }))
+
+-- lazy.nvim says nothing about a name that matches no file, which happens when a new Neovim
+-- renames a plugin. These two are the names of one plugin in different versions of Neovim.
+local other_name = { zip = "zipPlugin", zipPlugin = "zip" }
+local function is_runtime_plugin(name)
+  return name and vim.fn.glob(vim.env.VIMRUNTIME .. "/plugin/" .. name .. ".*") ~= ""
+end
+local listed = require("lazy.core.config").options.performance.rtp.disabled_plugins
+out("disabled_count", #listed > 0)
+out("stale_names", table.concat(vim.tbl_filter(function(name)
+  return not is_runtime_plugin(name) and not is_runtime_plugin(other_name[name])
+end, listed), " "))
 LUA
 expect_fact "Every leader prefix has a name in Normal mode" unnamed_normal ""
 expect_fact "Some prefix has a name in Normal mode" named_normal true
@@ -1313,6 +1355,43 @@ expect_fact "A key that is no prefix in Visual mode keeps its description" \
   yank_visual "Yank to clipboard"
 expect_fact "Plugins know the options they are given" unknown_options ""
 expect_fact "The archive, netrw and tutor plugins of Neovim are not loaded" sourced ""
+expect_fact "Opening a zip file does not list what is in it" zip_autocmds 0
+expect_fact "Some plugins of Neovim are disabled" disabled_count true
+expect_fact "Every plugin that is disabled exists" stale_names ""
+
+# gx opens the address under the cursor with the program of the operating system.
+mkdir -p "$SANDBOX/openers"
+for opener in open xdg-open; do
+  print '#!/bin/sh\necho "${0##*/} $1" >>"$SANDBOX/opened"' >"$SANDBOX/openers/$opener"
+  chmod +x "$SANDBOX/openers/$opener"
+done
+for system opener in Darwin open Linux xdg-open; do
+  rm -f "$SANDBOX/opened"
+  export PROBE_SYSTEM="$system"
+  PATH="$SANDBOX/openers:$PATH" probe personal <<'LUA'
+vim.uv.os_uname = function()
+  return { sysname = vim.env.PROBE_SYSTEM }
+end
+local log = vim.env.SANDBOX .. "/opened"
+local function opened(line)
+  local before = vim.fn.filereadable(log) == 1 and #vim.fn.readfile(log) or 0
+  open("links.lua", { line })
+  press("gx")
+  local lines = {}
+  vim.wait(2000, function()
+    lines = vim.fn.filereadable(log) == 1 and vim.fn.readfile(log) or {}
+    return #lines > before
+  end, 5)
+  return lines[before + 1]
+end
+out("address", opened("https://example.com/page"))
+out("plugin", opened('"tpope/vim-fugitive"'))
+LUA
+  expect_fact "gx opens an address on $system" address "$opener https://example.com/page"
+  expect_fact "gx opens the page of a plugin on $system" \
+    plugin "$opener https://github.com/tpope/vim-fugitive"
+done
+unset PROBE_SYSTEM
 
 probe personal <<'LUA'
 vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })

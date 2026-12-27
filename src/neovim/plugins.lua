@@ -1467,7 +1467,7 @@ require("lazy").setup({
           package_uninstalled = "✗",
         },
       },
-      -- Not an option of Mason: config below installs these
+      -- Not an option of Mason: config below installs those that nothing else provides
       ensure_installed = {
         "stylua",
         "shfmt",
@@ -1484,11 +1484,21 @@ require("lazy").setup({
       -- leaves a cache that makes every start download the registry again.
       require("mason").setup({ ui = opts.ui, PATH = "skip" })
       local mr = require("mason-registry")
+      -- Mason's directory comes first in PATH, so its copy of a tool that is installed some other
+      -- way would make Neovim lint and format with another version than the shell.
+      local mason_bin = vim.fn.stdpath("data") .. "/mason/bin"
+      local function provided_elsewhere(tool)
+        return vim.iter(vim.split(vim.env.PATH, ":")):any(function(dir)
+          return dir ~= mason_bin and vim.fn.executable(dir .. "/" .. tool) == 1
+        end)
+      end
       local function ensure_installed()
         for _, tool in ipairs(opts.ensure_installed) do
-          local p = mr.get_package(tool)
-          if not p:is_installed() then
-            p:install()
+          if not provided_elsewhere(tool) then
+            local p = mr.get_package(tool)
+            if not p:is_installed() then
+              p:install()
+            end
           end
         end
       end
@@ -1756,25 +1766,16 @@ require("lazy").setup({
   },
 
   -- Enhanced gx command for opening files/URLs under cursor
-  -- Replaces netrw's gx with a better implementation
+  -- Replaces Neovim's own gx, which knows no plugin names, GitHub issues or web searches
   {
     "chrishrb/gx.nvim",
     keys = { { "gx", "<cmd>Browse<cr>", mode = { "n", "x" } } },
     cmd = { "Browse" },
-    init = function()
-      vim.g.netrw_nogx = 1 -- disable netrw gx
-    end,
     dependencies = { "nvim-lua/plenary.nvim" },
     config = function()
+      -- Every handler is on unless it is set to false, and gx.nvim picks the program that opens
+      -- links for the operating system.
       require("gx").setup({
-        open_browser_app = "open", -- macOS: "open", Linux: "xdg-open", Windows: "start"
-        handlers = {
-          plugin = true, -- open plugin links in browser
-          github = true, -- open github issues/PRs
-          brewfile = true, -- open Homebrew formulae
-          package_json = true, -- open npm packages
-          search = true, -- search selected text
-        },
         handler_options = {
           search_engine = "google", -- google, duckduckgo, bing, ecosia
         },
