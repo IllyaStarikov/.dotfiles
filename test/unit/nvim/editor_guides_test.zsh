@@ -4,7 +4,8 @@
 #
 # Boots the whole configuration in headless Neovim with a private HOME and compares it with the
 # pages. The installed plugins are only read: Mason is replaced by a stand-in, and CI=true keeps
-# lazy.nvim from installing anything. The cortex command lines are parsed, but not run.
+# lazy.nvim from installing anything. The cortex command lines are parsed, but not run, and latexmk
+# starts a stand-in for LuaLaTeX.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -16,7 +17,8 @@ setopt extended_glob
 
 export GUIDES="$DOTFILES_DIR/doc/guides/editor"
 # The pages that these tests cover
-pages=(blink.md codecompanion.md cortex.md modern_plugins_guide.md neovim-config.md snacks.md)
+pages=(blink.md codecompanion.md cortex.md modern_plugins_guide.md neovim-config.md snacks.md
+  snippets.md vimtex.md)
 
 plugin_data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
 # The shims of pyenv look for their installation in HOME.
@@ -38,6 +40,7 @@ test_relative_links_resolve() {
   local -i checked=0
   for page in $pages; do
     while IFS= read -r line; do
+      line="${line//\`[^\`]##\`/}" # a link in a piece of code is an example
       while [[ "$line" =~ '(\]\(|href=")([^)"]+)' ]]; do
         link="$match[2]"
         line="${line#*"$MATCH"}"
@@ -122,30 +125,33 @@ local function read(page)
 end
 
 -- The body of the tables whose first column has this title: a list of rows, and the text of their
--- cells without backquotes
+-- cells without backquotes. The second result has the pieces of code in each cell instead.
 local function rows_of(page, title)
-  local rows, wanted = {}, false
+  local rows, codes, wanted = {}, {}, false
   for _, line in ipairs(read(page)) do
-    local cells = line:gsub("`", ""):match("^|(.*)|$")
-    local row = cells and vim.tbl_map(vim.trim, vim.split(cells, "|"))
+    local cells = line:match("^|(.*)|$")
+    local row = cells and vim.tbl_map(vim.trim, vim.split(cells:gsub("`", "") .. "", "|"))
     if not row then
       wanted = false
     elseif row[1] == title then
       wanted = true
     elseif wanted and not row[1]:match("^%-+$") then
       table.insert(rows, row)
+      table.insert(codes, vim.tbl_map(function(cell)
+        return vim.iter(cell:gmatch("`([^`]+)`")):totable()
+      end, vim.split(cells, "|")))
     end
   end
   if #rows == 0 then
     say(page, "has no table that starts with", title)
   end
-  return rows
+  return rows, codes
 end
 
 -- One spelling for each key: "<leader>e" and " e" are "<Space>e"
 local function name_of(key)
   key = vim.api.nvim_replace_termcodes(key:gsub("<leader>", "<Space>"), true, true, true)
-  return vim.fn.keytrans(key)
+  return (vim.fn.keytrans(key):gsub("<NL>", "<C-J>"))
 end
 
 -- The words of a text as a set, in lower case and without a plural s
@@ -190,16 +196,57 @@ local function compare_meanings(page, title, descriptions)
   return documented
 end
 
+-- Compare the table of options on a page with the current buffer
+local function compare_options(page)
+  for _, row in ipairs(rows_of(page, "Option")) do
+    local option, value = unpack(row)
+    local actual = vim.api.nvim_get_option_value(option, {})
+    if type(actual) == "boolean" then
+      actual = actual and "on" or "off"
+    end
+    if value ~= tostring(actual) then
+      say(page, "says that", option, "is", value .. ", not", tostring(actual))
+    end
+  end
+end
+
+-- Type the examples on a page into the current buffer and compare the results. The cursor is at the
+-- start of the line, or on this word.
+local function compare_examples(page, word)
+  for _, row in ipairs(rows_of(page, "You type")) do
+    local keys, before, after = unpack(row)
+    vim.api.nvim_buf_set_lines(0, 0, -1, true, { before })
+    vim.api.nvim_win_set_cursor(0, { 1, word and before:find(word, 1, true) - 1 or 0 })
+    vim.api.nvim_feedkeys(vim.keycode((keys:gsub("<leader>", "<Space>"))), "mx", false)
+    local result = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, true), "\n")
+    if vim.trim(result) ~= after then
+      say(page, "says that", keys, "turns", before, "into", after .. ", not", result)
+    end
+  end
+end
+
+-- What the keys of blink.cmp do in the current buffer: name of a key in lower case -> description.
+-- The plugin maps them when insert mode starts there.
+local function completion_keys()
+  local live = {}
+  vim.wait(10000, function()
+    vim.api.nvim_exec_autocmds("InsertEnter", {})
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, "i")) do
+      if vim.startswith(map.desc or "", "blink.cmp: ") then
+        live[vim.fn.keytrans(map.lhsraw):lower()] = map.desc
+      end
+    end
+    return next(live) ~= nil
+  end, 20)
+  assert(next(live), "blink.cmp mapped no key")
+  return live
+end
+
 local checks = {}
 
 function checks.typed(pages)
   -- Live leader mappings of any mode, with <Space> for the leader
-  local live = {}
-  for _, mode in ipairs({ "n", "x" }) do
-    for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
-      live[vim.fn.keytrans(map.lhsraw)] = true
-    end
-  end
+  local live
   local function is_mapped(key)
     key = name_of(key)
     for lhs in pairs(live) do
@@ -212,12 +259,24 @@ function checks.typed(pages)
 
   local checked = 0
   for page in vim.gsplit(pages, " ") do
+    -- VimTeX has its keys and commands only in TeX files.
+    vim.cmd("silent edit " .. (page == "vimtex.md" and "typed.tex" or "typed.lua"))
+    live = {}
+    for _, mode in ipairs({ "n", "x" }) do
+      for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
+        live[vim.fn.keytrans(map.lhsraw)] = true
+      end
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, mode)) do
+        live[vim.fn.keytrans(map.lhsraw)] = true
+      end
+    end
+
     for _, line in ipairs(read(page)) do
       local codes = { line:match("^:.*") }
       vim.list_extend(codes, vim.iter(line:gmatch("`([^`]+)`")):totable())
       for _, code in ipairs(codes) do
         local command, argument = code:match("^:(%a+)%s*([%w._-]*)")
-        local key = code:match("^<leader>%S+")
+        local key = code:match("^<leader>[^%s{]+")
         checked = checked + ((command or key) and 1 or 0)
         -- Commands and keys that only macOS has say so on the same line.
         if mac or not line:find("macOS", 1, true) then
@@ -242,20 +301,8 @@ function checks.typed(pages)
 end
 
 function checks.completion()
-  -- blink.cmp maps its keys in a buffer when insert mode starts there.
   local config = require("blink.cmp.config")
-  local live = {}
-  vim.wait(10000, function()
-    vim.api.nvim_exec_autocmds("InsertEnter", {})
-    for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, "i")) do
-      if vim.startswith(map.desc or "", "blink.cmp: ") then
-        live[vim.fn.keytrans(map.lhsraw):lower()] = true
-      end
-    end
-    return next(live) ~= nil
-  end, 20)
-  assert(next(live), "blink.cmp mapped no key")
-
+  local live = completion_keys()
   local documented = {}
   for _, row in ipairs(rows_of("blink.md", "Key")) do
     for key in row[1]:gmatch("<[^>]+>") do
@@ -370,20 +417,10 @@ function checks.meanings()
   compare_meanings("modern_plugins_guide.md", "In the outline", in_outline)
 end
 
--- Types the examples and compares the result
 function checks.examples()
   local page = "modern_plugins_guide.md"
   vim.cmd("edit example.lua")
-  for _, row in ipairs(rows_of(page, "You type")) do
-    local keys, before, after = unpack(row)
-    vim.api.nvim_buf_set_lines(0, 0, -1, true, { before })
-    vim.api.nvim_win_set_cursor(0, { 1, 0 })
-    vim.api.nvim_feedkeys(vim.keycode(keys), "mx", false)
-    local result = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, true), "\n")
-    if result ~= after then
-      say(page, "says that", keys, "turns", before, "into", after .. ", not", result)
-    end
-  end
+  compare_examples(page)
 
   -- The page says that these need queries which are not installed.
   local text = table.concat(read(page), "\n")
@@ -418,16 +455,10 @@ function checks.structure()
     end
   end
 
+  compare_options(page)
   for _, row in ipairs(rows_of(page, "Option")) do
-    local option, value, file = unpack(row)
+    local option, _, file = unpack(row)
     local state = vim.fn.execute("verbose set " .. option .. "?")
-    local actual = vim.api.nvim_get_option_value(option, {})
-    if type(actual) == "boolean" then
-      actual = actual and "on" or "off"
-    end
-    if value ~= tostring(actual) then
-      say(page, "says that", option, "is", value .. ", not", tostring(actual))
-    end
     if not state:find("/" .. file .. " line", 1, true) then
       say(page, "says that", file, "sets", option .. ":", vim.trim(state))
     end
@@ -446,6 +477,211 @@ function checks.structure()
       if not plugins[name] then
         say(page, "lists the plugin", name .. ", which is not in plugins.lua")
       end
+    end
+  end
+end
+
+function checks.snippets()
+  local page = "snippets.md"
+  -- LuaSnip loads the snippets of a filetype when a buffer gets it.
+  local luasnip = require("luasnip")
+  vim.o.virtualedit = "onemore" -- lets the cursor sit after a trigger outside insert mode
+
+  local function open(name)
+    vim.cmd("enew!")
+    vim.api.nvim_buf_set_name(0, vim.uv.cwd() .. "/" .. name)
+    vim.bo.filetype = vim.filetype.match({ filename = name })
+  end
+  local function lines()
+    return vim.api.nvim_buf_get_lines(0, 0, -1, true)
+  end
+  local function without_blanks(text)
+    return (text:gsub("%s+", ""))
+  end
+
+  -- Expand a trigger and return each text that it can insert: with the defaults, and with every
+  -- alternative of its choices. Returns nil when it does not expand.
+  local function expansions(trigger)
+    vim.api.nvim_buf_set_lines(0, 0, -1, true, { trigger })
+    vim.api.nvim_win_set_cursor(0, { 1, #trigger })
+    if not luasnip.expand() then
+      return nil
+    end
+    local texts = {}
+    for _ = 1, 20 do
+      table.insert(texts, without_blanks(table.concat(lines())))
+      for _ = 1, luasnip.choice_active() and #luasnip.get_current_choices() or 0 do
+        luasnip.change_choice(1)
+        table.insert(texts, without_blanks(table.concat(lines())))
+      end
+      if not luasnip.jumpable(1) then
+        break
+      end
+      luasnip.jump(1)
+    end
+    while luasnip.session.current_nodes[vim.api.nvim_get_current_buf()] do
+      luasnip.unlink_current()
+    end
+    return texts
+  end
+
+  -- The example, typed with a real key. This comes first, because expansions from Lua leave keys
+  -- waiting that LuaSnip meant for the user interface.
+  local text = table.concat(read(page), "\n")
+  local trigger, example = text:match("Type `(%w+)`.-\n```python\n(.-)\n```")
+  assert(trigger, page .. " has no example")
+  open("example.py")
+  vim.api.nvim_feedkeys(vim.keycode("i" .. trigger .. "<C-l>"), "mx", false)
+  if table.concat(lines(), "\n") ~= example then
+    say(page, "shows another text than", trigger, "inserts:", table.concat(lines(), "\n"))
+  end
+
+  for title, name in vim.spairs({
+    ["In any language"] = "my_file.lua",
+    ["In C"] = "my_file.c",
+    ["In C++"] = "my_file.cpp",
+    ["In HTML"] = "my_file.html",
+    ["In Java"] = "MyFile.java",
+    ["In JavaScript"] = "MyFile.js",
+    ["In LaTeX"] = "my_file.tex",
+    ["In Markdown"] = "my_file.md",
+    ["In Python"] = "my_file.py",
+    ["In shell scripts"] = "my_file.sh",
+    ["In TypeScript"] = "my_file.ts",
+  }) do
+    open(name)
+    local rows, codes = rows_of(page, title)
+    for n, row in ipairs(rows) do
+      local triggers, inserted = unpack(codes[n])
+      local texts = {}
+      for i, trigger in ipairs(triggers) do
+        texts[i] = expansions(trigger)
+        if not texts[i] then
+          say(page, "lists", trigger .. ", which does not expand", title:lower())
+          texts[i] = {}
+        end
+      end
+      -- As many pieces of code as triggers belong to them in this order.
+      for i, code in ipairs(inserted) do
+        local paired = #inserted == #triggers
+        local found = vim.iter(paired and texts[i] or vim.iter(texts):flatten()):any(function(text)
+          return text:find(without_blanks(code), 1, true) ~= nil
+        end)
+        if not found then
+          say(page, "says that", paired and triggers[i] or row[1], "inserts", code, title:lower())
+        end
+      end
+    end
+  end
+
+  local keys = {}
+  for _, map in ipairs(vim.api.nvim_get_keymap("i")) do
+    keys[vim.fn.keytrans(map.lhsraw)] = map.desc
+  end
+  for key, description in pairs(completion_keys()) do
+    keys[name_of(key)] = description
+  end
+  -- Its description names no action; functional/nvim_completion_keys_test.zsh presses it.
+  keys["<C-K>"] = keys["<C-K>"] and "Previous choice in snippet"
+  compare_meanings(page, "Key", keys)
+end
+
+function checks.latex()
+  local page = "vimtex.md"
+  local function lines()
+    return vim.api.nvim_buf_get_lines(0, 0, -1, true)
+  end
+  vim.cmd("silent edit paper.tex")
+  if not vim.list_contains(lines(), "\\begin{document}") then
+    say(page, "says that a new file starts with a template")
+  end
+  compare_options(page)
+
+  -- What VimTeX or one of its commands does for each key: "VimtexTocToggle" -> "toc toggle"
+  local clearer = { ["compile ss"] = "compile once", ["toggle main"] = "main file" }
+  local mapped = {}
+  for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, "n")) do
+    local target = map.rhs
+      and (map.rhs:match("^<Plug>%(vimtex%-(.*)%)$") or map.rhs:match("^<Cmd>Vimtex(.*)<CR>$"))
+    if target then
+      target = target:gsub("(%l)(%u)", "%1 %2"):gsub("!", " full"):gsub("%-", " "):lower()
+      mapped[vim.fn.keytrans(map.lhsraw)] = clearer[target] or target
+    end
+  end
+  compare_meanings(page, "In TeX files", mapped)
+
+  -- Where the motions go from the middle of this document
+  local document = {
+    { "\\section{One}", "section" },
+    { "\\begin{frame}", "frame" },
+    { "\\end{frame}" },
+    { "\\begin{center}", "begin" },
+    { "\\end{center}", "end" },
+    { "% note", "comment" },
+    { "$x$", "math" },
+    { "start" },
+    { "$y$", "math" },
+    { "% note", "comment" },
+    { "\\begin{center}", "begin" },
+    { "\\end{center}", "end" },
+    { "\\begin{frame}", "frame" },
+    { "\\end{frame}" },
+    { "\\section{Two}", "section" },
+  }
+  local start = 8
+  local text_of = vim.tbl_map(function(line) return line[1] end, document)
+  vim.api.nvim_buf_set_lines(0, 0, -1, true, text_of)
+  local destinations = {}
+  local _, motions = rows_of(page, "Motion")
+  for _, code in ipairs(motions) do
+    for _, key in ipairs(code[1]) do
+      vim.api.nvim_win_set_cursor(0, { start, 0 })
+      vim.api.nvim_feedkeys(key, "mx", false)
+      local line = vim.api.nvim_win_get_cursor(0)[1]
+      if line ~= start then
+        destinations[name_of(key)] = (line > start and "next " or "previous ") .. document[line][2]
+      end
+    end
+  end
+  compare_meanings(page, "Motion", destinations)
+  compare_examples(page, "word")
+
+  -- The two ways to name the main file, tried on a document that nothing else connects
+  local text = table.concat(read(page), "\n")
+  local directive = text:match("%% !TEX root = %S+") or say(page, "has no root directive") or ""
+  vim.fn.mkdir("book/chapters", "p")
+  vim.fn.writefile({ "\\documentclass{book}" }, "book/main.tex")
+  for name, first in vim.spairs({ alone = "text", directed = directive }) do
+    vim.fn.writefile({ first }, "book/chapters/" .. name .. ".tex")
+    vim.cmd("silent edit book/chapters/" .. name .. ".tex")
+    local main = vim.fs.basename(vim.api.nvim_eval("b:vimtex.tex"))
+    if (main == "main.tex") ~= (name == "directed") then
+      say(page, "is wrong about the main file: that of", name .. ".tex is", main)
+    end
+  end
+  if not text:find("`main.tex.latexmain`", 1, true) then
+    say(page, "does not mention main.tex.latexmain")
+  end
+  vim.fn.writefile({}, "book/main.tex.latexmain")
+  vim.fn.writefile({ "text" }, "book/chapters/marked.tex")
+  vim.cmd("silent edit book/chapters/marked.tex")
+  if vim.fs.basename(vim.api.nvim_eval("b:vimtex.tex")) ~= "main.tex" then
+    say(page, "is wrong about main.tex.latexmain")
+  end
+
+  -- The engine, without and with the line from the page that selects another one
+  local names = { ["-lualatex"] = "LuaLaTeX", ["-pdf"] = "pdfLaTeX", ["-xelatex"] = "XeLaTeX" }
+  local program = text:match("%% !TEX program = %w+") or say(page, "has no program directive") or ""
+  for name, first in vim.spairs({ default = "text", selected = program }) do
+    vim.fn.writefile({ first }, name .. ".tex")
+    vim.cmd("silent edit " .. name .. ".tex")
+    local engine = names[vim.api.nvim_eval("b:vimtex.compiler.get_engine()")]
+    if not text:find(engine, 1, true) then
+      say(page, "does not name the engine", engine)
+    end
+    local same = program:lower():find(engine:lower(), 1, true) ~= nil
+    if same ~= (name == "selected") then
+      say(page, "is wrong about the engine:", name, "is", engine)
     end
   end
 end
@@ -480,6 +716,7 @@ compare_in_neovim() {
   cp "$DOTFILES_DIR/src/neovim/lazy-lock.json" "$home/.config/nvim/"
   ln -s "$plugin_data/lazy" "$home/.local/share/nvim/lazy"
   [[ -d "$plugin_data/site" ]] && ln -s "$plugin_data/site" "$home/.local/share/nvim/site"
+  ln -s "$DOTFILES_DIR/src/language/latexmkrc" "$home/.latexmkrc"
   # A fresh time of the last check keeps lazy.nvim from fetching updates.
   print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$home/.local/state/nvim/lazy/state.json"
   # Dotfiles without a private clone, so that this is a personal machine
@@ -522,6 +759,54 @@ test_completion_page_matches_the_configuration() {
 
 test_codecompanion_page_matches_the_configuration() {
   compare_in_neovim assistant
+}
+
+test_snippets_page_matches_the_snippets() {
+  compare_in_neovim snippets
+}
+
+test_latex_page_matches_the_configuration() {
+  compare_in_neovim latex
+}
+
+# --- LaTeX ------------------------------------------------------------------
+
+# Print the first code block of a language on the LaTeX page. Usage: latex_code <language>
+latex_code() {
+  awk -v start='```'"$1" '$0 == "```" && found { exit } found; $0 == start { found = 1 }' \
+    "$GUIDES/vimtex.md"
+}
+
+test_shell_escape_examples_turn_it_on() {
+  if ! latexmk -v >/dev/null 2>&1; then
+    skip "latexmk is not installed"
+    return 77
+  fi
+  local dir="$sandbox/escape" command project
+  command="$(latex_code bash | grep '^latexmk ')"
+  project="$(latex_code perl)"
+  [[ -n "$command" && -n "$project" ]] || { fail "vimtex.md lacks an example"; return 1; }
+
+  mkdir -p "$dir/bin" "$dir/home"
+  ln -s "$DOTFILES_DIR/src/language/latexmkrc" "$dir/home/.latexmkrc"
+  # Stands in for the engine and records its arguments
+  print -r -- $'#!/bin/sh\necho "$@" >engine.args' >"$dir/bin/lualatex"
+  chmod +x "$dir/bin/lualatex"
+
+  build() { # <name of a new directory> <file .latexmkrc> <command...>
+    mkdir "$dir/$1" && cd "$dir/$1" || return 1
+    print -r -- "$2" >.latexmkrc
+    print -r -- '\documentclass{article}' >paper.tex
+    # It fails, because the stand-in makes no PDF.
+    HOME="$dir/home" PATH="$dir/bin:$PATH" "${@:3}" >output 2>&1
+    [[ -f engine.args ]] && print -r -- "lualatex got: $(<engine.args)" || cat output
+    cd "$DOTFILES_DIR"
+  }
+  local plain="$(build plain '' latexmk paper.tex)"
+  assert_contains "$plain" "lualatex got:" "latexmk should run lualatex"
+  assert_not_contains "$plain" "shell-escape" "It should be off by default"
+  assert_contains "$(build option '' ${(z)command})" "-shell-escape" "$command"
+  assert_contains "$(build project "$project" latexmk paper.tex)" "-shell-escape" "$project"
 }
 
 # --- cortex -----------------------------------------------------------------
