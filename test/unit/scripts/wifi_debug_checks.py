@@ -10,6 +10,8 @@ import importlib.util
 import io
 import json
 import pathlib
+import shlex
+import signal
 import socket
 import struct
 import sys
@@ -1501,6 +1503,19 @@ class SystemLog(unittest.TestCase):
         self.assertEqual(last[2:], ["router", "-"])
 
 
+# Stands in for tcpdump, with a socket for the traffic: it writes all that comes to its output,
+# and sends it back to say so. Like tcpdump it stops at SIGINT, even one that the shell which
+# started it ignores.
+CAPTURE = """
+import os, signal, socket, sys
+signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+traffic = socket.socket(fileno=int(sys.argv[1]))
+while data := traffic.recv(100):
+    os.write(1, data)
+    traffic.sendall(data)
+"""
+
+
 class Recorders(unittest.TestCase):
     """The helpers that run beside the measurement, and what Ctrl-C does to them."""
 
@@ -1538,6 +1553,44 @@ class Recorders(unittest.TestCase):
         session.close()
         helper.stdin.close.assert_called_once()  # Not signalled: it belongs to root
         helper.terminate.assert_not_called()
+
+    def test_capture_outlives_signals_and_stops_with_the_session(self):
+        # The helper runs without sudo, in a group of its own that gets the signals which sudo
+        # passes on: from Ctrl-C, a closed terminal window, Ctrl-\ and kill.
+        for number in (signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM):
+            with self.subTest(signal=number.name):
+                self.capture_across(number)
+
+    def capture_across(self, number):
+        session, popen = temporary_session(self), wd.subprocess.Popen
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)  # Ends a capture that is still there
+        near.settimeout(10)
+
+        def without_sudo(argv, **options):
+            self.assertEqual(argv[:2], ["/usr/bin/sudo", "-n"])
+            # sudo looks for the password that was typed on the terminal of this session.
+            self.assertNotIn("start_new_session", options)
+            capture = shlex.join([sys.executable, "-c", CAPTURE, str(far.fileno())])
+            argv = [arg.replace("/usr/sbin/tcpdump", capture) for arg in argv[2:]]
+            return popen(argv, start_new_session=True, pass_fds=[far.fileno()], **options)
+
+        def captured(packet):
+            with contextlib.suppress(OSError):
+                near.sendall(packet)
+                return near.recv(100)
+            return b""
+
+        with far, mock.patch.object(wd.subprocess, "Popen", without_sudo):
+            session._start_capture()
+        self.addCleanup(session.close)
+        self.assertEqual(captured(b"before,"), b"before,")
+        wd.os.killpg(session.procs[0].pid, number)
+        self.assertEqual(captured(b"after"), b"after", "the capture ended at the signal")
+        session.close()
+        self.assertEqual(near.recv(100), b"", "the capture is still there")
+        pcap = pathlib.Path(session.path("raw", "addressing.pcap"))
+        self.assertEqual(pcap.read_bytes(), b"before,after")
 
     def test_ctrl_c_spares_only_detached_commands(self):
         # In a session of its own, so the interrupt cannot reach the test runner.

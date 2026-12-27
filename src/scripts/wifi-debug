@@ -331,7 +331,7 @@ class Session:
     def start(self):
         """Keep the Mac awake and start the background recorders.
 
-        The recorders get a session of their own: Ctrl-C during --minutes only ends the wait,
+        The recorders are kept out of reach of Ctrl-C: during --minutes it only ends the wait,
         and they are still needed for the checks after it. close() stops them.
         """
         awake = ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
@@ -393,15 +393,22 @@ class Session:
             self.append("radio.tsv", f"{now:.1f}", clock(now), *fields)
 
     def _start_capture(self):
-        """Capture address assignment traffic only (ARP, DHCP, IPv6 setup), not browsing."""
+        """Capture address assignment traffic only (ARP, DHCP, IPv6 setup), not browsing.
+
+        sudo -n finds the typed password by the terminal session, so this recorder cannot have a
+        session of its own. Instead set -m gives tcpdump a process group, which Ctrl-C does not
+        reach (in bash; other shells need a terminal for that). Then only the shell can stop
+        tcpdump, so the shell ignores the signals that would end it before stdin closes.
+        """
         script = (
-            '/usr/sbin/tcpdump -i "$1" -n -U -w - "arp or icmp6 or udp port 67 or udp port 68"'
-            " 2>/dev/null & t=$!; read -r _; kill $t"
+            "trap '' HUP INT QUIT TERM; set -m; (trap - TERM; exec /usr/sbin/tcpdump"
+            ' -i "$1" -n -U -w - "arp or icmp6 or udp port 67 or udp port 68" 2>/dev/null) &'
+            " t=$!; read -r _; kill $t"
         )
         with open(self.path("raw", "addressing.pcap"), "wb") as f:
             self.procs.append(
                 subprocess.Popen(
-                    ["/usr/bin/sudo", "-n", "/bin/sh", "-c", script, "wifi-debug", self.iface],
+                    ["/usr/bin/sudo", "-n", "/bin/bash", "-c", script, "wifi-debug", self.iface],
                     stdin=subprocess.PIPE,
                     stdout=f,
                     stderr=subprocess.DEVNULL,
