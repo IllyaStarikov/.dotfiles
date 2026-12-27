@@ -5,6 +5,7 @@
 TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
 if ! command -v tmux >/dev/null 2>&1; then
   skip "tmux is not installed"
@@ -12,17 +13,18 @@ if ! command -v tmux >/dev/null 2>&1; then
 fi
 zmodload zsh/zpty zsh/datetime
 
-# A socket path may be at most about 100 characters, which TEST_TMP_DIR can exceed.
-TMUX_SANDBOX="$(mktemp -d /tmp/tmux_test.XXXXXX)" || exit 1
+new_tmux_sandbox
+trap stop_tmux_sandbox EXIT
+unset TMUX TMUX_PANE EDITOR VISUAL TERMINFO
+
 COPIED="$TMUX_SANDBOX/copied"     # what the clipboard command received
 RECEIVED="$TMUX_SANDBOX/received" # what the program in the pane received
 CLIENT_OUTPUT=""                  # what the outer terminal received
 CLIENT_TERM=xterm-256color        # what the outer terminal calls itself
 
 tm() {
-  env -u TMUX -u TMUX_PANE -u EDITOR -u VISUAL -u TERMINFO HOME="$TMUX_SANDBOX" \
-    XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" SHELL=/bin/sh \
-    PATH="$TMUX_SANDBOX/bin:$PATH" TERM="$CLIENT_TERM" tmux -u -S "$TMUX_SANDBOX/socket" "$@"
+  HOME="$TMUX_SANDBOX" XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" \
+    SHELL=/bin/sh PATH="$TMUX_SANDBOX/bin:$PATH" TERM="$CLIENT_TERM" sandbox_tmux -u "$@"
 }
 
 # Wait until a command succeeds, while reading what tmux draws on the client. The limit is for a
@@ -172,16 +174,13 @@ test_prefix_works_as_an_extended_key() {
   stop_tmux
 }
 
-{
-  # Stand-ins for the clipboard commands of both platforms.
-  mkdir "$TMUX_SANDBOX/bin"
-  for name in pbcopy xclip xsel wl-copy; do
-    print -l '#!/bin/sh' "cat >'$COPIED'" >"$TMUX_SANDBOX/bin/$name"
-    chmod +x "$TMUX_SANDBOX/bin/$name"
-  done
-  run_test_functions
-} always {
-  stop_tmux
-  rm -rf "$TMUX_SANDBOX"
-}
+# Stand-ins for the clipboard commands of both platforms.
+mkdir "$TMUX_SANDBOX/bin"
+for name in pbcopy xclip xsel wl-copy; do
+  print -l '#!/bin/sh' "cat >'$COPIED'" >"$TMUX_SANDBOX/bin/$name"
+  chmod +x "$TMUX_SANDBOX/bin/$name"
+done
+
+run_test_functions
+stop_tmux_sandbox
 run_tests

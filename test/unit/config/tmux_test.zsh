@@ -5,21 +5,23 @@
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
 if ! command -v tmux >/dev/null 2>&1; then
   skip "tmux is not installed"
   exit 77
 fi
 
-# A socket path may be at most about 100 characters, which TEST_TMP_DIR can exceed.
-TMUX_SANDBOX="$(mktemp -d /tmp/tmux_test.XXXXXX)" || exit 1
+new_tmux_sandbox
+trap stop_tmux_sandbox EXIT
 
 # Without EDITOR and VISUAL, tmux defaults to emacs keys, so vi keys can only come from
 # the config.
+unset TMUX TMUX_PANE EDITOR VISUAL
+
 tm() {
-  env -u TMUX -u TMUX_PANE -u EDITOR -u VISUAL HOME="$TMUX_SANDBOX" \
-    XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" \
-    tmux -u -S "$TMUX_SANDBOX/socket" "$@"
+  HOME="$TMUX_SANDBOX" XDG_CONFIG_HOME="$TMUX_SANDBOX/.config" TMUX_TMPDIR="$TMUX_SANDBOX" \
+    sandbox_tmux -u "$@"
 }
 
 # The binding of a key, with the runs of blanks that align list-keys squeezed.
@@ -155,13 +157,9 @@ test_every_theme_loads() {
   done
 }
 
-{
-  tm -f /dev/null new-session -d -x 200 -y 50 cat
-  CONFIG_OUTPUT="$(tm source-file "$DOTFILES_DIR/src/tmux.conf" 2>&1)"
-  CONFIG_STATUS=$?
-  run_test_functions
-} always {
-  tm kill-server 2>/dev/null
-  rm -rf "$TMUX_SANDBOX"
-}
+tm -f /dev/null new-session -d -x 200 -y 50 cat
+CONFIG_OUTPUT="$(tm source-file "$DOTFILES_DIR/src/tmux.conf" 2>&1)"
+CONFIG_STATUS=$?
+run_test_functions
+stop_tmux_sandbox
 run_tests
