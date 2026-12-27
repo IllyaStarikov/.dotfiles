@@ -448,6 +448,29 @@ assert(undo_file_after_writing("new.txt", "write new.txt"), "an ordinary file ha
 LUA
 }
 
+test_a_copy_with_a_secret_name_leaves_the_undo_history_alone() {
+  nvim_sandbox_config <<'LUA'
+local function undo_steps_after_writing(copy)
+  vim.cmd.edit(copy.of)
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first" })
+  vim.cmd("silent write")
+  vim.cmd("silent " .. copy.command)
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "second" })
+  vim.cmd("silent write")
+  vim.cmd("bwipeout")
+  vim.cmd.edit(copy.of)
+  return #vim.fn.undotree().entries
+end
+for _, copy in ipairs({
+  { of = "all.txt", command = "write copy.pem" },
+  { of = "part.txt", command = "1,1write part.key" },
+}) do
+  local steps = undo_steps_after_writing(copy)
+  assert(steps == 2, copy.command .. " left " .. steps .. " undo steps")
+end
+LUA
+}
+
 test_only_a_private_undo_directory_is_created() {
   nvim_sandbox_config <<'LUA'
 local data = vim.fn.stdpath("data")

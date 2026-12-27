@@ -34,6 +34,10 @@ vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile", "BufWritePre" }, {
     "/dev/shm/*", -- where password managers put the entry that is being edited
   },
   callback = function(args)
+    -- `:write other.pem` writes a copy, and this buffer keeps its own name.
+    if args.event == "BufWritePre" and args.match ~= vim.api.nvim_buf_get_name(args.buf) then
+      return
+    end
     vim.bo[args.buf].undofile = false
   end,
   desc = "Keep the text of secret files out of the undo directory",

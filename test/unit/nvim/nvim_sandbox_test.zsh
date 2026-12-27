@@ -76,5 +76,49 @@ test_a_file_that_is_stopped_while_neovim_hangs_removes_its_directory() {
   expect_removed "$directory"
 }
 
+# timeout(1) signals a file twice. When both signals arrive while zsh is busy, here with a long
+# expansion, it runs the trap for the second one inside the trap for the first one. In a function,
+# both of them run to their end.
+test_two_signals_at_once_remove_the_directory() {
+  local output="$TEST_TMP_DIR/busy" signal expected directory file rc
+  local -i tries
+  write_probe 'print -r -- "$NVIM_SANDBOX"' \
+    'test_busy() { while true; do : {1..1000000}; done; }' test_busy
+  for signal expected in INT 130 TERM 143; do
+    rm -f "$output"
+    zsh "$PROBE" >"$output" 2>&1 </dev/null &
+    file=$! tries=0
+    until [[ -s "$output" ]]; do
+      (( ++tries <= 400 )) || { kill -KILL "$file"; fail "The file did not start"; return; }
+      sleep 0.05
+    done
+    kill -$signal "$file"
+    kill -$signal "$file" 2>/dev/null
+    wait "$file" 2>/dev/null
+    rc=$?
+    assert_equals "$rc" "$expected" "Exit status after two SIG$signal"
+    read -r directory <"$output"
+    expect_removed "$directory"
+  done
+}
+
+# timeout(1) also signals the process group, and so the rm that removes the directory.
+test_a_signal_during_the_cleanup_does_not_stop_it() {
+  local signal expected output rc
+  mkdir "$TEST_TMP_DIR/signaled"
+  stand_in "$TEST_TMP_DIR/signaled/rm" <<'SH'
+kill -s "$SIGNAL" "$PPID" "$$"
+exec /bin/rm "$@"
+SH
+  write_probe 'print -r -- "$NVIM_SANDBOX"' 'path=("$TEST_TMP_DIR/signaled" $path)' \
+    'kill -s "$SIGNAL" $$'
+  for signal expected in INT 130 TERM 143; do
+    output="$(SIGNAL=$signal zsh "$PROBE" 2>&1 </dev/null)"
+    rc=$?
+    assert_equals "$rc" "$expected" "Exit status after two SIG$signal"
+    expect_removed "$output"
+  done
+}
+
 run_test_functions
 run_tests

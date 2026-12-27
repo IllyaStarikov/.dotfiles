@@ -32,8 +32,9 @@ is reported, and listed in `:lua =vim.g.dotfiles_load_errors`. Load one by hand 
   files, it is all that survives a write that fails halfway.
 - **Secret files get no undo file.** Undo history on disk would keep a key readable after it was
   replaced. `backup.lua` lists the names: `.env*`, `*.pem`, `*.key`, `~/.ssh` and similar. A
-  buffer that gets such a name later, from `:saveas` or its first `:write`, is included. Undo
-  within a session still works.
+  buffer that gets such a name later, from `:saveas` or its first `:write`, is included; one that
+  only writes a copy under such a name, with `:write other.pem`, is not. Undo within a session
+  still works.
 - **Markdown folds by heading.** `markdown_folding` makes the runtime's filetype plugin replace the
   treesitter fold expression in Markdown buffers.
 - **The personal dictionary is in the private repo**, or in `stdpath("data")` when that repo is
