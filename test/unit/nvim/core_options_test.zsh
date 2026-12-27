@@ -91,5 +91,48 @@ assert(vim.go.updatetime == 4000, "updatetime is " .. vim.go.updatetime)
 LUA
 }
 
+# The Neovim that runs this code stands for the terminal on the local machine: what the one on the
+# remote machine copies with OSC 52 arrives in its clipboard.
+test_a_yank_over_ssh_reaches_the_clipboard_of_the_local_machine() {
+  # In place of the clipboard of the machine that runs the test, which must not change.
+  local bin="$NVIM_SANDBOX/bin" name
+  mkdir -p "$bin"
+  for name in pbcopy pbpaste wl-copy wl-paste xclip xsel; do
+    print '#!/bin/sh\nexit 1' >"$bin/$name"
+    chmod +x "$bin/$name"
+  done
+  PATH="$bin:$PATH" nvim_sandbox_driver <<'LUA'
+local copied
+local function copy(lines)
+  copied = table.concat(lines, "|")
+end
+local function paste()
+  return { "asked the terminal" }
+end
+vim.g.clipboard = {
+  name = "local machine",
+  copy = { ["+"] = copy, ["*"] = copy },
+  paste = { ["+"] = paste, ["*"] = paste },
+}
+local driver = dofile(vim.env.NVIM_SANDBOX .. "/ui.lua")
+local ui = driver.start({ "--cmd", "let $SSH_TTY = '/dev/pts/1'" })
+ui.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'some text' })")
+ui.lua("vim.api.nvim_input('yy')")
+driver.wait_for("the yanked line", function()
+  return copied ~= nil
+end)
+assert(copied == "some text|", copied)
+
+-- Most terminals do not answer when a program asks for the clipboard, and Neovim would wait.
+ui.lua("vim.api.nvim_input('p')")
+driver.wait_for("the pasted line", function()
+  return ui.lua("return vim.api.nvim_buf_line_count(0)") == 2
+end)
+local pasted = ui.lua("return vim.fn.getline(2)")
+assert(pasted == "some text", pasted)
+ui.stop()
+LUA
+}
+
 run_test_functions
 run_tests

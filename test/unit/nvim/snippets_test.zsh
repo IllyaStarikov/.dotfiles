@@ -3,8 +3,9 @@
 #
 # Validates that every snippet file:
 #   1. Parses cleanly with `luac -p` (no syntax errors)
-#   2. Returns a Lua table when loaded headlessly via Neovim
-#   3. Has a matching unit test in this file (so coverage is explicit)
+#   2. Returns a list of snippets when Neovim loads it (skipped without LuaSnip)
+#   3. Is formatted the way stylua does it
+# snippet_expansion_test.zsh checks the text that the snippets insert.
 
 TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
 DOTFILES_DIR="$(dirname "$TEST_DIR")"
@@ -72,45 +73,47 @@ test_all_snippets_pass_luac() {
 # Per-file headless load
 # ============================================================================
 
-# Each snippet file should be loadable via the Neovim runtime in
-# headless mode without raising. We try `dofile()` from a headless
-# Neovim and capture the exit status; any error fails the test.
+# Loads every file in one Neovim that has LuaSnip and nothing of the configuration.
 test_all_snippets_load_headlessly() {
-  test_case "Every snippet file loads in headless Neovim"
+  test_case "Every snippet file returns a list of snippets"
   if ! command -v nvim >/dev/null 2>&1; then
     skip "nvim not installed"
     return
   fi
 
-  # Snippet files require("luasnip"), which --noplugin cannot resolve on its
-  # own; put the lazy-installed LuaSnip on the runtimepath explicitly. If it
-  # is not installed (fresh machine, CI without plugin sync), skip.
-  local luasnip_dir="${HOME}/.local/share/nvim/lazy/LuaSnip"
-  if [[ ! -d "$luasnip_dir" ]]; then
-    skip "LuaSnip not installed under ~/.local/share/nvim/lazy"
+  # A test can have a private HOME, so look where the runner links the plugins and in the real
+  # home as well.
+  local data luasnip_dir=""
+  for data in "${XDG_DATA_HOME:-$HOME/.local/share}" "${REAL_HOME:-$HOME}/.local/share"; do
+    if [[ -d "$data/nvim/lazy/LuaSnip" ]]; then
+      luasnip_dir="$data/nvim/lazy/LuaSnip"
+      break
+    fi
+  done
+  if [[ -z "$luasnip_dir" ]]; then
+    skip "LuaSnip is not installed"
     return
   fi
 
-  local failed=()
-  local file basename_no_ext
-  for file in "$SNIPPETS_DIR"/*.lua; do
-    [[ -f "$file" ]] || continue
-    basename_no_ext="$(basename "$file" .lua)"
-    # Use a 5-second timeout per file. We don't care about return
-    # value, only that nvim exits cleanly.
-    if ! timeout 5 nvim --headless --noplugin \
-      --cmd "set rtp+=$luasnip_dir" \
-      -c "lua local ok, err = pcall(dofile, [[$file]]); if not ok then io.stderr:write(err) os.exit(1) end" \
-      -c "qa!" >/dev/null 2>&1; then
-      failed+=("$basename_no_ext")
-    fi
-  done
-
-  if (( ${#failed[@]} == 0 )); then
-    pass
-  else
-    fail "Snippets that failed to load: ${failed[*]}"
-  fi
+  local output
+  output="$(nvim --clean -i NONE -l - "$luasnip_dir" "$SNIPPETS_DIR" 2>&1 <<'LUA'
+vim.opt.runtimepath:prepend(arg[1])
+for _, file in ipairs(vim.fn.glob(arg[2] .. "/*.lua", true, true)) do
+  local ok, result = pcall(dofile, file)
+  local problem
+  if not ok then
+    problem = tostring(result)
+  elseif type(result) ~= "table" or #result == 0 then
+    problem = "returns no snippets"
+  end
+  if problem then
+    print(("%s: %s"):format(vim.fs.basename(file), problem))
+  end
+end
+print("done")
+LUA
+  )"
+  assert_equals "$output" "done" && pass
 }
 
 # ============================================================================
