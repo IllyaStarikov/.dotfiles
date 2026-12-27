@@ -27,7 +27,7 @@ new_sandbox() {
 }
 
 # Create commands that print their name and one <argument> per argument.
-# They are links to test/lib/stand_in.sh: do not write to one, and do not move it.
+# They are links to a program that all stand-ins share: do not write to one, and do not move it.
 make_stubs() {
   local name
   for name in "$@"; do

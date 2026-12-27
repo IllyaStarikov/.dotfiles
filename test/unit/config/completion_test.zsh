@@ -9,6 +9,7 @@ export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
+source "$TEST_DIR/lib/press_tab.zsh"
 
 describe "Zsh completion"
 
@@ -179,32 +180,10 @@ test_shells_that_start_together_install_one_zinit() {
 
 # --- Tab --------------------------------------------------------------------
 
-# Press Tab after a command line, in a shell with our zshrc on a terminal of its own.
+# Press Tab after a command line, in a shell with our zshrc, which reads .zshrc.local last.
 # Sets OFFERED to the words that zsh shows. Needs a sandbox.
-press_tab() {
-  setopt local_options extended_glob
-  local chunk output=""
-  # .zshrc.local is read last. The shell types the line, shows the choices and exits.
-  cat >"$SANDBOX/.zshrc.local" <<'LOCAL'
-stty rows 100 columns 200
-cd ~
-zle-line-init() {
-  BUFFER="$TAB_LINE" CURSOR=$#TAB_LINE
-  zle list-choices
-  BUFFER=exit
-  zle accept-line
-}
-zle -N zle-line-init
-LOCAL
-  # TMOUT ends a shell that waits for input all the same.
-  local -a SANDBOX_ENV=(TAB_LINE="$1" TMOUT=30)
-  zpty tab sandbox_env "$ZSH_BIN" -i
-  while zpty -r tab chunk; do
-    output+="$chunk"
-  done
-  zpty -d tab
-  output="${output//$'\e['[0-9;?]#[a-zA-Z]/ }"  # terminal control sequences
-  OFFERED=(${=${output//$'\r'/ }})
+sandbox_press_tab() {
+  press_tab "$1" "$SANDBOX/.zshrc.local" sandbox_env "$ZSH_BIN" -i
 }
 
 test_tab_after_wifi_debug() {
@@ -218,15 +197,15 @@ test_tab_after_wifi_debug() {
     sed -nE 's/^  (-h, )?(--[a-z-]+).*/\2/p' | sort))
   assert_contains "$documented" "--help" || return
 
-  press_tab "wifi-debug --"
+  sandbox_press_tab "wifi-debug --"
   offered=(${(ou)${(M)OFFERED:#--[a-z]*}})
   assert_equals "$offered" "$documented"
-  press_tab "wifi-debug --lan-only --"
+  sandbox_press_tab "wifi-debug --lan-only --"
   assert_contains "$OFFERED" "--minutes"
   assert_not_contains "$OFFERED" "--internet-speed" "the two options exclude each other"
-  press_tab "wifi-debug "
+  sandbox_press_tab "wifi-debug "
   assert_not_equals "${OFFERED[(Ie)serve]}" 0 "serve is not offered"
-  press_tab "wifi-debug --minutes "
+  sandbox_press_tab "wifi-debug --minutes "
   assert_contains "$OFFERED" "10 30 5 60"
 }
 
