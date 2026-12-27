@@ -113,13 +113,16 @@ function M.check()
   if vim.fn.has("mac") == 1 and check_command("DevToolsSecurity") then
     health.start("dotfiles: debugging")
     local status = vim.system({ "DevToolsSecurity", "-status" }, { text = true }):wait(5000)
-    if (status.stdout or ""):find("disabled", 1, true) then
+    local answer = status.stdout or ""
+    if answer:find("disabled", 1, true) then
       health.warn(
         "Developer Mode is off: debugging C, C++, Rust or Swift waits for a macOS authorization",
         { "To stop macOS asking: sudo DevToolsSecurity -enable" }
       )
-    else
+    elseif answer:find("enabled", 1, true) then
       health.ok("Developer Mode is on")
+    else
+      health.info("Developer Mode: no answer from DevToolsSecurity")
     end
   end
 

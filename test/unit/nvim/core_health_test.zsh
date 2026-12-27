@@ -19,10 +19,13 @@ print '#!/bin/sh' >"$NVIM_SANDBOX/dotfiles/src/scripts/fixy"
 chmod +x "$NVIM_SANDBOX/dotfiles/src/scripts/fixy"
 
 # The only tool that the health check starts. The others just have to be on the PATH.
-stand_in "$NVIM_SANDBOX/DevToolsSecurity" <<<'echo "Developer mode is currently $DEVELOPER_MODE."'
+stand_in "$NVIM_SANDBOX/DevToolsSecurity" <<'SH'
+[ -z "$DEVELOPER_MODE" ] || echo "Developer mode is currently $DEVELOPER_MODE."
+SH
 
 # report(options) runs the health check and returns its text. options.without lists tools that
-# are not installed; options.developer_mode is what macOS says about it, nil on other systems.
+# are not installed; options.developer_mode is what macOS says about it: "" for no answer, and
+# nil on other systems.
 cat >"$NVIM_SANDBOX/health.lua" <<'LUA'
 return function(options)
   local bin = vim.fn.tempname()
@@ -111,7 +114,7 @@ LUA
   return $rc
 }
 
-test_developer_mode_is_mentioned_only_when_it_is_off() {
+test_developer_mode_is_reported_as_macos_answers() {
   nvim_sandbox_config <<'LUA'
 local report = dofile(vim.env.NVIM_SANDBOX .. "/health.lua")
 local text = report({ developer_mode = "disabled" })
@@ -119,6 +122,21 @@ assert(text:find("sudo DevToolsSecurity -enable", 1, true), text)
 vim.cmd("bwipeout!")
 text = report({ developer_mode = "enabled" })
 assert(not text:find("sudo DevToolsSecurity", 1, true), text)
+assert(text:find("OK Developer Mode is on", 1, true), text)
+vim.cmd("bwipeout!")
+text = report({ developer_mode = "" })
+assert(text:find("Developer Mode", 1, true), text)
+assert(not text:find("Developer Mode is on", 1, true), text)
+LUA
+}
+
+test_a_core_module_that_fails_to_load_is_an_error() {
+  nvim_sandbox_config --cmd 'lua package.preload.commands = function() error("no commands") end' \
+    <<'LUA'
+local text = dofile(vim.env.NVIM_SANDBOX .. "/health.lua")({})
+assert(text:find("ERROR commands failed to load", 1, true), text)
+assert(text:find("OK fixy\n", 1, true), "the other modules are not reported: " .. text)
+assert(not text:find("core modules loaded", 1, true), text)
 LUA
 }
 
@@ -129,11 +147,11 @@ local health = loadfile(vim.g.dotfiles .. "/src/neovim/lua/dotfiles/health.lua")
 local said = {}
 for _, kind in ipairs({ "start", "ok", "info", "warn", "error" }) do
   vim.health[kind] = function(message)
-    table.insert(said, message)
+    table.insert(said, kind .. ": " .. message)
   end
 end
 health.check()
-local missing = "theme state file missing: " .. vim.env.NVIM_SANDBOX .. "/elsewhere/theme/"
+local missing = "warn: theme state file missing: " .. vim.env.NVIM_SANDBOX .. "/elsewhere/theme/"
 assert(table.concat(said, "\n"):find(missing, 1, true), table.concat(said, "\n"))
 LUA
 }

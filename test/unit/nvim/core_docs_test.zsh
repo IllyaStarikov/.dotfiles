@@ -38,14 +38,16 @@ test_quoted_module_names_have_no_config_prefix() {
 }
 
 test_quoted_commands_exist() {
-  nvim_sandbox_config <<'LUA'
+  READMES="${(F)readmes}" nvim_sandbox_config <<'LUA'
 -- lazy.nvim sends this after startup; some commands are defined only then.
 vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
 -- The sandbox has no plugins, so these are taken on trust.
-local from_plugins = { "^Lazy$", "^Mason$", "^MasonUpdate$", "^TS%u%a+$" }
+local from_plugins = {
+  "^Lazy$", "^LuaSnipListAvailable$", "^Mason$", "^MasonUpdate$", "^Telescope$", "^TS%u%a+$",
+}
 local checked = 0
-for _, file in ipairs({ "README.md", "core/README.md" }) do
-  for _, line in ipairs(vim.fn.readfile(vim.fn.stdpath("config") .. "/" .. file)) do
+for _, file in ipairs(vim.split(vim.env.READMES, "\n")) do
+  for _, line in ipairs(vim.fn.readfile(file)) do
     for name in line:gmatch("%f[:]:(%u%a+)") do
       checked = checked + 1
       local known = vim.fn.exists(":" .. name) == 2

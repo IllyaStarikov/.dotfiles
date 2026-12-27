@@ -7,14 +7,13 @@ local M = {}
 -- Cache the machine type detection result
 local cached_machine_type = nil
 
--- Find the entry of a hosts.json table (glob pattern -> company) for a hostname.
+-- Return the company of the first pattern in the text of hosts.json that matches a hostname.
+-- The file is one flat object of "pattern": "company" strings. It is not decoded as JSON,
+-- because a Lua table would lose the order, and check-machine tries the patterns in file order.
 -- Globs: * is any characters, ? is exactly one. Everything else is literal, including the
 -- "-" and "." that are magic in Lua patterns. A pattern has to match the whole hostname.
-function M.match_host(hosts, hostname)
-  if hosts[hostname] then
-    return hosts[hostname]
-  end
-  for glob, company in pairs(hosts) do
+local function match_host(hosts, hostname)
+  for glob, company in hosts:gmatch('"([^"]+)"%s*:%s*"([^"]+)"') do
     local pattern = vim.pesc(glob):gsub("%%%*", ".*"):gsub("%%%?", ".")
     if hostname:match("^" .. pattern .. "$") then
       return company
@@ -31,17 +30,11 @@ local function company_from_hosts_file()
   if vim.fn.filereadable(hosts_file) == 0 then
     return nil
   end
-  local ok, hosts = pcall(function()
-    return vim.json.decode(table.concat(vim.fn.readfile(hosts_file), "\n"))
-  end)
-  if not ok or type(hosts) ~= "table" then
-    return nil
-  end
   local hostname = vim.env.HOSTNAME
   if not hostname or hostname == "" then
     hostname = vim.fn.hostname()
   end
-  return M.match_host(hosts, hostname)
+  return match_host(table.concat(vim.fn.readfile(hosts_file), "\n"), hostname)
 end
 
 -- MACHINE_TYPE is what check-machine told the interactive shell; it may know a fuller hostname

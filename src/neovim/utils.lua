@@ -21,16 +21,6 @@ function M.safe_require(module_name)
   return module, true
 end
 
--- Silent require (no error notification)
--- Useful for optional modules
-function M.silent_require(module_name)
-  local ok, module = pcall(require, module_name)
-  if ok then
-    return module, true
-  end
-  return nil, false
-end
-
 -- Protected function call with error notification
 -- Usage: utils.protected_call(fn, "Description", arg1, arg2, ...)
 function M.protected_call(fn, description, ...)

@@ -128,11 +128,11 @@ LUA
   assert_file_contains "$log" "E999: from the test"
 }
 
-# A theme file, two generated colorschemes, and a count of ColorScheme events.
+# A theme file, generated colorschemes, and a count of ColorScheme events.
 theme_dir="$NVIM_SANDBOX/home/.config/theme"
 colors_dir="$NVIM_SANDBOX/home/.cache/nvim/colors"
 mkdir -p "$theme_dir" "$colors_dir"
-for theme in tokyonight_moon tokyonight_storm tokyonight_night; do
+for theme in tokyonight_{day,moon,night,storm}; do
   print "vim.cmd('highlight clear'); vim.g.colors_name = '$theme'" >"$colors_dir/$theme.lua"
 done
 cat >"$NVIM_SANDBOX/theme.lua" <<'LUA'
@@ -261,6 +261,29 @@ test_theme_state_is_read_from_xdg_config_home() {
     --cmd "let \$XDG_CONFIG_HOME = '$NVIM_SANDBOX/xdg'" <<'LUA'
 require("ui").setup_theme()
 assert(vim.g.colors_name == "tokyonight_night", tostring(vim.g.colors_name))
+LUA
+}
+
+test_the_default_theme_is_moon_and_for_light_day() {
+  nvim_sandbox_config <<'LUA'
+local ui = require("ui")
+-- Without a file: a machine where `theme` has not run yet. "dark" and "light" are an old format.
+for _, case in ipairs({
+  { nil, "tokyonight_moon", "dark" },
+  { "dark", "tokyonight_moon", "dark" },
+  { "light", "tokyonight_day", "light" },
+}) do
+  local state, theme, background = unpack(case, 1, 3)
+  vim.fn.delete(ui.theme_file)
+  if state then
+    vim.fn.writefile({ 'export MACOS_THEME="' .. state .. '"' }, ui.theme_file)
+  end
+  vim.cmd("highlight clear")
+  vim.g.colors_name = nil
+  ui.setup_theme()
+  local got = tostring(vim.g.colors_name) .. " on " .. vim.o.background
+  assert(got == theme .. " on " .. background, "for " .. tostring(state) .. ": " .. got)
+end
 LUA
 }
 

@@ -18,7 +18,16 @@ cat >"$private_dir/config/hosts.json" <<'JSON'
   "foo-*": "foo",
   "*.corp.example": "corp",
   "lab?": "lab",
-  "exact-host": "exact"
+  "exact-host": "exact",
+  "web-a-*": "special",
+  "web-a-1": "general",
+  "web-a*": "general",
+  "web-*": "general",
+  "web*": "general",
+  "we*": "general",
+  "w*": "general",
+  "*eb-a-1": "general",
+  "web-?-1": "general"
 }
 JSON
 
@@ -50,6 +59,11 @@ detected_as lab1 lab
 detected_as lab12 personal
 detected_as exact-host exact
 detected_as my-exact-host personal
+
+# The first match in the file wins, even over the exact name, as in the private repo's
+# check-machine. There are many general patterns because a lookup that loses the order of the file
+# would find the right one of two by luck.
+detected_as web-a-1 special
 
 # The rest runs one script per case, with these modules and a hostname that matches nothing.
 cat >"$NVIM_SANDBOX/detect.lua" <<'LUA'

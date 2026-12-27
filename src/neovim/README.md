@@ -30,7 +30,7 @@ src/neovim/
 │   ├── editing.lua    # Text editing enhancements
 │   ├── lsp.lua        # LSP and diagnostic mappings
 │   ├── plugins.lua    # Plugin-specific mappings
-│   └── debug.lua      # DAP debugging mappings
+│   └── debug.lua      # F5: run a Python file, or debug
 ├── plugins/           # Plugin configs
 │   ├── ai.lua         # CodeCompanion setup
 │   ├── completion.lua # Blink.cmp config
@@ -59,7 +59,7 @@ src/neovim/
 ├── ui.lua             # Theme and appearance
 ├── utils.lua          # Utility functions
 ├── work.lua           # Loads companies/<name>/work_nvim.lua; :WorkStatus, :WorkReload
-└── work-init.lua      # Detects a work machine from its hostname
+└── work-init.lua      # Detects a work machine: $MACHINE_TYPE, else hosts.json
 ```
 
 > **Config-loading gotcha**: `gitsigns.lua` and `telescope.lua` share their names
