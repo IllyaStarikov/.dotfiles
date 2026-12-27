@@ -400,6 +400,22 @@ class TestServer(RuntimeTestBase):
         self.pid_file("mlx").write_text("999999999")
         self.assertEqual(self.exported_port(), configured)
 
+    def test_health_asks_the_running_server(self):
+        """It looks on the port given to start for as long as that server runs."""
+        from cortex.health import health_monitor
+
+        configured = self.configured_port("mlx")
+        self.linger()
+        with patch.dict(health_monitor.status, clear=True):
+            self.invoke("start", "-b", "-p", self.port)
+            result = self.invoke("health", "-c", "mlx_server")
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(health_monitor.status["mlx_server"]["port"], int(self.port))
+
+            self.invoke("stop")
+            self.invoke("health", "-c", "mlx_server")
+            self.assertEqual(health_monitor.status["mlx_server"]["port"], configured)
+
     def test_exported_name_is_one_that_the_server_knows(self):
         """mlx_lm loads the model again, or downloads it, for any name but default_model."""
         self.linger()

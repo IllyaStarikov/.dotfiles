@@ -1129,7 +1129,10 @@ def health(ctx, verbose, check):
             f"unknown check {', '.join(unknown)}; choose from {', '.join(health_monitor.checks)}",
             param_hint="--check",
         )
-    health_monitor.configure(ctx.obj["config"].data)
+    config = ctx.obj["config"]
+    health_monitor.configure(config.data)
+    # May have been given with start --port
+    health_monitor.ports["mlx"] = _server_port(config, "mlx")
 
     async def _run_health_checks():
         # Run health checks
