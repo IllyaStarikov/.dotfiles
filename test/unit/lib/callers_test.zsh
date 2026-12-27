@@ -37,7 +37,9 @@ done
 # Queue the library functions that the code calls.
 enqueue_calls() {
   local name line
-  local lead='(^|[;&|({!`]|[[:space:]](if|then|do|else|elif|while|until))[[:space:]]*'
+  # A "(" alone is not enough: messages say "(try --help)".
+  local keyword='[[:space:]](if|then|do|else|elif|while|until)'
+  local lead='(^[[:space:]]*\(?|[;&|{!`]|[$<>]\(|'$keyword')[[:space:]]*'
   local -a lines=(${${(f)1}:#[[:space:]]#\#*})
   for name in ${(k)body}; do
     # A script that defines the name itself calls its own function.
@@ -78,12 +80,13 @@ test_an_unused_function_is_reported() {
   local copy="$TEST_TMP_DIR/callers_lib"
   mkdir -p "$copy"
   cp "$DOTFILES_DIR"/src/lib/*.zsh "$copy/"
-  # `join` is also a word in comments, messages and awk code.
+  # `join` and `try` are also words in comments, messages and awk code.
   print -r -- 'join() { join_helper "$@"; }
-join_helper() { print -r -- "$*"; }' >>"$copy/utils.zsh"
+join_helper() { print -r -- "$*"; }
+try() { "$@"; }' >>"$copy/utils.zsh"
   local -a unused=(${(f)"$(unused_functions "$copy")"})
   unused=(${unused:|ALLOWED})
-  assert_equals "${unused[*]}" "join join_helper"
+  assert_equals "${unused[*]}" "join join_helper try"
 }
 
 run_test_functions

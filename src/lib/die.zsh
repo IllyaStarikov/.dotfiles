@@ -29,9 +29,6 @@ if (( ! ${+EXIT_CODES} )); then
   )
 fi
 
-# Global error handler state
-typeset -g DIE_CLEANUP_FUNCTIONS=()
-typeset -g DIE_TEMP_FILES=()
 # 1 prints a stack trace, 0 does not; unset, LOG_LEVEL decides
 typeset -g DIE_STACK_TRACE=${DIE_STACK_TRACE:-}
 typeset -g DIE_COLOR=${DIE_COLOR:-1}
@@ -68,9 +65,6 @@ die() {
     print_stack_trace >&2
   fi
 
-  # Run cleanup functions
-  run_cleanup
-
   # Exit with code
   exit "$exit_code"
 }
@@ -93,26 +87,6 @@ error_message() { _die_message ERROR RED "$@"; }
 
 # Print a warning without exiting
 warn() { _die_message WARN YELLOW "$@"; }
-
-# Remove the files in DIE_TEMP_FILES and call the functions in DIE_CLEANUP_FUNCTIONS.
-# A script adds to these arrays; die runs this before it exits.
-run_cleanup() {
-  local file func
-
-  # Clean up temporary files
-  for file in "${DIE_TEMP_FILES[@]}"; do
-    if [[ -e "$file" ]]; then
-      rm -rf "$file" 2>/dev/null || true
-    fi
-  done
-
-  # Run cleanup functions
-  for func in "${DIE_CLEANUP_FUNCTIONS[@]}"; do
-    if declare -f "$func" >/dev/null 2>&1; then
-      "$func" 2>/dev/null || true
-    fi
-  done
-}
 
 # Print stack trace.
 # Uses zsh's funcfiletrace/funcstack arrays (available in any zsh

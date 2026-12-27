@@ -79,13 +79,12 @@ die 2 "Fatal error"
 die CONFIG_ERROR "Cannot read the settings"
 die "Something went wrong"
 warn "Carrying on"                # prints to stderr, does not exit
-DIE_TEMP_FILES+=("$tmp")          # removed by die
-DIE_CLEANUP_FUNCTIONS+=(on_exit)  # called by die
 DIE_STACK_TRACE=1                 # print the call stack after the message
 ```
 
 `die` and `warn` always print their message, whatever `LOG_LEVEL` says. The call stack
-also shows with `LOG_LEVEL=DEBUG`, unless `DIE_STACK_TRACE` is `0`.
+also shows with `LOG_LEVEL=DEBUG`, unless `DIE_STACK_TRACE` is `0`. To clean up, set an
+`EXIT` trap in the script: it runs after `die` too.
 
 ### Opt-in modules (`lib_load <name>`)
 
@@ -124,7 +123,7 @@ Environment variables:
 - `LIB_VERBOSE` — print loader messages (`0`/`1`)
 - `LIB_STRICT` — `lib_load` fails for a module that does not exist (default `1`);
   `0` skips it silently
-- `NO_COLOR` — any value turns color off
+- `NO_COLOR` — any value but an empty one turns color off
 - `LIB_AUTOLOAD` — auto-load core modules (`0`/`1`)
 
 ## Library Development

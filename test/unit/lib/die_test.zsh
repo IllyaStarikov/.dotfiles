@@ -73,16 +73,13 @@ test_die_in_an_or_list_ends_the_caller() {
     && assert_equals "$ERR" "[ERROR] no value"
 }
 
-test_die_cleans_up_before_it_exits() {
-  local file="$TEST_TMP_DIR/registered file"
-  : >"$file"
+# The scripts remove their temporary files in an EXIT trap.
+test_die_runs_the_exit_trap_of_the_script() {
   run_child "${STRICT}"'
-    on_exit() { print cleaned; }
-    DIE_TEMP_FILES+=("$HOME/registered file")
-    DIE_CLEANUP_FUNCTIONS+=(on_exit)
-    die 4 stop'
-  assert_equals "$RC" 4 && assert_equals "$OUT" "cleaned" || return 1
-  [[ ! -e "$file" ]] || fail "the registered file is still there"
+    trap "print cleaned" EXIT
+    load_things() { die 4 stop; }
+    load_things'
+  assert_equals "$RC" 4 && assert_equals "$OUT" "cleaned" && assert_equals "$ERR" "[ERROR] stop"
 }
 
 test_die_prints_the_call_stack_only_on_request() {
@@ -151,7 +148,7 @@ test_library_works_under_nounset() {
     LOG WARN a; LOG nothing b; TRACE c; DEBUG d; INFO e; WARN f; ERROR g; FATAL h
     get_config absent.json .a; has_config absent.json || :
     load_config_array list absent.json .a
-    warn i; error_message j; print_stack_trace; run_cleanup
+    warn i; error_message j; print_stack_trace
     print finished'
   assert_success "$RC" "$ERR" && assert_contains "$OUT" "finished" \
     && assert_not_contains "$ERR" "parameter not set"

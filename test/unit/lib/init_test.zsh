@@ -130,14 +130,12 @@ test_lib_load_all_reports_a_failure_and_loads_the_rest() {
 test_the_library_leaves_the_variables_of_the_caller_alone() {
   # warn_create_global reports a function that sets a variable it did not declare.
   run_child 'setopt warn_create_global
-    module=mine dep=mine failed=mine file=mine func=mine name=mine
+    module=mine dep=mine failed=mine name=mine
     source $LIB/init.zsh
     lib_load_all config installer
     colorize RED x; LOG INFO x; warn x
-    DIE_TEMP_FILES+=("$HOME/absent"); DIE_CLEANUP_FUNCTIONS+=(true)
-    run_cleanup
-    print -r -- "$module $dep $failed $file $func $name"' NO_COLOR=1
-  assert_success "$RC" && assert_equals "$OUT" $'x\nmine mine mine mine mine mine' \
+    print -r -- "$module $dep $failed $name"' NO_COLOR=1
+  assert_success "$RC" && assert_equals "$OUT" $'x\nmine mine mine mine' \
     && assert_equals "$ERR" $'[INFO] x\n[WARN] x'
 }
 
@@ -146,7 +144,9 @@ test_the_library_defines_only_its_own_variables() {
   local -a allowed=(
     'BLUE|BOLD|CYAN|DIM|GREEN|MAGENTA|NC|RED|RESET|WHITE|YELLOW'
     'COLORS|COLOR_ALIASES|STYLES|CONFIG_DIR|DOTFILES|EXIT_CODES|INSTALLER_URLS_JSON'
-    'DIE_*|LIB_*|LOG_*'
+    'DIE_COLOR|DIE_STACK_TRACE'
+    'LIB_DEPENDENCIES|LIB_DIR|LIB_LOADED|LIB_STRICT|LIB_VERBOSE'
+    'LOG_COLORS|LOG_COLOR_*|LOG_LEVEL|LOG_LEVELS'
   )
   run_child 'zmodload zsh/parameter
     typeset -A before
