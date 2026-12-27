@@ -87,7 +87,8 @@ that the setup changed no file in the repository. All output is in the log of th
 
 The images contain everything in the checkout that `.dockerignore` at the top of the repository
 does not list. Docker does not read `.gitignore`, so add new kinds of private or generated files
-to both. `e2e_image_test.zsh` fails when `.dockerignore` misses one that `.gitignore` has.
+to both. `e2e_image_test.zsh` fails when `.dockerignore` misses one that `.gitignore` has, or has a
+line that no such file needs any more.
 
 Tests of these scripts are in `test/unit/framework/`: `e2e_runner_test.zsh`,
 `e2e_container_test.zsh` and `e2e_image_test.zsh`. They need no running Docker.

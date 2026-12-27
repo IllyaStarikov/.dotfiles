@@ -14,6 +14,16 @@ git -C "$DOTFILES_DIR" rev-parse --git-dir &>/dev/null \
 readonly CONTEXT="$TEST_TMP_DIR/context"
 readonly ARCHIVE="$TEST_TMP_DIR/context.tar"
 
+# One or more files of every private or generated kind. Those in .gitignore come on top.
+readonly -a LEFT_OUT=(
+  .dotfiles.private/{config/hosts.json,.git/HEAD}
+  .claude/settings.json src/.claude/settings.json src/tool/settings.local.json .remember/now.md
+  .env config/.env.local
+  dotfiles_bugreport_20260101_000000.tar.gz bugreport_20260101_000000/system/info.txt
+  nvim.log src/tool/debug.log test/logs/e2e_1/test.log test/reports/1.txt test/test-results.xml
+  src/tool/{__pycache__,.pytest_cache,.ruff_cache,tool.egg-info}/1 .DS_Store src/.DS_Store
+)
+
 # Answers every request, and writes the body of a POST request to the file in argv[1].
 readonly DAEMON='
 import http.server, sys
@@ -94,14 +104,7 @@ test_images_contain_the_tracked_files_and_nothing_private() {
   # A submodule is listed as a file, which is good enough here.
   local -a tracked=("${(@0)$(git -C "$DOTFILES_DIR" ls-files -z)}")
   tracked=("${(@)tracked:#(|.dockerignore)}")
-  add_files "${tracked[@]}" .git/HEAD
-  add_files .dotfiles.private/{config/hosts.json,.git/HEAD} \
-    .claude/settings.json src/.claude/settings.json src/tool/settings.local.json .remember/now.md \
-    .env config/.env.local \
-    dotfiles_bugreport_20260101_000000.tar.gz bugreport_20260101_000000/system/info.txt \
-    nvim.log src/tool/debug.log test/logs/e2e_1/test.log test/reports/1.txt test/test-results.xml \
-    src/tool/{__pycache__,.pytest_cache,.ruff_cache,tool.egg-info}/1 .DS_Store src/.DS_Store
-  add_files "${(@f)$(ignored_files)}"
+  add_files "${tracked[@]}" .git/HEAD "${LEFT_OUT[@]}" "${(@f)$(ignored_files)}"
   cp "$DOTFILES_DIR/.dockerignore" "$CONTEXT/" || { fail "There is no .dockerignore"; return; }
 
   sent="$(sent_files "$CONTEXT" test/e2e/Dockerfile.ubuntu)" \
@@ -111,6 +114,23 @@ test_images_contain_the_tracked_files_and_nothing_private() {
     "in the images although git does not track it"
   assert_equals "$(LC_ALL=C comm -23 <(print -r -- "$expected") <(print -r -- "$sent"))" "" \
     "tracked but not in the images"
+}
+
+# A line that no private or generated file needs would only hide a file that somebody adds.
+test_every_line_keeps_something_out() {
+  local repo="$TEST_TMP_DIR/repo"
+  git init -q --template= "$repo"
+  # Git reads these lines like docker does, once those without a slash are tied to the top.
+  sed -n 's|^[^#]|/&|p' "$DOTFILES_DIR/.dockerignore" >"$repo/.gitignore"
+
+  # Prints <source>:<number>:<line><tab><file> for each file that a line applies to.
+  local used="$(
+    { print -rl -- "${LEFT_OUT[@]}"; ignored_files } \
+      | git -C "$repo" -c core.excludesFile=/dev/null check-ignore --stdin -v \
+      | cut -f1 | cut -d: -f3-
+  )"
+  assert_empty "$(grep -vxF -e "$used" "$repo/.gitignore")" \
+    "no file in LEFT_OUT or .gitignore needs these lines of .dockerignore"
 }
 
 run_test_functions
