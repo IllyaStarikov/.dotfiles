@@ -24,11 +24,7 @@ fetch() {
 }
 
 # Usage: stub <name> <shell code>
-stub() {
-  print -r -- "#!/bin/sh
-$2" >"$WORK/bin/$1"
-  chmod +x "$WORK/bin/$1"
-}
+stub() { stand_in "$WORK/bin/$1" <<<"$2"; }
 
 # Every request is recorded. The answer depends on the API.
 use_working_apis() {

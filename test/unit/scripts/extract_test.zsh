@@ -7,6 +7,9 @@ source "${0:A:h:h:h}/lib/test_helpers.zsh"
 EXTRACT="$DOTFILES_DIR/src/scripts/extract"
 WORK="$(mktemp -d "$TEST_TMP_DIR/extract.XXXXXX")"
 CONTENT="some text to pack"
+# The same text and a newline, packed by compress, which most Linux systems do not have
+COMPRESSED=$'\037\235\220\163\336\264\051\003\202\116\031\074\164\012\276\001'
+COMPRESSED+=$'\001\047\314\230\065\012\000'
 
 # A private HOME also keeps the user's ~/.zshenv from changing PATH.
 export HOME="$WORK/home"
@@ -29,15 +32,6 @@ fresh_dir() {
   mktemp -d "$WORK/case.XXXXXX"
 }
 
-# Write a tool that logs its name and arguments to $WORK/calls.
-# Usage: stub <directory> <name>
-stub() {
-  mkdir -p "$1"
-  print -r -- "#!/bin/sh
-echo \"\${0##*/} \$*\" >>'$WORK/calls'" >"$1/$2"
-  chmod +x "$1/$2"
-}
-
 # Pack note.txt (in the current directory) into the file $1 as format $2.
 pack() {
   local archive="$1" format="$2"
@@ -46,6 +40,7 @@ pack() {
     tar.*) tar cf - note.txt | "${format#tar.}" -c >"$archive" ;;
     zip) zip -q packed.zip note.txt && mv packed.zip "$archive" ;;
     7z) "$SEVEN_ZIP" a -t7z packed.7z note.txt >/dev/null && mv packed.7z "$archive" ;;
+    compress) print -rn -- "$COMPRESSED" >"$archive" ;;
     *) "$format" -c <note.txt >"$archive" ;;
   esac
 }
@@ -56,6 +51,7 @@ round_trip() {
   local archive="$1" format="$2" unpacked="${3:-note.txt}" dir
   local tool="${format#tar.}"
   [[ "$tool" == 7z ]] && tool="$SEVEN_ZIP"
+  [[ "$tool" == compress ]] && tool=gzip
 
   test_case "extract $archive"
   if ! command -v "$tool" >/dev/null; then
@@ -96,15 +92,17 @@ round_trip note.txt.gz gzip
 round_trip note.txt.bz2 bzip2
 round_trip note.txt.xz xz
 round_trip note.txt.zst zstd
+round_trip note.txt.Z compress
 round_trip NOTE.TXT.GZ gzip NOTE.TXT
 round_trip NOTE.TXT.BZ2 bzip2 NOTE.TXT
 round_trip NOTE.TXT.XZ xz NOTE.TXT
 round_trip NOTE.TXT.ZST zstd NOTE.TXT
+round_trip NOTE.TXT.z compress NOTE.TXT
 
 test_damaged_archives_are_failures() {
   local dir name tool
   for name tool in bad.tar tar bad.tar.gz tar bad.tgz tar bad.tar.bz2 tar bad.tar.xz tar \
-    bad.zip unzip bad.gz gzip bad.bz2 bzip2 bad.xz xz BAD.GZ gzip; do
+    bad.zip unzip bad.gz gzip bad.bz2 bzip2 bad.xz xz bad.Z gzip BAD.GZ gzip; do
     if ! command -v "$tool" >/dev/null; then
       skip "$name: $tool is not installed"
       continue
@@ -163,9 +161,10 @@ test_rar_uses_the_first_tool_available() {
     fi
   done
 
+  mkdir "$WORK/rar-tools"
   local -a path=("$WORK/rar-tools" /usr/bin /bin)
   for tool in $tools; do
-    stub "$WORK/rar-tools" "$tool"
+    stand_in "$WORK/rar-tools/$tool" <<<"echo \"$tool \$*\" >>'$WORK/calls'"
     rm -f "$WORK/calls"
     extract_in "$dir" a.rar
     assert_equals "$RC" 0 "$ERR"

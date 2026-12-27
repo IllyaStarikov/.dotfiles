@@ -30,10 +30,12 @@ CHECKED_FILES=(
 command -v jq >/dev/null || skip_file "jq is not installed"
 
 # Sets OUT (stdout and stderr, without colors) and RC. $DOTFILES keeps pointing
-# at this repository, which must not matter to a copy.
+# at this repository, which must not matter to a copy. zsh reads the script, because macOS
+# checks every new executable file when it is started for the first time, and that is slow.
+# comprehensive_scripts_test.zsh starts validate-configs itself.
 validate() {
   HOME="$WORK/home" ZDOTDIR="$WORK/home" DOTFILES="$DOTFILES_DIR" \
-    PATH="${VALIDATE_PATH:-$PATH}" "$1" >"$WORK/out" 2>&1 </dev/null
+    PATH="${VALIDATE_PATH:-$PATH}" zsh "$1" >"$WORK/out" 2>&1 </dev/null
   RC=$?
   OUT="$(sed $'s/\e\\[[0-9;]*m//g' "$WORK/out")"
 }

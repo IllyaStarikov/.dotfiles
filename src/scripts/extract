@@ -155,7 +155,8 @@ case "${1:l}" in
   *.bz2) need bzip2 bzip2 && decompress "$1" bzip2 -d ;;
   *.xz)  need xz xz-utils && decompress "$1" xz -d ;;
   *.zst) need zstd zstd && decompress "$1" zstd -d --rm ;;
-  *.z)   need uncompress ncompress && uncompress "$1" ;;
+  # gzip can read what compress writes. uncompress refuses a lower-case suffix.
+  *.z)   need gzip gzip && gzip -d "$1" ;;
   *)
     echo "Error: '$1' cannot be extracted via extract" >&2
     echo "Unknown archive format" >&2

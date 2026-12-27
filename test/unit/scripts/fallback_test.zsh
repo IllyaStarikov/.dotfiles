@@ -27,9 +27,9 @@ test_error_when_no_commands_provided() {
 
 test_execute_first_available_command() {
   local output
-  # Use commands we know exist
-  output=$("$FALLBACK" echo printf -- "test" 2>&1)
-  assert_equals "$output" "test"
+  # Both commands exist, and printf would print one % only.
+  output=$("$FALLBACK" echo printf -- "a%%b" 2>&1)
+  assert_equals "$output" "a%%b"
 }
 
 test_fall_back_to_second_command_if_first_not_found() {

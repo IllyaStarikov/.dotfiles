@@ -12,26 +12,18 @@ GEM_BIN="$WORK/gems/bin"
 USER_GEMS="$WORK/user-gems"
 SYSTEM_PATH="/usr/bin:/bin"
 
-# Usage: write_command <path> <sh code>
-write_command() {
-  mkdir -p "${1:h}"
-  print -r -- "#!/bin/sh
-$2" >"$1"
-  chmod +x "$1"
-}
-
-# Usage: fake_ruby <version> <sh code that `gem install` runs>
+# Usage: fake_ruby <version> <shell code that `gem install` runs>
 # Starts a new scenario, with no gem installed and an empty log.
 fake_ruby() {
   rm -rf "$STUBS" "$GEM_BIN" "$USER_GEMS" "$WORK/gem.log"
   mkdir -p "$STUBS" "$WORK/home"
   : >"$WORK/gem.log"
-  write_command "$STUBS/ruby" "case \"\$*\" in
+  stand_in "$STUBS/ruby" <<<"case \"\$*\" in
   -v) echo 'ruby $1 (2025-01-01 revision 0) [arm64]' ;;
   *Gem.bindir*) printf %s '$GEM_BIN' ;;
   *Gem.user_dir*) printf %s '$USER_GEMS' ;;
 esac"
-  write_command "$STUBS/gem" "echo \"\$*\" >>'$WORK/gem.log'
+  stand_in "$STUBS/gem" <<<"echo \"\$*\" >>'$WORK/gem.log'
 $2"
 }
 
