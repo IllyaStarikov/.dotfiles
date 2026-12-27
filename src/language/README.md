@@ -22,12 +22,11 @@ Files are symlinked to home directory during setup:
 ```bash
 ~/.clang-format
 ~/.config/clangd/config.yaml
-~/.markdownlint.json
+~/.markdownlintrc
 ~/.ruff.toml
 ~/.isort.cfg
 ~/.config/black     # pyproject.toml; Black ignores one above the repository root
 ~/.latexmkrc
-# etc...
 ```
 
 On macOS clangd reads `~/Library/Preferences/clangd/config.yaml`, not `~/.config/clangd`.

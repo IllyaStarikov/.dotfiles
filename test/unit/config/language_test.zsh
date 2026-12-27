@@ -362,5 +362,18 @@ test_language_readme() {
   done
 }
 
+# A dry run prints every link and makes none.
+test_language_readme_links() {
+  local out linked listed
+  out="$(zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" --dry-run 2>&1)"
+  assert_equals "$?" 0 "symlinks.sh --dry-run should succeed: $out"
+  linked="$(print -r -- "$out" | awk -v home="$HOME/" -v configs="$LANGUAGE_DIR/" '
+    sub(/^ *From: +/, "") { ours = index($0, configs) == 1 }
+    sub(/^ *To: +/, "") && ours { print "~/" substr($0, length(home) + 1) }' | sort)"
+  assert_not_empty "$linked" "symlinks.sh should link the configs"
+  listed="$(sed -n 's/^\(~[^ ]*\).*/\1/p' "$LANGUAGE_DIR/README.md" | sort)"
+  assert_equals "$listed" "$linked" "README should list the links that symlinks.sh makes"
+}
+
 run_test_functions
 run_tests
