@@ -34,6 +34,10 @@ PEM_LABEL="PRIVATE KEY"
 # Source a copy of the script in its own checkout and process, with every
 # collector stubbed out except the ones named, then run the given code. The
 # checkout is $COPY.
+# Call a collector as main does: <collector> || log WARN "collector failed". In a
+# plain call errexit ends it at the first command that fails, and which one does
+# depends on the machine. With the long fpath of Ubuntu, for example, it is the
+# list of completions that head cuts off.
 # Usage: run_copy <name> <zsh code> [collector ...]
 run_copy() {
   COPY="$SANDBOX/$1"
@@ -364,7 +368,7 @@ test_environment_report_hides_secrets() {
   )
   run_copy environment '
       mkdir -p "$REPORT_DIR/system"
-      collect_system_info
+      collect_system_info || log WARN "collector failed"
       cp "$REPORT_DIR/system/"*.txt "$REPORT_DIR/../"' \
     collect_system_info > "$SANDBOX/environment.log" 2>&1
   local report="$(<"$COPY/environment.txt")"
@@ -384,7 +388,7 @@ test_environment_report_has_no_escape_characters() {
   run_copy escapes '
       system_profiler() { echo "Model Name: x"; }
       mkdir -p "$REPORT_DIR/system"
-      collect_system_info
+      collect_system_info || log WARN "collector failed"
       cp "$REPORT_DIR/system/environment.txt" "$REPORT_DIR/../"' \
     collect_system_info > "$SANDBOX/escapes.log" 2>&1
   local report="$(<"$COPY/environment.txt")"
@@ -458,7 +462,7 @@ validation_report() {
     setup_report_dir
     health=\"\$REPORT_DIR/config/nvim_checkhealth.txt\"
     $2
-    validate_configuration
+    validate_configuration || log WARN 'collector failed'
     cp \"\$REPORT_DIR/config/validation_report.txt\" \"\$REPORT_DIR/../\"" \
     validate_configuration > "$SANDBOX/$1.log" 2>&1
   print -r -- "$(<"$SANDBOX/$1/validation_report.txt")"
@@ -552,7 +556,7 @@ test_startup_log_without_errors() {
   mkdir -p "${log:h}"
 
   local code='setup_report_dir
-    collect_nvim_diagnostics
+    collect_nvim_diagnostics || log WARN "collector failed"
     cp "$REPORT_DIR/config/nvim_critical_checks.txt" "$REPORT_DIR/../"' rc=0
   print -r -- "INFO: all good" > "$log"
   run_copy startup_clean "$code" collect_nvim_diagnostics \
@@ -590,7 +594,7 @@ test_startup_profile_stays_off_the_terminal() {
     echo "000.010  000.010: --- NVIM STARTING ---" > "$2"
     exit 1'
   output="$(run_copy profile 'setup_report_dir
-    collect_nvim_diagnostics
+    collect_nvim_diagnostics || log WARN "collector failed"
     mv "$REPORT_DIR/logs" "$REPORT_DIR/../"' collect_nvim_diagnostics 2>&1)"
   assert_contains "$output" "Neovim diagnostics collected" || return
   assert_not_contains "$output" "Neovim Startup Profiling"
@@ -618,7 +622,7 @@ test_versions_name_only_missing_tools_as_not_found() {
   fake_command versions python 'echo "Python 3.13.6"'
   fake_command versions fnm 'echo "fnm 1.39.0"'
   run_copy versions 'setup_report_dir
-    collect_software_versions
+    collect_software_versions || log WARN "collector failed"
     mv "$REPORT_DIR/system" "$REPORT_DIR/../"' collect_software_versions \
     > "$SANDBOX/versions.log" 2>&1
   assert_file_exists "$COPY/system/versions.txt" || return
@@ -689,6 +693,34 @@ test_reports_have_no_false_failures() {
   assert_contains "$(<"$COPY/config/rust_health.txt")" "rustup not available"
   assert_contains "$(<"$COPY/config/rust_health.txt")" "No cargo config found"
   assert_contains "$(<"$COPY/config/wezterm_info.txt")" "Config directory not found"
+}
+
+# cron, CI and `ssh host bugreport` set no TERM, and a container often no SHELL.
+# The script runs with nounset, where such a variable ends the whole report.
+test_reports_without_a_terminal() {
+  local RUN_HOME report
+  local -a RUN_WITH
+  private_home no_terminal
+  only_fake_commands no_terminal
+  fake_command no_terminal tput 'echo "tput: No value for \$TERM" >&2; exit 2'
+  RUN_WITH=(env -u TERM -u COLORTERM -u TERM_PROGRAM -u SHELL "${RUN_WITH[@]}")
+  run_copy no_terminal 'setup_report_dir
+    collect_system_info || log WARN "collector failed"
+    collect_terminal_info || log WARN "collector failed"
+    mv "$REPORT_DIR/system" "$REPORT_DIR/config" "$REPORT_DIR/../"' \
+    collect_system_info collect_terminal_info > "$SANDBOX/no_terminal.log" 2>&1
+  report="$(<"$SANDBOX/no_terminal.log")"
+  assert_contains "$report" "System information collected"
+  assert_contains "$report" "Terminal information and health checks collected"
+  assert_not_contains "$report" "tput:" "Should not ask for the size of no terminal"
+
+  assert_file_exists "$COPY/system/system_info.txt" || return
+  assert_contains "$(<"$COPY/system/system_info.txt")" $'\nShell: not set\n'
+  assert_file_exists "$COPY/config/terminal.txt" || return
+  report="$(<"$COPY/config/terminal.txt")"
+  assert_contains "$report" $'\nTERM: not set\n'
+  assert_contains "$report" $'\nTerminal size: unknown\n'
+  assert_contains "$report" $'\nColors: unknown\n'
 }
 
 # A command that runs into its time limit has often printed something useful.
@@ -780,7 +812,7 @@ test_theme_report_tells_a_held_lock_from_its_file() {
   # Print the part of the report about the lock. Usage: lock_report <name>
   lock_report() {
     run_copy "$1" 'setup_report_dir
-      collect_theme_info
+      collect_theme_info || log WARN "collector failed"
       cp "$REPORT_DIR/config/theme_info.txt" "$REPORT_DIR/../"' \
       collect_theme_info > "$SANDBOX/$1.log" 2>&1
     local report="$(<"$SANDBOX/$1/theme_info.txt")"
@@ -818,7 +850,7 @@ test_lsp_report_lists_configured_servers() {
     vim.lsp.config("unused_ls", { cmd = { "unused_ls" }, filetypes = { "fake" } })
     vim.lsp.enable("fake_ls")' > "$RUN_HOME/.config/nvim/init.lua"
   local collect='setup_report_dir
-    collect_terminal_info
+    collect_terminal_info || log WARN "collector failed"
     cp "$REPORT_DIR/config/lsp_health.txt" "$REPORT_DIR/../"'
   run_copy lsp_plain "$collect" collect_terminal_info > "$SANDBOX/lsp_plain.log" 2>&1
   local report="$(<"$COPY/lsp_health.txt")"
@@ -854,7 +886,7 @@ test_logs_are_sanitized_in_one_go_and_complete() {
   touch -t 202001010000 "$state/startup_errors.log" "$state/other.log"
 
   run_copy logs 'setup_report_dir
-    collect_logs
+    collect_logs || log WARN "collector failed"
     mv "$REPORT_DIR/logs" "$REPORT_DIR/../"' collect_logs > "$SANDBOX/logs.log" 2>&1
   assert_less_than "$(sed_calls logs)" 20 "Should not start sed for each line"
 
@@ -907,7 +939,7 @@ test_log_cut_inside_a_private_key() {
     repeat 1990 print -r -- "line"
   } > "$state/lsp.log"
   run_copy cut 'setup_report_dir
-    collect_logs
+    collect_logs || log WARN "collector failed"
     mv "$REPORT_DIR/logs" "$REPORT_DIR/../"' collect_logs > "$SANDBOX/cut.log" 2>&1
   local main="$(<"$COPY/logs/nvim_state/lsp.log")"
   assert_contains "$main" "END $label" "Should cut inside the key"

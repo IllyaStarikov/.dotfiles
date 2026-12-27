@@ -403,7 +403,7 @@ collect_system_info() {
             echo "User: $(whoami)"
         fi
         sanitize "Home: $HOME"
-        sanitize "Shell: $SHELL"
+        sanitize "Shell: ${SHELL:-not set}"
         echo "ZSH Version: $ZSH_VERSION"
         echo
         
@@ -1079,16 +1079,24 @@ collect_shell_diagnostics() {
 #######################################
 collect_terminal_info() {
     log PROGRESS "Collecting terminal information"
-    
+
+    # tput fails without TERM. Its errors stay on stderr, because that is where
+    # it looks for the terminal when its output is captured.
+    local terminal_size="unknown" terminal_colors="unknown"
+    if [[ -n "${TERM:-}" ]]; then
+        terminal_size="$(tput cols)x$(tput lines)"
+        terminal_colors="$(tput colors)"
+    fi
+
     {
         echo "=== Terminal Environment ==="
-        echo "TERM: $TERM"
+        echo "TERM: ${TERM:-not set}"
         echo "TERM_PROGRAM: ${TERM_PROGRAM:-not set}"
         echo "COLORTERM: ${COLORTERM:-not set}"
-        echo "Terminal size: $(tput cols)x$(tput lines)"
+        echo "Terminal size: $terminal_size"
         echo
         echo "=== Terminal Capabilities ==="
-        echo "Colors: $(tput colors)"
+        echo "Colors: $terminal_colors"
         show_output 20 "Unable to get terminfo" infocmp -1
     } > "$REPORT_DIR/config/terminal.txt"
     
