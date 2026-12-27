@@ -1,0 +1,26 @@
+name: install test tools
+description: >-
+  Install the programs that the tests run. A test skips what is missing, so a job that has fewer
+  of them tests less and is still green.
+
+runs:
+  using: composite
+  steps:
+    # The tests of the Neovim autocommands need shellcheck. The other linters are missing, because
+    # lint.yml runs them in pinned versions. So is gitleaks on Linux: the one in Ubuntu has no
+    # `dir` command, which the tests use, and security.yml scans there.
+    - name: install the packages
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          brew install bash coreutils findutils fzf gitleaks gnu-sed lua ripgrep shellcheck tmux
+          # Some tests need timeout, which is in coreutils.
+          prefix=$(brew --prefix)
+          echo "$prefix/opt/coreutils/libexec/gnubin" >>"$GITHUB_PATH"
+          echo "$prefix/opt/findutils/libexec/gnubin" >>"$GITHUB_PATH"
+        else
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            bash build-essential coreutils fd-find findutils fzf git jq lua5.4 ripgrep sed \
+            shellcheck tmux zsh
+        fi

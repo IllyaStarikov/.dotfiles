@@ -1,8 +1,8 @@
 #!/usr/bin/env zsh
 # Unit tests for the scripts inside .github/workflows and .github/actions
 #
-# See test/lib/workflow_sandbox.zsh for how they run. The jobs of lint.yml and release.yml have
-# tests of their own: workflow_lint_test.zsh and workflow_release_test.zsh.
+# See test/lib/workflow_sandbox.zsh for how they run. The jobs of lint.yml, release.yml and
+# test.yml have tests of their own: workflow_{lint,release,test}_test.zsh.
 
 source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
 source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
@@ -38,35 +38,6 @@ test_verify_setup_accepts_only_links_to_the_checkout() {
   done
 }
 
-test_macos_e2e_runs_the_tests_after_a_verified_setup() {
-  new_runner
-  fake brew
-  run_job e2e e2e-tests macOS
-  assert_equals "$RC" 0 "$OUT"
-  assert_contains "$(<"$CALLS")" $'install.sh --core --skip-brew\nrunner.zsh --quick'
-}
-
-test_macos_e2e_fails_with_the_installer() {
-  new_runner
-  script src/setup/install.sh "$LINKS
-exit 1"
-  commit
-  fake brew
-  run_job e2e e2e-tests macOS
-  assert_not_equals "$RC" 0
-  assert_not_contains "$(<"$CALLS")" "runner.zsh"
-}
-
-test_macos_e2e_fails_with_the_verification() {
-  new_runner
-  script src/setup/install.sh :
-  commit
-  fake brew
-  run_job e2e e2e-tests macOS
-  assert_not_equals "$RC" 0
-  assert_not_contains "$(<"$CALLS")" "runner.zsh"
-}
-
 test_bootstrap_job_starts_from_a_bare_system() {
   local tool json="$(github_json workflows/e2e.yml)"
   assert_match "$(jq -r '.jobs.bootstrap.container' "$json")" '^ubuntu:[0-9.]+$'
@@ -100,8 +71,8 @@ test_a_failed_part_fails_the_e2e_summary() {
   done
 
   local job summary="$(jq -c '.jobs["test-summary"]' "$(github_json workflows/e2e.yml)")"
-  for job in e2e-tests bootstrap; do
-    assert_contains "$(jq -r .env.PASSED <<<"$summary")" "needs.$job.result == 'success'"
+  for job in e2e-tests bootstrap nightly-tests; do
+    assert_contains "$(jq -r .env.PASSED <<<"$summary")" "needs.$job.result"
     assert_equals "$(jq --arg job $job '.needs | index($job) != null' <<<"$summary")" true "$job"
   done
 }
@@ -126,143 +97,6 @@ test_docker_images_have_a_cache_each() {
     'type=gha,scope=${{ matrix.cache-scope }}'
   assert_equals "$(jq -r '.["cache-to"]' <<<"$build")" \
     'type=gha,scope=${{ matrix.cache-scope }}'
-}
-
-# ── Tests ───────────────────────────────────────────────────────────────────
-
-test_uploaded_results_exist() {
-  local job upload result
-  local -a jobs
-  jobs=("${(@f)$(jq -r '.jobs | to_entries[]
-    | select(any(.value.steps[]; .run // "" | contains("runner.zsh"))) | .key' \
-    "$(github_json workflows/test.yml)")}")
-  assert_greater_than "${#jobs}" 1 "jobs that run the test runner"
-  for job in "${jobs[@]}"; do
-    new_runner
-    fake_packages
-    fake_download nvim/bin/nvim
-    fake nvim
-    jq --arg sha "$SHA256" '.releases.neovim |= with_entries(
-      if .key | endswith("_sha256") then .value = $sha else . end)' \
-      "$DOTFILES_DIR/config/urls.json" >"$WORKSPACE/config/urls.json"
-    commit
-    run_job test "$job" Linux
-    assert_equals "$RC" 0 "$job: $OUT"
-    upload="$(uses_of test "$job" actions/upload-artifact)"
-    assert_equals "$(jq -r '.["if-no-files-found"]' <<<"$upload")" error "$job"
-    for result in "${(@f)$(jq -r .path <<<"$upload")}"; do
-      assert_file_exists "$WORKSPACE/$result" "$job"
-    done
-  done
-}
-
-test_setup_neovim_installs_only_the_pinned_release() {
-  local machine key url
-  for machine key in x86_64 linux_x86_64 aarch64 linux_arm64; do
-    new_runner
-    fake uname "echo $machine"
-    fake_download nvim/bin/nvim
-    jq --arg key "${key}_sha256" --arg sha "$SHA256" '.releases.neovim[$key] = $sha' \
-      "$DOTFILES_DIR/config/urls.json" >"$WORKSPACE/config/urls.json"
-    run_step actions/setup-neovim "" "install the pinned release"
-    assert_equals "$RC" 0 "$OUT"
-    url="$(jq -r ".releases.neovim.$key" "$DOTFILES_DIR/config/urls.json")"
-    assert_contains "$(<"$CALLS")" "$url"
-    assert_file_executable "$(<"$BOX/github_path")/nvim" "$machine"
-
-    # The same download, but not the file that was pinned
-    new_runner
-    fake uname "echo $machine"
-    fake_download nvim/bin/nvim
-    run_step actions/setup-neovim "" "install the pinned release"
-    assert_not_equals "$RC" 0 "$machine: a wrong checksum"
-    assert_empty "$(<"$BOX/github_path")"
-  done
-}
-
-test_plugins_are_installed_from_the_lockfile() {
-  local lazy=.local/share/nvim/lazy/lazy.nvim
-  local install_step=(test neovim-plugins "install plugins")
-
-  new_runner
-  fake_packages
-  fake nvim 'echo "CI=${CI-unset}"'
-  run_step "${install_step[@]}"
-  assert_equals "$RC" 0 "$OUT"
-  assert_contains "$OUT" "CI=unset" "plugins.lua installs nothing when CI is set"
-  assert_contains "$(<"$CALLS")" "git -C $BOX/home/$lazy checkout --detach abc123"
-  assert_equals "${${:-$BOX/home/.config/nvim}:A}" "$WORKSPACE/src/neovim"
-
-  # From the cache
-  : >"$CALLS"
-  run_step "${install_step[@]}"
-  assert_equals "$RC" 0 "$OUT"
-  assert_not_contains "$(<"$CALLS")" "git clone"
-
-  # lazy.nvim drops a plugin that it could not install.
-  fake nvim 'echo "{ \"lazy.nvim\": { \"commit\": \"abc123\" } }" >src/neovim/lazy-lock.json'
-  run_step "${install_step[@]}"
-  assert_not_equals "$RC" 0 "a plugin that was not installed"
-}
-
-test_plugin_job_does_not_skip() {
-  local json="$(github_json workflows/test.yml)"
-  assert_equals "$(jq -r '.jobs["neovim-plugins"].env.REQUIRE_NVIM_PLUGINS' "$json")" 1
-  assert_equals "$(jq '.jobs["test-status"].needs | index("neovim-plugins") != null' "$json")" true
-}
-
-# ── Integration ─────────────────────────────────────────────────────────────
-
-test_theme_step_fails_unless_both_themes_are_applied() {
-  local behaviour
-  local apply='mkdir -p "$XDG_CONFIG_HOME/theme"
-echo "export MACOS_THEME=\"$1\"" >"$XDG_CONFIG_HOME/theme/current-theme.sh"'
-  local -A switchers=(
-    "works" "$apply"
-    "fails" "$apply; exit 1"
-    "writes nothing" ':'
-    "always applies the same theme" "set -- tokyonight_storm; $apply"
-  )
-  for behaviour in "${(@k)switchers}"; do
-    new_runner
-    mkdir -p "$WORKSPACE/src/theme"
-    script src/theme/switch-theme.sh "$switchers[$behaviour]"
-    fake zsh 'exec "$@"'
-    # GitHub sets XDG_CONFIG_HOME on Ubuntu.
-    run_step test integration-tests "test theme switcher" \
-      TEST_HOME="$BOX/temp/home" XDG_CONFIG_HOME="$BOX/home/.config"
-    if [[ "$behaviour" == works ]]; then
-      assert_equals "$RC" 0 "$OUT"
-      assert_file_exists "$BOX/temp/home/.config/theme/current-theme.sh"
-    else
-      assert_not_equals "$RC" 0 "a switcher that $behaviour"
-    fi
-  done
-}
-
-test_a_path_into_a_home_directory_is_an_error() {
-  local line
-  local -a check=(test integration-tests "validate configurations")
-  new_runner
-  fake zsh
-  # The patterns that censor-env looks for are not paths.
-  print -r -- 's|/Users/[^/: ]+|/Users/<USER>|g; s|/home/[^/: ]+|/home/<USER>|g' \
-    >"$WORKSPACE/src/setup/censor.sh"
-  commit
-  run_step "${check[@]}"
-  assert_equals "$RC" 0 "$OUT"
-
-  for line in 'cd /Users/someone/x' 'cd /home/someone'; do
-    print -r -- "$line" >"$WORKSPACE/src/setup/x.sh"
-    commit
-    run_step "${check[@]}"
-    assert_not_equals "$RC" 0 "$line"
-    assert_contains "$OUT" "src/setup/x.sh:1:" "the place is not shown"
-  done
-
-  rm -rf "$WORKSPACE/.git"
-  run_step "${check[@]}"
-  assert_not_equals "$RC" 0 "a git that fails"
 }
 
 # ── Versions ────────────────────────────────────────────────────────────────

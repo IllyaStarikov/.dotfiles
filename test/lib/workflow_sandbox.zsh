@@ -70,7 +70,12 @@ printf '%s\n' \"\$name \$*\" >>'$CALLS'
 print -r -- '#!/bin/sh
 [ ! -x /usr/bin/shasum ] || exec /usr/bin/shasum -a 256 "$@"
 exec /usr/bin/sha256sum "$@"' >"${BOX:h}/sha256sum"
-chmod +x "$RECORDER" "${BOX:h}/sha256sum"
+# Arch has no shasum where programs usually are. The workflows only call shasum -a 256.
+print -r -- '#!/bin/sh
+[ ! -x /usr/bin/shasum ] || exec /usr/bin/shasum "$@"
+shift 2
+exec /usr/bin/sha256sum "$@"' >"${BOX:h}/shasum"
+chmod +x "$RECORDER" "${BOX:h}"/{sha256sum,shasum}
 
 # Start with a new runner: an empty home directory, a committed checkout and no fake commands.
 new_runner() {
@@ -89,7 +94,7 @@ create_runner() {
   for tool in "${TOOLS[@]}"; do
     ln -s "$(whence -p "$tool")" "$BOX/tools/$tool"
   done
-  ln -s "${BOX:h}/sha256sum" "$BOX/tools/"
+  ln -s "${BOX:h}"/{sha256sum,shasum} "$BOX/tools/"
 
   mkdir -p "$WORKSPACE"/{src/{zsh,git,neovim,setup},config,test}
   print zshrc >"$WORKSPACE/src/zsh/zshrc"
@@ -201,14 +206,24 @@ run_step() {
 # Run the steps of a job until one fails. Sets RC and OUT.
 # Usage: run_job <workflow> <job> <Linux or macOS>
 run_job() {
-  local condition uses step inner RUNNER_OS="$3"
-  local -a steps
+  local RUNNER_OS="$3"
   RC=0 OUT=""
+  run_steps "$1" "$2" '{}'
+}
+
+# Usage: run_steps <workflow or actions/name> <job or ""> <inputs of the action, as JSON>
+run_steps() {
+  local condition uses step input inputs="$3"
+  local -a steps
   steps=("${(@f)$(steps_of "$1" "$2" | jq -r '.if // "", .uses // "", tojson')}")
   for condition uses step in "${steps[@]}"; do
     case "$condition" in
       "" | "always()" | "runner.os == '$RUNNER_OS'") ;;
       "runner.os == '"*) continue ;;
+      "inputs."*" == 'true'")
+        input="${${condition#inputs.}% ==*}"
+        [[ "$(jq -r --arg input "$input" '.[$input]' <<<"$inputs")" == true ]] || continue
+        ;;
       *)
         fail "This test cannot evaluate the condition: $condition"
         RC=1
@@ -216,21 +231,18 @@ run_job() {
         ;;
     esac
     if [[ "$uses" == ./.github/actions/* ]]; then
-      for inner in "${(@f)$(steps_of "${uses#./.github/}")}"; do
-        run_script "$inner"
-        (( RC == 0 )) || return 0
-      done
+      run_steps "${uses#./.github/}" "" "$(jq -c '.with // {}' <<<"$step")"
     elif [[ -z "$uses" ]]; then
       run_script "$step"
-      (( RC == 0 )) || return 0
     fi
+    (( RC == 0 )) || return 0
   done
 }
 
-# Fake commands for the jobs of test.yml: package managers, and a git that clones nothing.
+# Fake commands for jobs that run the tests: package managers, and a git that clones nothing.
 fake_packages() {
   fake sudo
-  fake brew
+  fake brew '[ "$1" != --prefix ] || echo /homebrew'
   fake git 'for last; do :; done
 case "$1" in
   clone) mkdir -p "$last"; exit ;;

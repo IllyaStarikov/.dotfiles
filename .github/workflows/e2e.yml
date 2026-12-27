@@ -80,19 +80,17 @@ jobs:
           # The nightly run tests the packages that the distributions ship that day.
           no-cache: ${{ github.event_name == 'schedule' }}
 
-      - name: install dependencies
+      - name: install dependencies (native macos)
+        if: runner.os == 'macOS'
         run: |
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y zsh
-          elif [[ "${{ runner.os }}" == "macOS" ]]; then
-            # macOS already has zsh, but install Homebrew packages if needed
-            brew install neovim || true
-            brew install tmux || true
-            brew install ripgrep || true
-            brew install fd || true
-            brew install coreutils || true  # Provides gtimeout command
-          fi
+          brew install tmux || true
+          brew install ripgrep || true
+          brew install fd || true
+          brew install coreutils || true  # Provides gtimeout command
+
+      - name: install neovim (native macos)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-neovim
 
       - name: make scripts executable
         run: |
@@ -125,6 +123,31 @@ jobs:
       - name: run unit tests (native macos)
         if: runner.os == 'macOS'
         run: ./test/runner.zsh --quick
+
+  # The slow tests, on the system that the dotfiles are used on. test.yml does not run them.
+  # performance_test.zsh is left out: its limits are for a real Mac, not for a shared one.
+  nightly-tests:
+    name: stress and workflow tests
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: install test tools
+        uses: ./.github/actions/install-test-tools
+
+      - name: install neovim and its plugins
+        uses: ./.github/actions/setup-neovim
+        with:
+          plugins: true
+
+      - name: run stress and workflow tests
+        run: ./test/runner.zsh --stress --e2e
 
   # The images above already contain zsh and jq. A new Linux system has neither.
   bootstrap:
@@ -165,7 +188,7 @@ jobs:
   test-summary:
     name: test result summary
     runs-on: ubuntu-latest
-    needs: [e2e-tests, bootstrap]
+    needs: [e2e-tests, bootstrap, nightly-tests]
     if: always()
     # Scope writes narrowly to what the PR-comment step needs. Default
     # permissions for this workflow are read-only (top-level).
@@ -174,7 +197,10 @@ jobs:
       issues: write
       pull-requests: write
     env:
-      PASSED: ${{ needs.e2e-tests.result == 'success' && needs.bootstrap.result == 'success' }}
+      # The nightly tests are skipped on a push and on a pull request.
+      PASSED: >-
+        ${{ needs.e2e-tests.result == 'success' && needs.bootstrap.result == 'success' &&
+        contains(fromJSON('["success", "skipped"]'), needs.nightly-tests.result) }}
 
     steps:
       - name: check results

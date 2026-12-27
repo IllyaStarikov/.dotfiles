@@ -1,27 +1,70 @@
 name: set up neovim
 description: >-
-  Install the Neovim release that install.sh uses on Linux. The versions that Ubuntu packages
-  are too old for this config.
+  Install one Neovim release for every job, and lazy.nvim. The packages of Ubuntu and Homebrew
+  change on their own, and Ubuntu's can be too old for this config.
+
+inputs:
+  plugins:
+    description: Also install the plugins in the lockfile
+    default: 'false'
 
 runs:
   using: composite
   steps:
     - name: install the pinned release
       shell: bash
+      env:
+        # On Linux this is the release that install.sh uses. On macOS it uses Homebrew, so
+        # config/urls.json has no download to share.
+        MACOS_SHA256: e7370c530d093f0e3091fb49a0251f541bfa2dcadc09f39acc78521e0f011c47
+        MACOS_VERSION: v0.13.0
       run: |
-        case "$(uname -m)" in
-          x86_64) arch=x86_64 ;;
-          aarch64 | arm64) arch=arm64 ;;
-          *) echo "::error::There is no Neovim release for $(uname -m)"; exit 1 ;;
+        case "$RUNNER_OS $(uname -m)" in
+          "macOS arm64") arch=macos ;;
+          "Linux x86_64") arch=x86_64 ;;
+          "Linux aarch64" | "Linux arm64") arch=arm64 ;;
+          *) echo "::error::No Neovim release is pinned for $RUNNER_OS $(uname -m)"; exit 1 ;;
         esac
-        url=$(jq -er ".releases.neovim.linux_$arch" config/urls.json)
-        sha256=$(jq -er ".releases.neovim.linux_${arch}_sha256" config/urls.json)
+        if [[ "$arch" == macos ]]; then
+          release="https://github.com/neovim/neovim/releases/download/$MACOS_VERSION"
+          url="$release/nvim-macos-arm64.tar.gz"
+          sha256="$MACOS_SHA256"
+        else
+          url=$(jq -er ".releases.neovim.linux_$arch" config/urls.json)
+          sha256=$(jq -er ".releases.neovim.linux_${arch}_sha256" config/urls.json)
+        fi
 
         archive="$RUNNER_TEMP/nvim.tar.gz"
         curl -fsSL --retry 3 -o "$archive" "$url"
-        echo "$sha256  $archive" | sha256sum --check
+        echo "$sha256  $archive" | shasum -a 256 --check
         mkdir -p "$RUNNER_TEMP/nvim"
         tar -xzf "$archive" -C "$RUNNER_TEMP/nvim" --strip-components=1
 
         echo "$RUNNER_TEMP/nvim/bin" >>"$GITHUB_PATH"
         "$RUNNER_TEMP/nvim/bin/nvim" --version
+
+    # Without it plugins.lua clones the newest stable release, in every home directory that a
+    # test creates, and that release then records its own commit in the lockfile.
+    - name: install lazy.nvim
+      shell: bash
+      run: |
+        lazy=~/.local/share/nvim/lazy/lazy.nvim
+        if [[ ! -d "$lazy" ]]; then
+          commit=$(jq -er '."lazy.nvim".commit' src/neovim/lazy-lock.json)
+          git clone --filter=blob:none https://github.com/folke/lazy.nvim.git "$lazy"
+          git -C "$lazy" checkout --detach "$commit"
+        fi
+
+    - name: install plugins
+      if: inputs.plugins == 'true'
+      shell: bash
+      run: |
+        mkdir -p ~/.config
+        ln -sfn "$GITHUB_WORKSPACE/src/neovim" ~/.config/nvim
+
+        # Neovim installs missing plugins when it starts, at the commits in the lockfile.
+        # plugins.lua turns that off when CI is set.
+        env -u CI nvim --headless +qa
+
+        # lazy.nvim writes back what it installed, without the plugins that failed.
+        git diff --exit-code -- src/neovim/lazy-lock.json

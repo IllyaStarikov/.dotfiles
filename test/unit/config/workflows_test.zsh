@@ -8,8 +8,8 @@
 #   4. References paths and files that actually exist
 #   5. Reads every variable that it writes to GITHUB_ENV
 #
-# Also validates the workflows' README and dependabot.yml. workflow_steps_test.zsh runs the
-# scripts inside the workflows.
+# Also validates the workflows' README and dependabot.yml. The scripts inside the workflows are
+# run by workflow_{lint,release,steps,test}_test.zsh.
 
 TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
 DOTFILES_DIR="$(dirname "$TEST_DIR")"

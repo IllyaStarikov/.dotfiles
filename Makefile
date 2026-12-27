@@ -62,7 +62,7 @@ update:
 
 # Auto-detect theme from macOS appearance
 theme:
-	./src/scripts/theme
+	./src/scripts/theme --auto
 
 # Switch to light theme
 theme-day:

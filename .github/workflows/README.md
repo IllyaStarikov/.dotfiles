@@ -11,13 +11,17 @@ CI/CD pipelines for testing, linting, security, and deployment.
 - `security.yml` - Secret scanning
 - `test.yml` - Test suite execution
 
-`../actions/` holds the steps that several jobs share: `setup-neovim` installs the Neovim release
-named in `config/urls.json`, and `verify-setup` checks what `install.sh` left behind.
+`../actions/` holds the steps that several jobs share:
+
+- `install-test-tools` installs the programs that the tests run
+- `setup-neovim` installs the pinned Neovim and lazy.nvim, and with `plugins: true` all plugins
+- `verify-setup` checks what `install.sh` left behind
+
 `../release/install.sh` is the installer inside a release archive.
 
-`test/unit/config/workflow_{lint,release,steps}_test.zsh` run the scripts of these jobs against fake
-commands. A step that checks something must fail the job when it finds something: a step that only
-prints a warning on a green run is read by nobody.
+`test/unit/config/workflow_{lint,release,steps,test}_test.zsh` run the scripts of these jobs against
+fake commands. A step that checks something must fail the job when it finds something: a step that
+only prints a warning on a green run is read by nobody.
 
 ## Action Pinning
 
@@ -57,24 +61,32 @@ not see these pins. When a local tool is updated, change them by hand:
   '.assets[] | [.name, .digest] | @tsv'`, or the checksum of the downloaded file for a release that
   has no digest, such as taplo 0.10.0
 
+Every job tests the same Neovim. On Linux it is the release in `config/urls.json`, which
+`install.sh` uses too. For macOS the version and the checksum are in
+`../actions/setup-neovim/action.yml`; `workflow_test_test.zsh` fails when the two versions differ.
+The Docker images of `e2e.yml` are the exception: they have what their distribution ships that day.
+
 ## Key Workflows
 
 ### Tests (`test.yml`)
 
-Runs on every push/PR across multiple OS:
+Runs on every push and pull request:
 
-```yaml
-matrix:
-  os: [ubuntu-latest, macos-latest, macos-14]
-```
+| Job | System | Tests |
+| --- | --- | --- |
+| `unit-tests` | Ubuntu, macOS | `--unit` |
+| `functional-tests` | Ubuntu, macOS | `--functional` |
+| `neovim-plugins` | Ubuntu | Those that need the Neovim plugins |
+| `integration-tests` | Ubuntu, macOS | `--integration --smoke --security`, setup, themes |
 
-- Unit, functional, integration tests
-- < 5 minute execution
-- Caches dependencies for speed
+`neovim-plugins` has the plugins at the commits in `lazy-lock.json`. Tests that need them are
+skipped in the other jobs. It has no language servers and no treesitter parsers besides those of
+Neovim.
 
-`neovim-plugins` is the one job with the Neovim plugins installed, at the commits in
-`lazy-lock.json`. Tests that need them are skipped in the other jobs. It has no language servers
-and no treesitter parsers besides those of Neovim.
+`e2e.yml` runs `--stress --e2e` every night. `performance/performance_test.zsh` runs nowhere: its
+limits are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails
+when any other test file is in no job. `smoke/code_quality_test.zsh` skips StyLua, ruff and taplo
+here, because `lint.yml` runs them in pinned versions.
 
 ### Linting (`lint.yml`)
 
@@ -101,7 +113,9 @@ styleguide submodule, plus `install.sh` in the root.
 
 Runs the dotfiles install + smoke tests inside Docker images (Ubuntu, Arch) and on a macOS
 runner so we catch regressions that only surface on a clean machine. `bootstrap` starts from an
-Ubuntu container with nothing but `sudo` and `git`.
+Ubuntu container with nothing but `sudo` and `git`. `nightly-tests` runs the stress and workflow
+tests on macOS with all Neovim plugins. It is skipped on a push; start the workflow by hand to run
+it earlier.
 
 ## Performance Optimizations
 

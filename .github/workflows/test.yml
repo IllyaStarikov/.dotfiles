@@ -40,54 +40,11 @@ jobs:
         with:
           submodules: true
 
-      - name: cache dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.local/share/nvim
-            ~/.cache/nvim
-            ~/Library/Caches/Homebrew
-          key: ${{ matrix.os }}-test-${{ hashFiles('src/neovim/plugins.lua', 'src/neovim/lazy-lock.json') }}
-          restore-keys: |
-            ${{ matrix.os }}-test-
+      - name: install test tools
+        uses: ./.github/actions/install-test-tools
 
-      - name: setup environment
-        run: |
-          # Install dependencies based on OS
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            # Install required tools
-            brew install bash coreutils findutils gitleaks gnu-sed neovim shellcheck
-            # Handle both Intel (/usr/local) and ARM64 (/opt/homebrew) paths
-            if [[ -d "/opt/homebrew" ]]; then
-              echo "/opt/homebrew/opt/coreutils/libexec/gnubin" >>"$GITHUB_PATH"
-              echo "/opt/homebrew/opt/findutils/libexec/gnubin" >>"$GITHUB_PATH"
-            else
-              echo "/usr/local/opt/coreutils/libexec/gnubin" >>"$GITHUB_PATH"
-              echo "/usr/local/opt/findutils/libexec/gnubin" >>"$GITHUB_PATH"
-            fi
-          elif [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y bash coreutils findutils sed shellcheck zsh tmux git lua5.4
-          fi
-
-      - name: install neovim (linux)
-        if: runner.os == 'Linux'
+      - name: install neovim
         uses: ./.github/actions/setup-neovim
-
-      - name: setup neovim
-        run: |
-          # Symlink entire src/neovim directory to match local install
-          # (src/setup/symlinks.sh:229)
-          mkdir -p ~/.config ~/.local/share/nvim ~/.local/state/nvim
-          rm -rf ~/.config/nvim
-          ln -sfn "${{ github.workspace }}/src/neovim" ~/.config/nvim
-
-          # Install lazy.nvim only if not cached
-          if [[ ! -d ~/.local/share/nvim/lazy/lazy.nvim ]]; then
-            git clone --filter=blob:none --single-branch \
-              https://github.com/folke/lazy.nvim.git \
-              ~/.local/share/nvim/lazy/lazy.nvim
-          fi
 
       - name: run unit tests
         run: |
@@ -122,39 +79,11 @@ jobs:
         with:
           submodules: true
 
-      - name: setup environment
-        run: |
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            # Install required tools
-            brew install bash coreutils findutils gnu-sed neovim
-            # Handle both Intel (/usr/local) and ARM64 (/opt/homebrew) paths
-            if [[ -d "/opt/homebrew" ]]; then
-              echo "/opt/homebrew/opt/coreutils/libexec/gnubin" >>"$GITHUB_PATH"
-              echo "/opt/homebrew/opt/findutils/libexec/gnubin" >>"$GITHUB_PATH"
-            else
-              echo "/usr/local/opt/coreutils/libexec/gnubin" >>"$GITHUB_PATH"
-              echo "/usr/local/opt/findutils/libexec/gnubin" >>"$GITHUB_PATH"
-            fi
-          elif [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y bash coreutils findutils sed zsh tmux git lua5.4
-          fi
+      - name: install test tools
+        uses: ./.github/actions/install-test-tools
 
-      - name: install neovim (linux)
-        if: runner.os == 'Linux'
+      - name: install neovim
         uses: ./.github/actions/setup-neovim
-
-      - name: setup neovim
-        run: |
-          # Symlink entire src/neovim directory to match local install
-          # (src/setup/symlinks.sh:229)
-          mkdir -p ~/.config ~/.local/share/nvim ~/.local/state/nvim
-          rm -rf ~/.config/nvim
-          ln -sfn "${{ github.workspace }}/src/neovim" ~/.config/nvim
-
-          git clone --filter=blob:none --single-branch \
-            https://github.com/folke/lazy.nvim.git \
-            ~/.local/share/nvim/lazy/lazy.nvim || true
 
       - name: run functional tests
         run: |
@@ -187,13 +116,8 @@ jobs:
         with:
           submodules: true
 
-      - name: install dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y build-essential fd-find lua5.4 ripgrep tmux zsh
-
-      - name: install neovim
-        uses: ./.github/actions/setup-neovim
+      - name: install test tools
+        uses: ./.github/actions/install-test-tools
 
       # The exact lockfile or nothing: an older set of plugins would not be updated.
       - name: cache plugins
@@ -202,32 +126,17 @@ jobs:
           path: ~/.local/share/nvim/lazy
           key: nvim-plugins-${{ runner.os }}-${{ hashFiles('src/neovim/plugins.lua', 'src/neovim/lazy-lock.json') }}
 
-      - name: install plugins
-        run: |
-          mkdir -p ~/.config
-          ln -sfn "$GITHUB_WORKSPACE/src/neovim" ~/.config/nvim
-
-          # plugins.lua would clone the newest stable lazy.nvim, which then records its own
-          # commit in the lockfile.
-          lockfile=src/neovim/lazy-lock.json
-          lazy=~/.local/share/nvim/lazy/lazy.nvim
-          if [[ ! -d "$lazy" ]]; then
-            git clone --filter=blob:none https://github.com/folke/lazy.nvim.git "$lazy"
-            git -C "$lazy" checkout --detach "$(jq -er '."lazy.nvim".commit' "$lockfile")"
-          fi
-
-          # Neovim installs missing plugins when it starts, at the commits in the lockfile.
-          # plugins.lua turns that off when CI is set.
-          env -u CI nvim --headless +qa
-
-          # lazy.nvim writes back what it installed, without the plugins that failed.
-          git diff --exit-code -- "$lockfile"
+      - name: install neovim and its plugins
+        uses: ./.github/actions/setup-neovim
+        with:
+          plugins: true
 
       - name: run neovim tests
         run: >-
           ./test/runner.zsh --junit
           unit/nvim functional/nvim functional/lsp_completion_test.zsh
           unit/config/keybindings_test.zsh integration/keybinding_conflicts.zsh
+          smoke performance/startup_structure_test.zsh
 
       - name: upload test results
         if: always()
@@ -241,8 +150,11 @@ jobs:
   integration-tests:
     name: integration tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     needs: functional-tests
+    env:
+      # These tests run whole installations and start tmux servers.
+      TEST_TIMEOUT: 180
 
     strategy:
       fail-fast: false
@@ -255,22 +167,16 @@ jobs:
         with:
           submodules: true
 
-      - name: create test environment
-        run: |
-          export TEST_HOME="/tmp/test-home"
-          mkdir -p "$TEST_HOME/.config" "$TEST_HOME/.local/share"
-          echo "TEST_HOME=$TEST_HOME" >>"$GITHUB_ENV"
+      - name: install test tools
+        uses: ./.github/actions/install-test-tools
 
-      - name: install zsh (linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y zsh
+      - name: install neovim
+        uses: ./.github/actions/setup-neovim
 
       - name: test symlink creation
         run: |
-          export HOME="$TEST_HOME"
-          export DOTFILES_DIR="${{ github.workspace }}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
 
           # Test symlink creation (script requires zsh)
           zsh src/setup/symlinks.sh
@@ -284,7 +190,8 @@ jobs:
       - name: test theme switcher
         run: |
           # Ubuntu runners set XDG_CONFIG_HOME, which the switcher prefers to HOME.
-          export HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" THEME_TTY=/dev/null
+          export HOME="$RUNNER_TEMP/home"
+          export XDG_CONFIG_HOME="$HOME/.config" THEME_TTY=/dev/null
           for theme in tokyonight_storm tokyonight_day; do
             zsh src/theme/switch-theme.sh "$theme"
             grep -x "export MACOS_THEME=\"$theme\"" "$XDG_CONFIG_HOME/theme/current-theme.sh"
@@ -304,6 +211,18 @@ jobs:
           git grep -nE '/(Users|home)/[A-Za-z0-9_]' -- src || status=$?
           test "$status" -eq 1 || { echo "ERROR: Hardcoded home directory"; exit 1; }
 
+      - name: run integration tests
+        run: ./test/runner.zsh --junit --integration --smoke --security
+
+      - name: upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-test-results-${{ matrix.os }}
+          path: test/test-results.xml
+          if-no-files-found: error
+          retention-days: 7
+
   test-status:
     name: test status summary
     if: always()
@@ -312,18 +231,8 @@ jobs:
 
     steps:
       - name: check test results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "Unit Tests: ${{ needs.unit-tests.result }}"
-          echo "Functional Tests: ${{ needs.functional-tests.result }}"
-          echo "Neovim With Plugins: ${{ needs.neovim-plugins.result }}"
-          echo "Integration Tests: ${{ needs.integration-tests.result }}"
-
-          if [[ "${{ needs.unit-tests.result }}" == "failure" ]] || \
-             [[ "${{ needs.functional-tests.result }}" == "failure" ]] || \
-             [[ "${{ needs.neovim-plugins.result }}" == "failure" ]] || \
-             [[ "${{ needs.integration-tests.result }}" == "failure" ]]; then
-            echo "Tests failed"
-            exit 1
-          fi
-
-          echo "All tests passed"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
