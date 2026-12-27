@@ -40,7 +40,7 @@ behave() {
 # Create a system on which every phase passes. Sets BOX, BOX_HOME and REPO.
 new_container() {
   local name
-  local -a tools=(tmux nvim starship lazygit gitleaks fd bat)
+  local -a tools=(tmux nvim starship lazygit gitleaks ssh less fd bat)
   BOX="$(mktemp -d "${TEST_TMP_DIR:A}/box.XXXX")"
   BOX_HOME="$BOX/home"
   REPO="$BOX_HOME/.dotfiles"
@@ -133,7 +133,7 @@ test_a_failed_setup_ends_the_run_with_a_summary() {
 # install.sh only warns when it could not install one of these.
 test_every_tool_of_the_setup_has_to_run() {
   local tool
-  for tool in tmux nvim starship lazygit gitleaks; do
+  for tool in tmux nvim starship lazygit gitleaks ssh less; do
     new_container
     behave $tool 'echo "it is broken" >&2; exit 127'
     expect_failed_phase "Verify Installations" "$tool does not run" "$tool"

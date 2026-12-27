@@ -9,7 +9,7 @@ These tests set up a new system from this repository and check the result.
 1. **System Information** - prints the system, the user and the shell
 2. **Prepare Environment** - makes the scripts executable
 3. **Run Setup Script** - `install.sh --core --skip-brew` succeeds
-4. **Verify Installations** - git, zsh, tmux, nvim, starship, lazygit and gitleaks run.
+4. **Verify Installations** - git, zsh, tmux, nvim, starship, lazygit, gitleaks, ssh and less run.
    `install.sh` only warns when it could not install one of them
 5. **Verify Symlinks** - `~/.zshrc`, `~/.gitconfig`, `~/.tmux.conf` and `~/.config/nvim` are links
    to the right files in this repository

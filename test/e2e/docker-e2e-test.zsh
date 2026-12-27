@@ -199,6 +199,9 @@ phase_verify_installations() {
     "starship --version"
     "lazygit --version"
     "gitleaks git --help" # what the pre-commit hook runs, and older versions do not have
+    # What the tracked gitconfig uses, and Arch installs git without either
+    "ssh -V" # comes with ssh-keygen, which signs the commits
+    "less --version"
   )
 
   for check in "${checks[@]}"; do
