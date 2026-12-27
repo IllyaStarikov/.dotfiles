@@ -47,15 +47,8 @@ fi
 
 # Run a script under the cap and echo its combined output.
 #
-# CRITICAL: capture via a temp FILE, not `$(... 2>&1)`. Command substitution
-# blocks until the pipe's write end is closed by EVERY process holding it, not
-# just the direct child. A script that forks a child which survives the cap
-# (e.g. theme/tmux-auto spawning a tmux server) keeps that pipe open, so `$(...)`
-# hangs until the runner's time limit for this file, even though gtimeout already
-# killed the direct child.
-# Writing to a file and reading it back never waits on a pipe. `</dev/null`
-# also prevents scripts that read stdin from blocking. Any leaked grandchild is
-# harmless here (ephemeral CI runner) and cannot stall the capture.
+# The output goes to a file, because a pipe stays open as long as a leftover process holds it.
+# </dev/null keeps scripts that read standard input from blocking.
 _run() {
   local _out="${TEST_TMP_DIR}/_script_out.$$"
   "${_SCRIPT_RUN[@]}" "$@" >"${_out}" 2>&1 </dev/null

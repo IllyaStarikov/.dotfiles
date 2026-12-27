@@ -103,11 +103,9 @@ test_names_the_gem_directory_missing_from_path() {
 }
 
 test_missing_gem_is_explained() {
-  # macOS has a gem of its own, so use a copy of the system PATH without it.
+  # macOS has a gem of its own in /usr/bin.
   local SYSTEM_PATH="$WORK/no-gem"
-  mkdir -p "$SYSTEM_PATH"
-  ln -sf /bin/*(N) /usr/bin/*(N) "$SYSTEM_PATH/"
-  rm -f "$SYSTEM_PATH/gem"
+  system_tools_without "$SYSTEM_PATH" gem
 
   fake_ruby 3.4.0 "exit 0"
   rm "$STUBS/gem"

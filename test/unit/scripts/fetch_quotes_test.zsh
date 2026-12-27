@@ -185,13 +185,9 @@ test_rejects_a_count_that_is_not_a_positive_integer() {
 }
 
 test_names_a_missing_tool() {
-  local tools="$WORK/tools" tool
-  mkdir -p "$tools"
-  ln -sf /usr/bin/* /bin/* "$tools/" 2>/dev/null
-  ln -sf "$(whence -p zsh)" "$tools/zsh"
-  rm -f "$tools"/{curl,jq} "$WORK/bin/curl"
-
-  local FETCH_PATH="$tools"
+  local FETCH_PATH="$WORK/tools"
+  system_tools_without "$FETCH_PATH" curl jq
+  rm -f "$WORK/bin/curl"
   fetch 1
   assert_failure "$RC"
   assert_contains "$OUT$ERR" "curl is required"

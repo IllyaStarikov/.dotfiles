@@ -72,13 +72,8 @@ echo some-machine' >"$PRIVATE/bin/check-machine"
 
 # Arch Linux does not install a hostname command.
 test_check_names_the_computer_without_a_hostname_command() {
-  local tools="$WORK/no-hostname"
-  mkdir -p "$tools"
-  ln -sf /usr/bin/* /bin/* "$tools/" 2>/dev/null
-  ln -sf "$(whence -p zsh)" "$tools/zsh"
-  rm -f "$tools/hostname"
-
-  local NVIM_DEBUG_PATH="$tools"
+  local NVIM_DEBUG_PATH="$WORK/no-hostname"
+  system_tools_without "$NVIM_DEBUG_PATH" hostname
   nvim_debug --check
   assert_equals "$RC" 0 "$OUT"
   assert_not_contains "$OUT" "command not found"

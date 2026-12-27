@@ -8,7 +8,7 @@ SCRIPTS_DIR="$DOTFILES_DIR/src/scripts"
 README="$SCRIPTS_DIR/README.md"
 
 export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
-sandbox_theme # a private HOME, although nothing here runs more than --help
+sandbox_theme # a private HOME, and one of the tests switches the theme
 export ZDOTDIR="$HOME"
 
 # The commands that the README shows, and the file behind each one

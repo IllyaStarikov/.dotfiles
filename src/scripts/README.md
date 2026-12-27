@@ -216,8 +216,8 @@ extract archive.tar.gz # Extract files
 ## Testing
 
 ```bash
+./test/runner.zsh unit/scripts         # The tests of all scripts
 ./test/runner.zsh unit/scripts/fixy
 ./test/runner.zsh --unit disp_test.zsh
 ./test/runner.zsh --unit wifi_debug_test.zsh
-./test/runner.zsh integration/scripts
 ```

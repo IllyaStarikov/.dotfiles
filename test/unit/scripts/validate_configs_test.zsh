@@ -301,17 +301,6 @@ test_a_broken_wezterm_config_is_reported() {
   assert_match "$OUT" "wezterm.lua:[0-9]+: .*expected" "the error of Lua"
 }
 
-# Fill a directory with links to the system's tools, except for the given ones.
-# Usage: system_tools_without <directory> <command>...
-system_tools_without() {
-  local bin="$1" name
-  shift
-  mkdir -p "$bin"
-  ln -sf /usr/bin/* /bin/* "$bin/" 2>/dev/null
-  ln -sf "$(whence -p zsh)" "$bin/zsh"
-  for name in "$@"; do rm -f "$bin/$name"; done
-}
-
 # Neovim runs the WezTerm config where the lua command is missing.
 test_wezterm_config_without_lua() {
   local bin="$WORK/no-lua" VALIDATE_PATH="$WORK/no-lua"
