@@ -84,6 +84,21 @@ test_generates_every_config_without_placeholders() {
   done
 }
 
+# Applications load these files, nothing runs them. With a #! line, fixy, ShellCheck and Neovim
+# take any of them for a shell script.
+test_generated_files_have_no_shebang() {
+  copy_theme_tree
+  local file first
+  for file in "${GENERATED[@]}"; do rm "$THEME_COPY/tokyonight/storm/$file"; done
+
+  "$THEME_COPY/generate-theme.sh" tokyonight storm >/dev/null
+  for file in "$THEME_COPY/tokyonight/storm/"${^GENERATED} \
+    "$NVIM_COLORS/tokyonight_storm.lua"; do
+    IFS= read -r first <"$file" || fail "Nothing to read in $file"
+    [[ "$first" != '#!'* ]] || fail "${file:t} starts with $first"
+  done
+}
+
 # Without these tables Alacritty draws both in reverse video instead of in the theme's colors.
 test_alacritty_gets_cursor_and_selection_colors() {
   copy_theme_tree
