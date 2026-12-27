@@ -13,29 +13,42 @@ readonly CHECKOUT="$TEST_TMP_DIR/checkout"
 readonly DATA="$TEST_TMP_DIR/data"
 
 mkdir -p "$CHECKOUT"/{config,src/neovim} "$DATA/nvim/lazy"/{lazy.nvim,tokyonight.nvim,blink.cmp}
-ln -s "$TEST_DIR" "$CHECKOUT/test"
-ln -s "$DOTFILES_DIR/src/lib" "$CHECKOUT/src/lib"
+ln -sfn "$TEST_DIR" "$CHECKOUT/test"
+ln -sfn "$DOTFILES_DIR/src/lib" "$CHECKOUT/src/lib"
 : >"$CHECKOUT/src/neovim/init.lua"
 print '{}' >"$CHECKOUT/src/neovim/lazy-lock.json"
 
 mkdir "$TEST_TMP_DIR/bin"
 stand_in "$TEST_TMP_DIR/bin/nvim" <<<'echo "limit=$NVIM_FULL_LIMIT"'
 
-# Run a test file that calls nvim_full_setup and then has these lines. The runner gives it <limit>
-# seconds, or its usual time without one, and <age> of them are over. Sets OUT and RC.
-# Usage: probe <limit> <age> <line>...
-probe() {
+# Write a test file that calls nvim_full_setup and then has these lines.
+# Usage: write_probe <line>...
+write_probe() {
   {
     print -r -- 'source "$TEST_DIR/lib/test_helpers.zsh"'
     print -r -- 'source "$TEST_DIR/lib/nvim_full.zsh"'
     print -r -- 'nvim_full_setup || exit $?'
     print -r -- 'trap nvim_full_cleanup EXIT'
-    print -r -- "SECONDS=$2"
-    print -rl -- "${@:3}"
+    print -rl -- "$@"
   } >"$PROBE"
+}
+
+# Run such a file. The runner gives it <limit> seconds, or its usual time without one, and <age> of
+# them are over. Sets OUT and RC.
+# Usage: probe <limit> <age> <line>...
+probe() {
+  write_probe "SECONDS=$2" "${@:3}"
   OUT="$(DOTFILES_DIR="$CHECKOUT" XDG_DATA_HOME="$DATA" TEST_TIMEOUT="$1" \
     zsh "$PROBE" 2>&1 </dev/null)"
   RC=$?
+}
+
+# Usage: expect_removed <directory>
+expect_removed() {
+  assert_match "$1" '/nvim-full\.[^/]+$' || return
+  [[ -e "$1" ]] || return 0
+  rm -rf "$1"
+  fail "$1 is left behind"
 }
 
 test_a_session_that_hangs_reports_what_it_saw() {
@@ -69,11 +82,34 @@ test_a_file_that_is_stopped_removes_its_directory() {
       "kill -$signal \$\$" 'print "still running"'
     lines=("${(@f)OUT}")
     assert_equals "$RC: ${lines[2,-1]}" "$rc: made" "After SIG$signal"
-    assert_match "${lines[1]}" '/nvim-full\.[^/]+$'
-    if [[ -e "${lines[1]}" ]]; then
-      fail "SIG$signal leaves ${lines[1]} behind"
-      [[ "${lines[1]}" == */nvim-full.* ]] && rm -rf "${lines[1]}"
-    fi
+    expect_removed "${lines[1]}"
+  done
+}
+
+# timeout(1) signals a file twice. When both signals arrive while zsh is busy, here with a long
+# expansion, it runs the trap for the second one inside the trap for the first one. In a function,
+# both of them run to their end.
+test_two_signals_at_once_remove_the_directory() {
+  local -a path=("$TEST_TMP_DIR/bin" $path)
+  local output="$TEST_TMP_DIR/busy" signal expected directory file rc
+  local -i tries
+  write_probe 'print -r -- "$NVIM_FULL"' \
+    'test_busy() { while true; do : {1..1000000}; done; }' test_busy
+  for signal expected in INT 130 TERM 143; do
+    rm -f "$output"
+    DOTFILES_DIR="$CHECKOUT" XDG_DATA_HOME="$DATA" zsh "$PROBE" >"$output" 2>&1 </dev/null &
+    file=$! tries=0
+    until [[ -s "$output" ]]; do
+      (( ++tries <= 400 )) || { kill -KILL "$file"; fail "The file did not start"; return; }
+      sleep 0.05
+    done
+    kill -$signal "$file"
+    kill -$signal "$file" 2>/dev/null
+    wait "$file" 2>/dev/null
+    rc=$?
+    assert_equals "$rc" "$expected" "Exit status after two SIG$signal"
+    read -r directory <"$output"
+    expect_removed "$directory"
   done
 }
 
