@@ -31,7 +31,7 @@ Advanced Neovim configurations that go beyond standard setups:
 Shell and terminal customizations:
 
 - **[Zinit Setup](terminal/zinit-setup.md)** - Modern plugin manager replacing Oh My Zsh
-- **[Theme System](terminal/theme-system.md)** - Automatic light/dark mode synchronization
+- **[Theme System](terminal/theme-system.md)** - One command for the colors of every application
 
 ### [Development Standards](development/)
 
@@ -39,7 +39,7 @@ Code quality and consistency:
 
 - **[Fixy Formatter](tools/README.md#universal-code-formatter-fixy)** - Universal code formatter
 - **[Indentation Guide](development/indentation_guide.md)** - Industry standard compliance
-- **[Style Guide](development/style_guide.md)** - Comprehensive coding standards
+- **[Style Guide](development/style_guide.md)** - What Neovim does for each language
 
 ### [Tool Configurations](tools/)
 

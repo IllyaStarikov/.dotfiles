@@ -14,9 +14,7 @@ Per PEP 8 standard:
 - **Line Length**: 100 characters maximum
 - **Continuation Lines**: Use 4 space hanging indent
 
-### Other Languages: 2 Spaces
-
-All other languages use 2-space indentation:
+### Most Other Languages: 2 Spaces
 
 - **C/C++**: 2 spaces (industry standard)
 - **JavaScript/TypeScript**: 2 spaces (industry standard)
@@ -29,6 +27,7 @@ All other languages use 2-space indentation:
 
 ### Exceptions
 
+- **Rust**: 4 spaces (rustfmt standard)
 - **Go**: Uses tabs (gofmt standard)
 - **Makefiles**: Require tabs
 
@@ -36,62 +35,55 @@ All other languages use 2-space indentation:
 
 ### `src/editorconfig`
 
-Universal editor configuration that enforces these standards across all editors.
+Linked to `~/.editorconfig`. It gives these standards to every editor that supports EditorConfig, in
+projects without a file of their own.
 
-### `pyproject.toml`
+### `src/language/`
 
-Python-specific tooling configuration:
-
-- Black: 4-space indentation, 100 char line length
-- isort: 4-space indentation for imports
-
-### `pylintrc`
-
-Google's Python Style Guide Pylint configuration is available at `styleguide/pylintrc` for Python style enforcement.
+The configuration of the formatters and linters, such as `ruff.toml`, `stylua.toml` and
+`.clang-format`. Its [README](../../../src/language/README.md) lists all of them.
 
 ### Neovim Configuration
 
-- **Default**: 2 spaces (set in `options.lua`)
-- **Python Override**: 4 spaces (set in `autocmds.lua`)
-- **Snippets**: Follow language-specific standards
+- **Default**: 2 spaces (set in `core/indentation.lua`)
+- **By language**: `autocmds.lua` sets the other widths, such as 4 spaces for Python
 
 ## Automatic Formatting
 
-The repository includes the fixy script that automatically applies these standards:
+`fixy` applies these standards when you run it. It uses the first formatter in the list that is
+installed:
 
-- Python: `black` and `isort`
-- JavaScript/TypeScript: `prettier`
-- Shell: `shfmt`
+- Python: `yapf`, `ruff`, `black` or `autopep8`, and then `isort`
+- JavaScript/TypeScript: `prettier` or `eslint`
+- Shell: `shfmt` or `beautysh`
 - Lua: `stylua`
 
-Run the fixy script with:
+`config/fixy.json` has the lists for all languages.
 
 ```bash
-fixy [file]  # Format specific file
-fixy --all [file]  # All operations including formatting
+fixy main.py       # Clean up and format a file
+fixy -n main.py    # Show what it would do
 ```
 
 ## Available Style Guide Resources
 
-The style guide submodule includes:
+`styleguide/` includes:
 
 ### Configuration Files
 
-- **Python**: `pylintrc`, `python_style.vim`
-- **C/C++**: `eclipse-cpp-style.xml`, `c-style.el`
-- **Java**: `eclipse-java-style.xml`, `intellij-java-style.xml`
+- **Python**: `pylintrc`, `google_python_style.vim`
+- **C/C++**: `eclipse-cpp-google-style.xml`, `google-c-style.el`
 
 ### Style Documentation
 
 - **Python**: `pyguide.md`
-- **C++**: `cppguide.html`
-- **JavaScript**: `jsguide.html`
-- **TypeScript**: `tsguide.html`
+- **C++**: `cppguide.md`
+- **JavaScript**: `jsguide.md`
+- **TypeScript**: `tsguide.md`
 - **Shell**: `shellguide.md`
-- **HTML/CSS**: `htmlcssguide.html`
+- **HTML/CSS**: `htmlcssguide.md`
 - **Go**: `go/` directory
 - **Objective-C**: `objcguide.md`
-- **Java**: `javaguide.html`
+- **Java**: `javaguide.md`
 - **R**: `Rguide.md`
-
-Access these resources in `styleguide/`.
+- **Rust**: `rustguide.md`

@@ -1,287 +1,142 @@
-# Automatic Theme System
+# Theme System
 
-> **Seamless light/dark mode synchronization across your entire development environment**
+> **One command changes the colors of the terminals, tmux, the prompt and Neovim together**
 
-[Source Code](../../../src/theme/)
+Nothing runs in the background. When the system changes between light and dark, run `theme auto`.
 
-## Overview
+The scripts are in `src/theme`. [Their README](../../../src/theme/README.md) lists every option and
+file.
 
-The theme system automatically synchronizes your development environment with macOS appearance settings. When you switch between light and dark mode, all tools update instantly:
-
-- **Alacritty** - Terminal colors and background
-- **tmux** - Status bar and window styling
-- **Starship** - Prompt colors and symbols
-- **Neovim** - Editor colorscheme (TokyoNight variants)
-
-## How It Works
-
-### Automatic Detection
-
-The system uses a LaunchAgent that monitors macOS appearance changes:
+## Switching Themes
 
 ```bash
-# Check current macOS appearance
-defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light"
+theme                    # Pick a theme from a list that previews its colors
+theme auto               # The light or dark default, like the system
+theme light              # The light default
+theme dark               # The dark default
+theme storm              # A theme by its short name
+theme catppuccin mocha   # A family and a variant
+theme --list             # All themes and short names
+theme --list github      # The variants of one family
 ```
 
-### Theme Mapping
+`theme auto` asks macOS or GNOME. Without either it takes the dark default. In a script, where there
+is no terminal to show the list on, `theme` alone does the same as `theme auto`.
 
-| macOS Mode | Terminal Theme     | Neovim Theme       |
-| ---------- | ------------------ | ------------------ |
-| Light      | `tokyonight_day`   | `tokyonight-day`   |
-| Dark       | `tokyonight_night` | `tokyonight-night` |
-
-### File Updates
-
-When switching themes, the system atomically updates:
-
-- `~/.config/alacritty/theme.toml` - Alacritty colors
-- `~/.config/tmux/theme.conf` - tmux status bar styling
-- `~/.config/starship.toml` - Starship prompt colors
-
-## Manual Theme Control
-
-### Command Line Interface
+To change only the place where you are:
 
 ```bash
-# Auto-detect and apply system theme
-theme
-
-# Force specific theme
-theme light
-theme dark
-
-# Use custom theme variant
-theme tokyonight_storm
-theme tokyonight_moon
+theme --local day        # The colors of this terminal and of this tmux session
+theme-local day          # bat, delta, fzf and the suggestions in this shell
 ```
 
-### Available Themes
+In Neovim, `:Theme github_dark` changes only that Neovim, until the next switch. `:ReloadTheme` goes
+back to the theme of the other applications.
 
-**Light Variants:**
+## Default Themes
 
-- `tokyonight_day` - Bright, high contrast
+| Mode  | Theme              |
+| ----- | ------------------ |
+| Light | `tokyonight_day`   |
+| Dark  | `tokyonight_storm` |
 
-**Dark Variants:**
-
-- `tokyonight_night` - Deep blue darkness
-- `tokyonight_storm` - Softer dark variant (default)
-- `tokyonight_moon` - Purple-tinted darkness
-
-### In Neovim
-
-```vim
-" Check current theme
-:colorscheme
-
-" Manual theme switching (overrides auto-sync)
-:colorscheme tokyonight-day
-:colorscheme tokyonight-night
-:colorscheme tokyonight-storm
-:colorscheme tokyonight-moon
-```
-
-## Configuration
-
-### Theme Preferences
-
-Set your preferred themes in shell configuration:
+These are the `defaults` in `config/themes.json`. To use others on one machine, set them in
+`~/.zshrc.local`:
 
 ```bash
-# In ~/.dotfiles.private/exports.zsh
-export THEME_LIGHT="tokyonight_day"
-export THEME_DARK="tokyonight_storm"  # Custom dark variant
+export THEME_LIGHT="catppuccin_latte"
+export THEME_DARK="tokyonight_moon"
 ```
 
-### Timing Controls
+They apply to `theme light`, `theme dark` and `theme auto`.
 
-```bash
-# Check interval (how often to check macOS appearance)
-export THEME_CHECK_INTERVAL=3  # seconds
+## What a Switch Changes
 
-# Debounce period (prevent rapid switching)
-export THEME_DEBOUNCE=5  # seconds
-```
+| File                               | Read by                                                 |
+| ---------------------------------- | ------------------------------------------------------- |
+| `~/.config/alacritty/theme.toml`   | Alacritty                                               |
+| `~/.config/wezterm/theme.lua`      | WezTerm                                                 |
+| `~/.config/kitty/theme.conf`       | kitty                                                   |
+| `~/.config/tmux/theme.conf`        | tmux                                                    |
+| `~/.config/starship.toml`          | Starship                                                |
+| `~/.config/theme/current-theme.sh` | Neovim, and zsh for bat, delta, fzf and the suggestions |
 
-### Custom Themes
+Open windows follow at once, and an open shell at its next prompt.
 
-Create your own theme variants:
+A switch replaces these files as a whole, so do not edit them. It prepares all of them first: one
+that cannot finish leaves everything on the previous theme. Two switches at the same time run one
+after the other.
 
-```bash
-# 1. Create theme directory
-mkdir ~/.dotfiles/src/theme/my_custom_theme
+## Adding a Theme
 
-# 2. Add theme variant files following existing theme structure
+A theme is a family and a variant, with `_` between them. The name of a family has no `_` itself.
 
-# 3. Regenerate configs
-~/.dotfiles/src/theme/regenerate-all.sh
+1. Add the variant to `families` in `config/themes.json`. The picker, `theme --list` and the
+   completion show only what is in that file. `mode` decides the colors of fzf and of the prompt.
+   `bat_theme` is for bat and delta: use a name that both `bat --list-themes` and
+   `delta --list-syntax-themes` print.
 
-# 4. Use your theme
-theme my_custom_theme
-```
+   ```json
+   "mine": {
+     "name": "Mine",
+     "variants": {
+       "dusk": { "mode": "dark", "bat_theme": "OneHalfDark" }
+     }
+   }
+   ```
 
-## Installation Status
+2. Copy the colors of a similar theme, and edit the copy:
 
-### Verify Theme Scripts
+   ```bash
+   cd ~/.dotfiles/src/theme
+   mkdir -p mine/dusk
+   cp tokyonight/storm/colors.json mine/dusk/
+   ```
 
-```bash
-# Check theme scripts exist
-ls ~/.dotfiles/src/theme/*.sh
+3. Generate the files for the applications, check them and switch:
 
-# Validate theme configurations
-~/.dotfiles/src/theme/validate-themes.sh
-```
+   ```bash
+   ./generate-theme.sh mine dusk
+   ./validate-themes.sh
+   theme mine dusk
+   ```
 
-### Manual Theme Switch
+   `validate-themes.sh` reports missing files and, when `nvim` and `jq` are installed, text with too
+   little contrast. `check-contrast.lua` has the limits.
 
-```bash
-# Run theme switcher directly
-~/.dotfiles/src/theme/switch-theme.sh
+## Adding an Application
 
-# Or use the theme alias
-theme         # Auto-detect from macOS
-theme day     # Light theme
-theme night   # Dark theme
-```
+The application has to load its colors from a file of its own, next to its normal config. Never let
+the switcher write the main config of an application: it replaces the whole file.
+
+1. Add a template to `templates/`. Its colors are names from `colors.json` in double braces, as in
+   the other templates.
+2. Add its name to the list in `generate-theme.sh`, and to `GENERATED_FILES` in `regenerate-all.sh`.
+3. In `switch-theme.sh`, add the file and its destination to `THEME_FILES`, and the directory of the
+   destination to the `mkdir` in `main`.
+4. Run `regenerate-all.sh`, which writes the file for every theme.
 
 ## Troubleshooting
 
-### Theme Not Switching
-
-**Run manually to check for errors:**
-
-```bash
-~/.dotfiles/src/theme/switch-theme.sh auto 2>&1
-```
-
-**Check lockfile (if switching seems stuck):**
+| Problem                              | What to do                                 |
+| ------------------------------------ | ------------------------------------------ |
+| An application has the old colors    | Switch to the same theme again             |
+| Only Neovim has other colors         | `:ReloadTheme`                             |
+| Colors look coarse or wrong          | `echo $COLORTERM` should print `truecolor` |
+| The theme does not follow the system | `theme auto`, after each change            |
 
 ```bash
-ls -la /tmp/theme-switch.lock
+cat ~/.config/theme/current-theme.sh       # The theme that is set
+tail ~/.cache/theme/theme-switch.log       # What the last switches did
+theme --verbose storm                      # Print every file that is written
+DEBUG=1 theme storm                        # Print how the name is resolved
 ```
 
-### Manual Override
-
-**Force theme update:**
-
-```bash
-~/.dotfiles/src/theme/switch-theme.sh auto
-```
-
-**Reset to system default:**
-
-```bash
-rm ~/.config/theme/current-theme
-theme
-```
-
-### Colors Not Updating
-
-**Restart applications:**
-
-```bash
-# Reload tmux config
-tmux source-file ~/.tmux.conf
-
-# Restart Alacritty
-# Close and reopen terminal
-
-# Reload Neovim theme
-# In Neovim: :source ~/.config/nvim/init.lua
-```
-
-### Logs and Debugging
-
-**View detailed logs:**
-
-```bash
-# Manual switching logs
-~/.dotfiles/src/theme/switch-theme.sh auto 2>&1
-```
-
-**Reset all state:**
-
-```bash
-rm -rf ~/.cache/theme
-rm -rf ~/.config/theme
-theme  # Reinitialize
-```
-
-## Advanced Usage
-
-### Custom Theme Integration
-
-**Add support for new applications:**
-
-1. Create theme files in `src/theme/[theme-name]/` and `src/theme/templates/`
-2. Update `switch-theme.sh` to copy your files
-3. Add application restart logic
-
-**Example for adding VSCode theme:**
-
-```bash
-# In src/theme/tokyonight_night/vscode.json
-{
-  "workbench.colorTheme": "Tokyo Night"
-}
-
-# In switch-theme.sh, add:
-if [[ -f "$theme_dir/vscode.json" ]]; then
-    cp "$theme_dir/vscode.json" "$HOME/.config/Code/User/settings.json"
-fi
-```
-
-### Work-Specific Themes
-
-**Override themes for work environments:**
-
-```bash
-# In ~/.dotfiles.private/work/theme.zsh
-if [[ "$PWD" == *"/work/"* ]]; then
-    export THEME_LIGHT="tokyonight_day"
-    export THEME_DARK="tokyonight_storm"
-fi
-```
-
-### Conditional Theme Logic
-
-**Time-based theme switching:**
-
-```bash
-# In ~/.dotfiles.private/functions.zsh
-work_theme() {
-    local hour=$(date +%H)
-    if [[ $hour -lt 9 || $hour -gt 18 ]]; then
-        theme dark
-    else
-        theme light
-    fi
-}
-```
-
-## File Structure
-
-```
-src/theme/
-├── switch-theme.sh           # Main theme switching logic
-├── generate-theme.sh         # Theme configuration generator
-├── validate-themes.sh        # Theme validation utility
-├── regenerate-all.sh         # Regenerate all theme configs
-├── templates/                # Theme templates (Alacritty, etc.)
-├── tokyonight/               # TokyoNight theme variants
-├── catppuccin/               # Catppuccin theme variants
-├── dracula/                  # Dracula theme
-├── nord/                     # Nord theme
-└── [other-themes]/           # Additional theme directories
-```
-
-## Performance Notes
-
-- **Lightweight monitoring** - Checks every 3 seconds, minimal CPU usage
-- **Atomic updates** - File operations are crash-safe
-- **Debounced switching** - Prevents rapid theme changes
-- **Automatic cleanup** - Log rotation prevents disk usage issues
+The lock file next to the log always exists. The lock ends with the switch that holds it, so there
+is nothing to remove.
 
 ---
 
-> **Pro Tip**: The theme system works best when you let it handle everything automatically. Set your preferred light/dark themes once and enjoy seamless switching as you work throughout the day!
+<p align="center">
+  <a href="README.md">← Back to Terminal Guides</a>
+</p>

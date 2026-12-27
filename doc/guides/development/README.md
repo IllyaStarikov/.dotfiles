@@ -14,23 +14,24 @@ The `fixy` script (documented in [tools/README.md](../tools/README.md)) combines
 
 - File operations (trailing whitespace, tabs)
 - Language-specific formatters
-- Smart quote normalization
+- Smart quote normalization, by default only in plain text files, and with `-q` in any file that you
+  name
 
 ### [Indentation Guide](indentation_guide.md)
 
 Industry standard compliance:
 
-- Python: 4 spaces
+- Python and Rust: 4 spaces
 - Other languages: 2 spaces
 - Exceptions: Go (tabs), Makefiles (tabs)
 
 ### [Style Guide](style_guide.md)
 
-Comprehensive coding standards:
+What Neovim does for each language:
 
-- Language-specific conventions
-- Naming patterns
-- Documentation requirements
+- Indentation and line length
+- `:Format`
+- pylint with the Google rules
 
 ## Quick Reference
 
@@ -38,8 +39,7 @@ Comprehensive coding standards:
 
 ```python
 # 4 spaces, 100 char lines
-def example_function(parameter_one: str,
-                    parameter_two: int) -> bool:
+def example_function(parameter_one: str, parameter_two: int) -> bool:
     """Docstring with industry-standard format."""
     return True
 ```
@@ -69,12 +69,11 @@ main() {
 
 ## Enforcement
 
-These standards are enforced through:
+1. **Editor** - `src/editorconfig` sets the indentation while you type
+2. **Formatters** - `fixy`, or `:Format` in Neovim, when you run them
+3. **CI** - [lint.yml](../../../.github/workflows/lint.yml) lints the code and checks its formatting
 
-1. **Editor Configuration** - `src/editorconfig` and language servers
-2. **Formatters** - Automated via `fixy` script
-3. **Linters** - Pre-commit hooks and CI checks
-4. **Code Review** - Manual verification
+The pre-commit hook looks for secrets only.
 
 ## Resources
 

@@ -1,203 +1,92 @@
 # Terminal Configuration Guides
 
-> **Comprehensive terminal emulator and shell configuration**
-
-## Terminal Emulators
-
-This setup supports multiple GPU-accelerated terminal emulators:
-
-| Terminal                                    | Best For                          | Config Location        |
-| ------------------------------------------- | --------------------------------- | ---------------------- |
-| [Alacritty](../../usage/tools/alacritty.md) | Simplicity, cross-platform        | `~/.config/alacritty/` |
-| [WezTerm](../../usage/tools/wezterm.md)     | Built-in multiplexing, Lua config | `~/.config/wezterm/`   |
-| [Kitty](../../usage/tools/kitty.md)         | Image support, remote control     | `~/.config/kitty/`     |
+> **What the terminal emulators have in common, and how their colors and the shell are set up**
 
 ## Available Guides
 
-### Theme System
+- **[Theme System](theme-system.md)** - One command for the colors of all terminals, tmux, the
+  prompt and Neovim
+- **[Zinit Setup](zinit-setup.md)** - Fast Zsh plugin manager configuration
 
-- **[Theme System Guide](theme-system.md)** - How automatic theme switching works across all applications
+## Terminal Emulators
 
-### Shell Configuration
+This setup configures three GPU-accelerated terminals. The
+[comparison](../../usage/tools/README.md#terminal-tools) shows what each can do and which ones
+`install.sh` installs.
 
-- **[Zinit Setup Guide](zinit-setup.md)** - Fast Zsh plugin manager configuration
+| Terminal                                    | Config                               |
+| ------------------------------------------- | ------------------------------------ |
+| [WezTerm](../../usage/tools/wezterm.md)     | `~/.config/wezterm/wezterm.lua`      |
+| [kitty](../../usage/tools/kitty.md)         | `~/.config/kitty/kitty.conf`         |
+| [Alacritty](../../usage/tools/alacritty.md) | `~/.config/alacritty/alacritty.toml` |
 
-## Common Configuration
-
-### Theme Integration
-
-All terminals automatically sync with macOS appearance:
-
-```bash
-# Manual theme switch
-theme         # Auto-detect from system
-theme dark    # Force dark mode
-theme light   # Force light mode
-theme moon    # TokyoNight Moon variant
-theme storm   # TokyoNight Storm variant
-```
-
-Theme files are generated in each terminal's config directory:
-
-- Alacritty: `~/.config/alacritty/theme.toml`
-- WezTerm: `~/.config/wezterm/theme.lua`
-- Kitty: `~/.config/kitty/theme.conf`
-- tmux: `~/.config/tmux/theme.conf`
-
-### Font Configuration
-
-All terminals use Nerd Fonts for consistent icons:
-
-| Terminal  | Font Setting                                            |
-| --------- | ------------------------------------------------------- |
-| Alacritty | `font.normal.family = "JetBrainsMono Nerd Font"`        |
-| WezTerm   | `config.font = wezterm.font("MesloLGS Nerd Font Mono")` |
-| Kitty     | `font_family JetBrains Mono`                            |
-
-**Recommended fonts:**
-
-- JetBrains Mono Nerd Font
-- MesloLGS Nerd Font Mono
-- Fira Code Nerd Font
-
-### Performance Settings
-
-Common optimizations across terminals:
-
-```
-GPU acceleration      Enabled (Metal/OpenGL)
-Scrollback lines      10,000
-Background opacity    0.95
-Font ligatures        Enabled
-```
-
-### Common Keybindings
-
-Consistent keybindings across all terminals:
-
-| Action           | macOS Key     |
-| ---------------- | ------------- |
-| New tab          | `Cmd+T`       |
-| Close tab        | `Cmd+W`       |
-| New window       | `Cmd+N`       |
-| Split vertical   | `Cmd+D`       |
-| Split horizontal | `Cmd+Shift+D` |
-| Previous tab     | `Cmd+[`       |
-| Next tab         | `Cmd+]`       |
-| Font size up     | `Cmd++`       |
-| Font size down   | `Cmd+-`       |
-| Fullscreen       | `Cmd+Return`  |
-
-## Shell Integration
-
-### Zsh Configuration
-
-The shell detects the terminal and configures accordingly:
+## Themes
 
 ```bash
-# In .zshrc
-case "$TERM_PROGRAM" in
-  Alacritty) export COLORTERM=truecolor ;;
-  WezTerm)   export COLORTERM=truecolor ;;
-  *) ;;
-esac
-
-case "$TERM" in
-  xterm-kitty) alias icat="kitty +kitten icat" ;;
-  *) ;;
-esac
+theme         # Pick a theme
+theme auto    # Follow the light or dark mode of the system
+theme dark    # The default dark theme
+theme light   # The default light theme
 ```
 
-### tmux Integration
+This changes all three terminals, also the windows that are open. The themes do not follow the
+system by themselves. See the [theme guide](theme-system.md).
 
-All terminals work seamlessly with tmux:
+## Shared Settings
 
-```bash
-# Auto-attach to tmux
-if [[ -z "$TMUX" ]]; then
-  tmux attach || tmux new -s main
-fi
-```
+`config/standards.json` lists these values. Each terminal has its own name for them:
+
+| Setting    | Value                   | WezTerm                   | kitty              | Alacritty            |
+| ---------- | ----------------------- | ------------------------- | ------------------ | -------------------- |
+| Font       | JetBrainsMono Nerd Font | `config.font`             | `symbol_map`       | `font.normal.family` |
+| Font size  | 18                      | `config.font_size`        | `font_size`        | `font.size`          |
+| Scrollback | 50000                   | `config.scrollback_lines` | `scrollback_lines` | `scrolling.history`  |
+
+kitty takes only the icons from the Nerd Font, and the text from JetBrains Mono (`font_family`).
+Inside tmux, `history-limit` in `src/tmux.conf` sets the scrollback. It is 50000 too.
+
+## Shared Shortcuts
+
+| Action               | WezTerm and kitty | Alacritty   |
+| -------------------- | ----------------- | ----------- |
+| New window           | `Cmd+N`           | `Cmd+N`     |
+| New tab              | `Cmd+T`           |             |
+| Close tab            | `Cmd+W`           |             |
+| Previous tab         | `Cmd+[`           |             |
+| Next tab             | `Cmd+]`           |             |
+| Split side by side   | `Cmd+D`           |             |
+| Split top and bottom | `Cmd+Shift+D`     |             |
+| Close split          | `Cmd+X`           |             |
+| Larger font          | `Cmd++`           | `Cmd++`     |
+| Smaller font         | `Cmd+-`           | `Cmd+-`     |
+| Fullscreen           | `Cmd+Enter`       | `Cmd+Enter` |
+
+Use tmux for tabs and splits in Alacritty. There, `Cmd+T` opens another window and `Cmd+W` closes
+the one you are in.
+
+## tmux
+
+`tmux-auto` attaches to a tmux session with the name of the current repository or directory, and
+creates it when there is none. See the [tmux page](../../usage/tools/tmux.md).
 
 ## Troubleshooting
 
-### Common Issues
-
-| Issue              | Solution                                 |
-| ------------------ | ---------------------------------------- |
-| Colors wrong       | Check `$TERM` and `$COLORTERM` variables |
-| Icons missing      | Install Nerd Font variant                |
-| Slow rendering     | Check GPU acceleration settings          |
-| Theme not updating | Run `theme` command to force sync        |
-
-### Debug Commands
+| Problem            | What to do                                                |
+| ------------------ | --------------------------------------------------------- |
+| Colors wrong       | `echo $COLORTERM` should print `truecolor`                |
+| Icons missing      | Install JetBrainsMono Nerd Font, and restart the terminal |
+| Theme not updating | Switch to the same theme again                            |
 
 ```bash
-# Check terminal info
-echo $TERM
-echo $TERM_PROGRAM
-echo $COLORTERM
+# Four Nerd Font icons
+echo "\ue0b0 \ue0b2 \uf113 \uf1d3"
 
-# Check font rendering
-echo -e "\ue0b0 \ue0b2 \uf113 \uf1d3"
-
-# Check true color support
-awk 'BEGIN{
-  for (i=0; i<256; i++) {
-    printf "\033[38;5;%dm%3d\033[0m ", i, i
-    if ((i+1)%16==0) print ""
-  }
+# A smooth gradient. Visible steps mean that something limits it to 256 colors.
+awk 'BEGIN {
+  for (i = 0; i < 76; i++) printf "\033[48;2;%d;%d;%dm ", 255 - i * 3, 80, i * 3
+  print "\033[0m"
 }'
 ```
-
-## Choosing a Terminal
-
-### Alacritty
-
-**Pros:**
-
-- Simple TOML configuration
-- Cross-platform (macOS, Linux, Windows)
-- Minimal and fast
-
-**Cons:**
-
-- No built-in tabs/splits (use tmux)
-- No image support
-
-**Best for:** Users who prefer tmux for multiplexing
-
-### WezTerm
-
-**Pros:**
-
-- Built-in multiplexing (tabs, splits)
-- Lua configuration (powerful)
-- SSH integration
-- Image support
-
-**Cons:**
-
-- Larger binary
-- More complex configuration
-
-**Best for:** Users who want tmux features built into the terminal
-
-### Kitty
-
-**Pros:**
-
-- Excellent image support (`icat`)
-- Remote control API
-- Fast and GPU-accelerated
-- Built-in multiplexing
-
-**Cons:**
-
-- Linux/macOS only
-- Configuration syntax unique to Kitty
-
-**Best for:** Users who need inline images or remote scripting
 
 ---
 

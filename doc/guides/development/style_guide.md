@@ -38,13 +38,13 @@ All settings are automatically applied when opening files of the corresponding t
 ## Key Features
 
 1. **Automatic Detection**: File type is automatically detected and appropriate settings are applied
-2. **Column Indicators**: Visual guides at 80 or 100 characters (language-dependent)
+2. **Column Indicator**: A line at column 100, in every language
 3. **Smart Indentation**: Proper indent levels maintained when pressing Enter
 4. **Spaces vs Tabs**: Automatically configured per language (spaces for most, tabs for Go/Make)
 
 ## LSP Integration
 
-Language servers are configured to respect these settings:
+These language servers check the code while you type. Formatting is left to `fixy`:
 
 - `clangd` for C/C++
 - `pyright` for Python
@@ -79,10 +79,9 @@ The Google Python Style Guide pylintrc is available at `styleguide/pylintrc`. Th
 - Consistent error and warning detection
 - Best practices enforcement
 
-Run pylint using the Google style guide:
+`fixy` only formats, so run pylint yourself. The Google limit is 80 characters per line, and the one
+of this repository is 100:
 
 ```bash
-pylint --rcfile=~/.dotfiles/styleguide/pylintrc myfile.py
+pylint --rcfile ~/.dotfiles/styleguide/pylintrc --max-line-length=100 myfile.py
 ```
-
-The fixy script will automatically run pylint if it's installed.
