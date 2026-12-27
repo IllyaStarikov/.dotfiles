@@ -486,7 +486,7 @@ install_macos_packages() {
 
   if [[ ${#dev_packages[@]} -eq 0 ]]; then
     dev_packages=(
-      "pyenv" "pyenv-virtualenv" "node" "ruby" "rust" "rustup" "go"
+      "pyenv" "pyenv-virtualenv" "ruby" "rust" "rustup" "go"
       "openjdk" "julia" "cmake" "ninja" "llvm" "gcc" "colima" "lima"
       "cloc" "ctags" "dos2unix" "git-filter-repo" "git-quick-stats"
       "gnu-sed" "texlab" "tree-sitter-cli" "telnet" "unbound"
@@ -687,58 +687,111 @@ ensure_linux_neovim() {
   fi
 }
 
-# Download the pinned Neovim release, verify it and link it as ~/.local/bin/nvim.
-# Usage: install_neovim_release <minimum version>
-install_neovim_release() {
-  local minimum="$1" arch version url sha link="$HOME/.local/bin/nvim"
+# Download the pinned Linux release of a tool (.releases.<name> in config/urls.json), verify
+# it and unpack it into a directory. A failure prints a warning that says why.
+# Usage: unpack_linux_release <name> <directory>
+unpack_linux_release() {
+  local name="$1" dir="$2" arch url sha
   case "$ARCH" in
     x86_64 | amd64) arch="x86_64" ;;
     aarch64 | arm64) arch="arm64" ;;
     *)
-      warning "There is no Neovim release for $ARCH"
+      warning "There is no pinned $name release for $ARCH"
       return 1
       ;;
   esac
 
-  version=$(get_config "urls.json" ".releases.neovim.version")
-  url=$(get_config "urls.json" ".releases.neovim.linux_${arch}")
-  sha=$(get_config "urls.json" ".releases.neovim.linux_${arch}_sha256")
-  if [[ -z "$version" || -z "$url" || -z "$sha" ]]; then
-    warning "Could not read the Neovim release from config/urls.json (is jq installed?)"
+  url=$(get_config "urls.json" ".releases.$name.linux_${arch}")
+  sha=$(get_config "urls.json" ".releases.$name.linux_${arch}_sha256")
+  if [[ -z "$url" || -z "$sha" ]]; then
+    warning "Could not read the $name release from config/urls.json (is jq installed?)"
     return 1
   fi
+
+  lib_load installer
+  local archive="$dir/${url:t}"
+  local -a unpack=(tar -xzf "$archive" -C "$dir")
+  [[ "$url" == *.zip ]] && unpack=(unzip -q "$archive" -d "$dir")
+  info "Downloading $name from $url"
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$archive" "$url" \
+    || ! _installer_verify_sha "$archive" "$sha" \
+    || ! "${unpack[@]}"; then
+    warning "The $name release could not be downloaded, verified or unpacked"
+    return 1
+  fi
+}
+
+# Install a tool that is a single binary from its pinned release as ~/.local/bin/<name>. The
+# new binary must succeed with the given arguments, or it is not installed.
+# Usage: install_linux_binary <name> <argument>...
+install_linux_binary() {
+  local name="$1" tmp rc=1
+  shift
+  tmp=$(mktemp -d) || return 1
+  if unpack_linux_release "$name" "$tmp"; then
+    if "$tmp/$name" "$@" &>/dev/null; then
+      mkdir -p "$HOME/.local/bin" && mv -f "$tmp/$name" "$HOME/.local/bin/$name" && rc=0
+    else
+      warning "The $name release does not work on this system"
+    fi
+  fi
+  rm -rf "$tmp"
+  rehash
+  return $rc
+}
+
+# Install the pinned Neovim release and link it as ~/.local/bin/nvim.
+# Usage: install_neovim_release <minimum version>
+install_neovim_release() {
+  local minimum="$1" version tmp target installed="" link="$HOME/.local/bin/nvim"
+  local -a unpacked
   if [[ -e "$link" && ! -L "$link" ]]; then
     warning "$link is not a symlink, leaving it alone"
     return 1
   fi
 
-  lib_load installer
-  local tmp target="$HOME/.local/opt/nvim-$version" installed=""
+  version=$(get_config "urls.json" ".releases.neovim.version" "release")
+  target="$HOME/.local/opt/nvim-$version"
   tmp=$(mktemp -d) || return 1
-  info "Downloading Neovim $version..."
-  if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 \
-    -o "$tmp/nvim.tar.gz" "$url" \
-    && _installer_verify_sha "$tmp/nvim.tar.gz" "$sha" \
-    && mkdir "$tmp/nvim" \
-    && tar -xzf "$tmp/nvim.tar.gz" -C "$tmp/nvim" --strip-components=1; then
-    # A release built for a newer glibc unpacks but does not run.
-    installed=$(nvim_version "$tmp/nvim/bin/nvim") || installed=""
+  if ! unpack_linux_release neovim "$tmp"; then
+    rm -rf "$tmp"
+    return 1
   fi
+  unpacked=("$tmp"/nvim-*(N/))
+  # A release built for a newer glibc unpacks but does not run.
+  installed=$(nvim_version "${unpacked[1]:-$tmp}/bin/nvim") || installed=""
   if [[ -z "$installed" ]] || ! version_at_least "$installed" "$minimum"; then
     rm -rf "$tmp"
-    warning "The Neovim $version release could not be downloaded, verified or started"
+    warning "The Neovim $version release does not work on this system"
     return 1
   fi
 
   mkdir -p "${target:h}" "${link:h}" \
     && rm -rf "$target" \
-    && mv "$tmp/nvim" "$target" \
+    && mv "${unpacked[1]}" "$target" \
     && ln -sfn "$target/bin/nvim" "$link" || {
     rm -rf "$tmp"
     return 1
   }
   rm -rf "$tmp"
   rehash
+}
+
+# The pre-commit hook runs `gitleaks git`, which older versions do not have.
+gitleaks_works_for_hook() {
+  gitleaks git --help &>/dev/null
+}
+
+# Debian and Ubuntu package a gitleaks that is too old for the hook, and other distributions
+# may not have it at all. Without a usable one the hook rejects every commit.
+ensure_linux_gitleaks() {
+  if gitleaks_works_for_hook; then
+    success "gitleaks works for the pre-commit hook"
+  elif install_linux_binary gitleaks git --help; then
+    success "gitleaks installed in $HOME/.local/bin"
+  else
+    report_failure gitleaks "the pre-commit hook needs version 8.19 or newer"
+  fi
 }
 
 install_linux_packages() {
@@ -784,7 +837,7 @@ install_linux_packages() {
       pacman)
         packages=(
           "base-devel" "git" "curl" "wget" "tmux" "neovim" "ripgrep" "fd"
-          "bat" "fzf" "jq" "tree" "gnupg" "unzip" "python-pip"
+          "bat" "fzf" "jq" "tree" "gnupg" "unzip" "python-pip" "gitleaks"
         )
         ;;
       *)
@@ -806,7 +859,7 @@ install_linux_packages() {
   local -a optional_packages
   load_config_array optional_packages "packages.json" ".linux_optional"
   if [[ ${#optional_packages[@]} -eq 0 ]]; then
-    optional_packages=("git-delta" "gitleaks")
+    optional_packages=("git-delta")
   fi
   local pkg
   for pkg in "${optional_packages[@]}"; do
@@ -820,6 +873,7 @@ install_linux_packages() {
   export PATH="$HOME/.local/bin:$PATH"
   link_debian_command_names
   ensure_linux_neovim
+  ensure_linux_gitleaks
 
   # Install Starship
   if [[ -z "${SKIP_STARSHIP:-}" ]] && ! command -v starship &>/dev/null; then
@@ -1288,8 +1342,10 @@ setup_ruby_tools() {
       gem_packages=("rubocop" "rufo")
     fi
 
+    # The directory where gem puts commands by default is on nobody's PATH.
     for pkg in "${gem_packages[@]}"; do
-      run_logged gem install "$pkg" || report_failure "$pkg" "$LAST_ERROR"
+      run_logged gem install --bindir "$HOME/.local/bin" "$pkg" \
+        || report_failure "$pkg" "$LAST_ERROR"
     done
 
     success "Ruby tools installed"
@@ -1298,80 +1354,28 @@ setup_ruby_tools() {
   fi
 }
 
-setup_latex_tools() {
-  progress "Setting up LaTeX tools (latexindent dependencies)..."
-
-  # Check if perl and cpan are available
-  if command -v perl &>/dev/null && command -v cpan &>/dev/null; then
-    info "Installing Perl modules required for latexindent..."
-
-    # Load CPAN modules from config if available
-    local -a cpan_modules
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array cpan_modules "packages.json" ".cpan"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#cpan_modules[@]} -eq 0 ]]; then
-      cpan_modules=(
-        "YAML::Tiny"
-        "File::HomeDir"
-        "Log::Log4perl"
-        "Log::Dispatch::File"
-        "Unicode::GCString"
-      )
-    fi
-
-    for module in "${cpan_modules[@]}"; do
-      info "Installing $module..."
-      # Use yes to auto-answer prompts and redirect output to reduce noise
-      yes | sudo cpan install "$module" &>/dev/null 2>&1 \
-        && success "✓ $module installed" \
-        || warning "✗ $module installation failed (may already be installed)"
-    done
-
-    success "LaTeX tools configured"
-  else
-    warning "Perl or CPAN not found, skipping LaTeX tools installation"
-    info "To use latexindent with fixy, install Perl and run:"
-    info "  sudo cpan install YAML::Tiny File::HomeDir Log::Log4perl Log::Dispatch::File Unicode::GCString"
-  fi
-}
-
 setup_node() {
   progress "Setting up Node.js environment..."
 
-  if [[ "$OS" == "macos" ]]; then
-    info "Installing Node.js via Homebrew for macOS..."
-    install_brew_packages formula 0 node
-  else
-    # Keep original nvm logic for Linux
-    if [[ ! -d "$HOME/.nvm" ]]; then
-      info "Installing nvm for Linux..."
-      set +u
-      lib_load installer
-      installer_run nvm bash || {
-        warning "NVM installation had warnings, continuing..."
-      }
-      set -u
-      export NVM_DIR="$HOME/.nvm"
-      [[ -s "$NVM_DIR/nvm.sh" ]] && \. "$NVM_DIR/nvm.sh"
-    else
-      success "NVM already installed"
-      export NVM_DIR="$HOME/.nvm"
-      [[ -s "$NVM_DIR/nvm.sh" ]] && \. "$NVM_DIR/nvm.sh"
-    fi
+  # fnm manages Node: zshrc activates it, and update.sh moves it to each new LTS version. On
+  # macOS it is one of the Homebrew packages. Its own installer would edit ~/.zshrc, which is
+  # a link into this repository.
+  if [[ "$OS" == "linux" ]] && ! command -v fnm &>/dev/null; then
+    install_linux_binary fnm --version || report_failure fnm "could not install its release"
+  fi
 
-    if command -v nvm &>/dev/null; then
-      info "Installing latest LTS Node.js via nvm..."
-      set +u
-      nvm install --lts &>/dev/null || report_failure "Node.js LTS"
-      nvm use --lts &>/dev/null || warning "Failed to use Node.js LTS via nvm"
-      set -u
+  if command -v fnm &>/dev/null; then
+    if fnm default &>/dev/null; then
+      info "fnm already has a default Node.js version, leaving it alone"
     else
-      warning "nvm command not found, skipping Node.js installation."
+      info "Installing the latest LTS version of Node.js..."
+      run_logged fnm install --lts && run_logged fnm default lts-latest \
+        || report_failure "Node.js LTS" "$LAST_ERROR"
     fi
+    # Put that version first in PATH for the rest of this script
+    eval "$(fnm env --shell zsh)"
+  else
+    warning "fnm is not installed, using the Node.js that is on PATH"
   fi
 
   # Install global npm packages for Neovim and formatters, regardless of OS
@@ -1537,19 +1541,15 @@ main() {
       setup_python
       setup_go_tools
       setup_ruby_tools
-      setup_latex_tools
       setup_node
       setup_neovim
       setup_tmux
 
-      # Configure Git
-      # Tilde does not expand inside single quotes — use $HOME so git records
-      # an absolute path it can actually read.
-      git config --global core.excludesfile "$HOME/.gitignore" || true
-
       # Install git hooks
       if [[ -f "$DOTFILES_DIR/src/git/install-git-hooks" ]]; then
         zsh "$DOTFILES_DIR/src/git/install-git-hooks" || report_failure "git hooks"
+        gitleaks_works_for_hook \
+          || warning "Commits here will be rejected until gitleaks 8.19 or newer is installed"
       fi
       ;;
 
@@ -1594,13 +1594,24 @@ main() {
     success "✨ Setup complete!"
   fi
   echo ""
-  echo "Next steps:"
-  echo "  1. Restart your terminal or run: source ~/.zshrc"
-  echo "  2. Run: nvim to finish plugin installation"
-  echo "  3. Check the log file for any warnings: $LOG_FILE"
-  if [[ -x "$HOME/.dotfiles/.dotfiles.private/bin/setup" ]]; then
-    echo "  4. Run: ~/.dotfiles/.dotfiles.private/bin/setup for work configs and tmuxinator templates"
+  local -a steps=("Restart your terminal or run: source ~/.zshrc")
+  # Until the first theme is set, the terminals, tmux and the prompt have stock colors.
+  if [[ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/theme/current-theme.sh" ]]; then
+    steps+=("Run: theme to set the colors of the terminals, tmux, Neovim and the prompt")
   fi
+  steps+=(
+    "Run: nvim to finish plugin installation"
+    "Check the log file for any warnings: $LOG_FILE"
+  )
+  local private_setup=".dotfiles/.dotfiles.private/bin/setup"
+  if [[ -x "$HOME/$private_setup" ]]; then
+    steps+=("Run: ~/$private_setup for work configs and tmuxinator templates")
+  fi
+  echo "Next steps:"
+  local -i i
+  for (( i = 1; i <= ${#steps[@]}; i++ )); do
+    echo "  $i. ${steps[i]}"
+  done
   echo "════════════════════════════════════════════════════════════════════"
 }
 

@@ -2,8 +2,7 @@
 # The Linux half of install.sh, and bootstrap.sh, executed in a sandbox with fake package
 # managers. See test/lib/install_sandbox.zsh. Runs on any system.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
-source "$DOTFILES_DIR/test/lib/install_sandbox.zsh"
+source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 
 # A fake nvim that reports the given version.
 fake_nvim() {
@@ -18,23 +17,22 @@ fake_linux_tools() {
   fake lazygit
   fake tree-sitter
   fake cargo
+  fake gitleaks
 }
 
 test_linux_installs_uncommon_packages_one_by_one() {
-  local manager install tool bulk
+  local manager install bulk
   for manager install in \
     apt 'apt-get install -y' dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do
     new_sandbox
     fake_linux_tools
     fake_nvim 0.13.0
-    # The distribution does not know these two
-    fake sudo 'case "$*" in *git-delta*|*gitleaks*) exit 100 ;; esac'
+    # The distribution does not know this one
+    fake sudo 'case "$*" in *git-delta*) exit 100 ;; esac'
     run_install_code $manager core install_linux_packages
     assert_equals "$RC" 0 "$OUT_END"
-    for tool in git-delta gitleaks; do
-      assert_contains "$(calls)" "sudo $install $tool"$'\n' "$manager"
-      assert_contains "$OUT" "$tool is not available from $manager" "$manager"
-    done
+    assert_contains "$(calls)" "sudo $install git-delta"$'\n' "$manager"
+    assert_contains "$OUT" "git-delta is not available from $manager" "$manager"
     bulk="$(calls | grep "^sudo $install .*ripgrep")"
     assert_not_empty "$bulk" "$manager bulk install"
     assert_not_contains "$bulk" "git-delta" "$manager bulk install"
@@ -92,14 +90,11 @@ test_failing_downloads_still_link_the_dotfiles() {
     fake_nvim 0.13.0
     fake sudo 'case "$1" in tee|gpg) cat >/dev/null ;; esac; exit 100'
     fake cargo 'exit 101'
-    fake "${${manager/#%apt/apt-get}}"
-    in_sandbox zsh -f -c 'OSTYPE=linux-gnu; source "$1" full
-      setup_python() { :; }; setup_go_tools() { :; }; setup_ruby_tools() { :; }
-      setup_latex_tools() { :; }; setup_node() { :; }; main' \
-      install "$SB_REPO/src/setup/install.sh"
+    run_install_on $manager full
     assert_equals "$RC" 0 "$manager: $OUT_END"
     assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc" "$manager"
-    for item in "$manager packages" starship lazygit Alacritty WezTerm Rust "tree-sitter CLI"; do
+    for item in "$manager packages" gitleaks starship lazygit Alacritty WezTerm Rust \
+      "tree-sitter CLI" fnm; do
       assert_contains "${OUT##*Setup finished with failures}" "$item" "$manager"
     done
   done
@@ -129,12 +124,149 @@ test_wezterm_repository_is_added_only_with_its_key() {
   done
 }
 
-# ── Neovim release on Linux ─────────────────────────────────────────────────
+# ── Pinned releases ─────────────────────────────────────────────────────────
 
-# Build a release archive that holds an nvim of the given version, make curl deliver it and
-# put its digest in the sandbox's urls.json.
+# Make curl deliver an archive as the release of a tool, and put its digest in the sandbox's
+# urls.json. Usage: serve_release <name> <archive>
+serve_release() {
+  local name="$1" archive="$2" digest
+  digest="$( (shasum -a 256 "$archive" 2>/dev/null || sha256sum "$archive") | awk '{print $1}')"
+  fake curl "while [ \$# -gt 1 ]; do
+    [ \"\$1\" = -o ] && exec cp '$archive' \"\$2\"
+    shift
+  done
+  exit 1"
+  jq --arg name "$name" --arg sha "$digest" \
+    '.releases[$name] |= (.linux_x86_64_sha256 = $sha | .linux_arm64_sha256 = $sha)' \
+    "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
+}
+
+# Release an executable, as a tar or zip archive. It records its calls as release-<name>.
+# Usage: serve_binary <name> <tar.gz|zip> [/bin/sh body]
+serve_binary() {
+  local stage="$SANDBOX/stage" archive="$SANDBOX/release.$2"
+  mkdir -p "$stage"
+  print -r -- "#!/bin/sh
+printf '%s\\n' \"release-$1 \$*\" >>'$SB_CALLS'
+${3:-exit 0}" >"$stage/$1"
+  chmod +x "$stage/$1"
+  case "$2" in
+    tar.gz) tar -czf "$archive" -C "$stage" "$1" ;;
+    zip) (cd "$stage" && zip -q "$archive" "$1") ;;
+  esac
+  serve_release "$1" "$archive"
+}
+
+test_every_release_has_a_download_and_a_digest_per_architecture() {
+  local name arch url
+  for name in neovim gitleaks fnm; do
+    for arch in x86_64 arm64; do
+      url="$(jq -r ".releases.$name.linux_$arch" "$DOTFILES_DIR/config/urls.json")"
+      assert_match "$url" '^https://github\.com/.*/releases/download/v[0-9.]+/' "$name $arch"
+      assert_match "$(jq -r ".releases.$name.linux_${arch}_sha256" \
+        "$DOTFILES_DIR/config/urls.json")" '^[0-9a-f]{64}$' "$name $arch"
+    done
+  done
+}
+
+# ── gitleaks ────────────────────────────────────────────────────────────────
+
+test_gitleaks_that_the_hook_cannot_use_is_replaced_by_the_release() {
+  local machine asset
+  for machine asset in x86_64 linux_x64 aarch64 linux_arm64; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    fake uname "echo $machine"
+    # Debian and Ubuntu package one that does not know the command yet
+    fake gitleaks '[ "$1" != git ]'
+    serve_binary gitleaks tar.gz '[ "$1" = git ]'
+    run_install_code apt core \
+      'install_linux_packages; gitleaks git after-install; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$(calls)" "_$asset.tar.gz"
+    assert_contains "$(calls)" "release-gitleaks git after-install"
+    assert_contains "$OUT" "failed=[]"
+    assert_file_executable "$SB_HOME/.local/bin/gitleaks"
+  done
+}
+
+test_usable_gitleaks_is_kept() {
+  new_sandbox
+  fake_linux_tools
+  fake_nvim 0.13.0
+  run_install_code dnf core install_linux_packages
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_not_contains "$(calls)" "gitleaks/releases"
+}
+
+test_unusable_gitleaks_release_is_a_warning() {
+  local problem
+  for problem in download digest too-old; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    rm "$SANDBOX/bin/gitleaks"
+    case $problem in
+      download) ;; # the default fake curl fails
+      digest)
+        serve_binary gitleaks tar.gz
+        cp "$DOTFILES_DIR/config/urls.json" "$SB_REPO/config/urls.json"
+        ;;
+      too-old) serve_binary gitleaks tar.gz '[ "$1" != git ]' ;;
+    esac
+    run_install_code apt core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$problem: $OUT_END"
+    assert_contains "$OUT" "failed=[gitleaks]" "$problem"
+    [[ ! -e "$SB_HOME/.local/bin/gitleaks" ]] || fail "$problem: installed an unusable release"
+  done
+}
+
+# ── Node ────────────────────────────────────────────────────────────────────
+
+test_linux_node_comes_from_fnm() {
+  if ! command -v zip &>/dev/null || ! command -v unzip &>/dev/null; then
+    skip "zip and unzip are not installed"
+    return
+  fi
+  local machine asset package
+  for machine asset in x86_64 fnm-linux aarch64 fnm-arm64; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    fake uname "echo $machine"
+    fake npm 'echo "not the npm of fnm"; exit 1'
+    mkdir "$SANDBOX/node"
+    print -r -- "#!/bin/sh
+printf '%s\\n' \"fnm-npm \$*\" >>'$SB_CALLS'" >"$SANDBOX/node/npm"
+    chmod +x "$SANDBOX/node/npm"
+    # Like the real one: no default version yet, and `env` prints shell code
+    serve_binary fnm zip "case \"\$*\" in
+      default) exit 1 ;;
+      env*) echo 'export PATH=\"$SANDBOX/node:\$PATH\"' ;;
+    esac"
+    # nvm's installer added itself to ~/.zshrc, which is a file in the repository
+    ln -s "$SB_REPO/src/zsh/zshrc" "$SB_HOME/.zshrc"
+    run_install_code apt core \
+      'install_linux_packages; setup_node; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$(calls)" "/$asset.zip"
+    assert_contains "$(calls)" \
+      $'release-fnm install --lts\n'"release-fnm default lts-latest"$'\n'
+    for package in "${(@f)$(jq -r '.npm[]' "$DOTFILES_DIR/config/packages.json")}"; do
+      assert_contains "$(calls)" "fnm-npm install -g $package"
+    done
+    assert_contains "$OUT" "failed=[]"
+    cmp -s "$SB_REPO/src/zsh/zshrc" "$DOTFILES_DIR/src/zsh/zshrc" || fail "~/.zshrc was edited"
+    assert_not_contains "$(calls)" "nvm"
+  done
+}
+
+# ── Neovim ──────────────────────────────────────────────────────────────────
+
+# Release an nvim of the given version.
 serve_neovim_release() {
-  local version="$1" stage="$SANDBOX/stage/nvim-linux" digest
+  local version="$1" stage="$SANDBOX/stage/nvim-linux"
   mkdir -p "$stage/bin"
   print -r -- "#!/bin/sh
 printf '%s\\n' \"release-nvim \$*\" >>'$SB_CALLS'
@@ -142,16 +274,7 @@ printf '%s\\n' \"release-nvim \$*\" >>'$SB_CALLS'
 exit 0" >"$stage/bin/nvim"
   chmod +x "$stage/bin/nvim"
   tar -czf "$SANDBOX/release.tar.gz" -C "$SANDBOX/stage" nvim-linux
-  digest="$( (shasum -a 256 "$SANDBOX/release.tar.gz" 2>/dev/null \
-    || sha256sum "$SANDBOX/release.tar.gz") | awk '{print $1}')"
-  fake curl "while [ \$# -gt 1 ]; do
-    [ \"\$1\" = -o ] && exec cp '$SANDBOX/release.tar.gz' \"\$2\"
-    shift
-  done
-  exit 1"
-  jq --arg sha "$digest" \
-    '.releases.neovim.linux_x86_64_sha256 = $sha | .releases.neovim.linux_arm64_sha256 = $sha' \
-    "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
+  serve_release neovim "$SANDBOX/release.tar.gz"
 }
 
 test_old_linux_neovim_is_replaced_by_the_release() {
@@ -185,7 +308,7 @@ test_recent_linux_neovim_is_kept() {
 
 test_unusable_neovim_release_is_a_warning() {
   local problem
-  for problem in download digest too-old; do
+  for problem in download digest layout too-old; do
     new_sandbox
     fake_linux_tools
     fake_nvim 0.9.5
@@ -194,6 +317,11 @@ test_unusable_neovim_release_is_a_warning() {
       digest)
         serve_neovim_release 0.13.0
         cp "$DOTFILES_DIR/config/urls.json" "$SB_REPO/config/urls.json"
+        ;;
+      layout)
+        echo readme >"$SANDBOX/README"
+        tar -czf "$SANDBOX/release.tar.gz" -C "$SANDBOX" README
+        serve_release neovim "$SANDBOX/release.tar.gz"
         ;;
       too-old) serve_neovim_release 0.11.0 ;;
     esac

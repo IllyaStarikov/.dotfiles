@@ -2,13 +2,7 @@
 # install.sh, executed in a sandbox where every command that could change the machine is a
 # fake. See test/lib/install_sandbox.zsh.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
-source "$DOTFILES_DIR/test/lib/install_sandbox.zsh"
-
-# A fake Homebrew with nothing installed.
-fake_brew() {
-  fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
-}
+source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 
 # ── Arguments ───────────────────────────────────────────────────────────────
 
@@ -184,11 +178,35 @@ test_missing_plugin_check_in_neovim() {
       { name = 'remote', url = 'https://example.invalid', _ = { installed = $state } },
     } end }" >"$SANDBOX/rtp/lua/lazy.lua"
     RC=0
-    OUT="$(env HOME="$SB_HOME" XDG_STATE_HOME="$SANDBOX/tmp" "$real_nvim" -i NONE --headless \
+    OUT="$(env HOME="$SB_HOME" TMPDIR="$SANDBOX/tmp" XDG_STATE_HOME="$SANDBOX/tmp" \
+      "$real_nvim" -i NONE --headless \
       --clean --cmd "set rtp^=$SANDBOX/rtp" "$(cat "$SB_HOME/check")" +qa 2>&1)" || RC=$?
     assert_equals "$RC" "$expected" "installed: $state; $OUT"
   done
   assert_contains "$OUT" "lazy"
+}
+
+# ── Git hook ────────────────────────────────────────────────────────────────
+
+test_a_hook_without_a_usable_gitleaks_is_announced() {
+  local present
+  for present in usable too-old missing; do
+    new_sandbox
+    case $present in
+      usable) fake gitleaks ;;
+      too-old) fake gitleaks '[ "$1" != git ]' ;;
+    esac
+    # Only the steps from the hook on are of interest
+    run_install_code macos full 'setup_macos() { :; }; setup_shell() { :; }
+      create_symlinks() { :; }; setup_python() { :; }; setup_go_tools() { :; }
+      setup_ruby_tools() { :; }; setup_node() { :; }; setup_neovim() { :; }; main'
+    assert_equals "$RC" 0 "$present: $OUT_END"
+    if [[ $present == usable ]]; then
+      assert_not_contains "$OUT" "Commits here will be rejected" "$present"
+    else
+      assert_contains "$OUT" "Commits here will be rejected until gitleaks 8.19" "$present"
+    fi
+  done
 }
 
 # ── Next steps ──────────────────────────────────────────────────────────────
@@ -208,6 +226,21 @@ test_next_steps_mention_the_private_setup_only_if_present() {
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" ".dotfiles.private/bin/setup"
   [[ ! -e "$SB_HOME/private-setup-ran" ]] || fail "install.sh ran the private setup"
+}
+
+test_next_steps_mention_the_theme_until_one_is_set() {
+  new_sandbox
+  run_install symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "  2. Run: theme"
+  assert_contains "$OUT" "  3. Run: nvim"
+
+  mkdir -p "$SB_HOME/.config/theme"
+  echo 'export MACOS_THEME=nord' >"$SB_HOME/.config/theme/current-theme.sh"
+  run_install symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_not_contains "$OUT" "Run: theme"
+  assert_contains "$OUT" "  2. Run: nvim"
 }
 
 run_test_functions

@@ -1,264 +1,134 @@
 #!/usr/bin/env zsh
-# Integration tests for complete setup workflow
+# Whole runs of install.sh in a private HOME: what a new machine ends up with, and what a
+# second run changes. Commands that reach the machine or the network are fakes, see
+# test/lib/install_sandbox.zsh. The single steps are tested in test/unit/setup/.
 
-set -euo pipefail
+source "${0:A:h:h}/lib/install_sandbox.zsh"
 
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
+# Everything in HOME except the repository and the logs, one entry per line.
+home_listing() {
+  tree_listing "$SB_HOME" | grep -vE '^\.dotfiles(/|-setup-)'
+}
 
-# Source test framework
-source "$TEST_DIR/lib/test_helpers.zsh"
-source "$TEST_DIR/lib/install_sandbox.zsh"
+# The links that every mode creates.
+assert_dotfiles_linked() {
+  local target source
+  for target source in \
+    .zshrc zsh/zshrc \
+    .zshenv zsh/zshenv \
+    .gitconfig git/gitconfig \
+    .tmux.conf tmux.conf \
+    .config/nvim neovim \
+    .config/kitty kitty; do
+    assert_equals "$(readlink "$SB_HOME/$target")" "$SB_REPO/src/$source" "~/$target"
+  done
 
-# Test suite for setup workflow
-describe "Complete setup workflow integration tests"
+  local link
+  for link in "$SB_HOME"/*(DN@) "$SB_HOME"/.config/**/*(DN@) "$SB_HOME"/.local/**/*(DN@); do
+    [[ -e "$link" ]] || fail "$link is a broken link to $(readlink "$link")"
+  done
+}
 
-# Setup before tests
-setup_test
+# Every step of a full install on a Mac, as a fake that succeeds. git is the real one,
+# because the setup configures it and installs hooks into the repository.
+fake_full_mac() {
+  local tool
+  use_short_package_lists
+  fake_brew
+  for tool in xcode-select defaults killall starship pip3 go gem perl cpan npm nvim gitleaks; do
+    fake $tool
+  done
+  fake fnm 'case "$1 $#" in "default 1") exit 1 ;; env*) ;; esac'
+  rm "$SANDBOX/bin/git"
+  ln -s "$(whence -p git)" "$SANDBOX/tools/git"
+}
 
-# Create isolated test environment
-TEST_HOME="$TEST_TMP_DIR/home"
-mkdir -p "$TEST_HOME"
-export HOME="$TEST_HOME"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
-export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"
+# git in the sandbox's copy of the repository. Prints what git prints.
+repo_git() {
+  in_sandbox git -C "$SB_REPO" -c user.name=test -c user.email=test@example.invalid "$@"
+  print -r -- "$OUT"
+}
 
-# Test: Fresh installation workflow
-it "should complete fresh installation workflow" && {
+test_first_run_keeps_existing_files_and_a_second_run_changes_nothing() {
+  local first
   new_sandbox
+  mkdir -p "$SB_HOME/.config/nvim"
+  echo "my old zshrc" >"$SB_HOME/.zshrc"
+  echo "my old init" >"$SB_HOME/.config/nvim/init.lua"
+
   run_install --symlinks
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "Setup complete"
-  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc"
-  assert_equals "$(readlink "$SB_HOME/.gitconfig")" "$SB_REPO/src/git/gitconfig"
-  assert_equals "$(readlink "$SB_HOME/.config/nvim")" "$SB_REPO/src/neovim"
-  pass
+  assert_dotfiles_linked
+  assert_equals "$(cat "$SB_HOME"/.dotfiles.backups/*/.zshrc)" "my old zshrc"
+  assert_equals "$(cat "$SB_HOME"/.dotfiles.backups/*/.config/nvim/init.lua)" "my old init"
+  first="$(home_listing)"
+
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(home_listing)" "$first" "the second run changed HOME"
 }
 
-# Test: Symlink creation workflow
-it "should create all necessary symlinks" && {
-  export HOME="$TEST_HOME"
-
-  # Run symlinks script in dry-run
-  output=$("$DOTFILES_DIR/src/setup/symlinks.sh" --dry-run 2>&1 || true)
-
-  # Should plan to create symlinks (script outputs "Attempting to link" or "linked")
-  assert_contains "$output" "link" || assert_contains "$output" "Link"
-  pass
-}
-
-# Test: Directory structure creation
-it "should create required directory structure" && {
-  export HOME="$TEST_HOME"
-
-  # Create expected directories
-  mkdir -p "$TEST_HOME/.config"
-  mkdir -p "$TEST_HOME/.local/bin"
-  mkdir -p "$TEST_HOME/.cache"
-
-  # Verify structure
-  assert_directory_exists "$TEST_HOME/.config"
-  assert_directory_exists "$TEST_HOME/.local/bin"
-  assert_directory_exists "$TEST_HOME/.cache"
-  pass
-}
-
-# Test: Configuration file linking
-it "should link configuration files correctly" && {
-  export HOME="$TEST_HOME"
-
-  # Simulate linking (dry run)
-  local configs=("zshrc" "tmux.conf" "gitconfig")
-
-  for config in "${configs[@]}"; do
-    local src_file=$(find "$DOTFILES_DIR/src" -name "$config" -o -name ".$config" | head -1)
-    if [[ -n "$src_file" ]]; then
-      assert_file_exists "$src_file"
-    fi
-  done
-
-  pass
-}
-
-# Test: Neovim configuration setup
-it "should set up Neovim configuration" && {
-  export HOME="$TEST_HOME"
-  mkdir -p "$TEST_HOME/.config/nvim"
-
-  # Check source files exist (flat structure, no config/ subdirectory)
-  assert_file_exists "$DOTFILES_DIR/src/neovim/init.lua"
-  assert_directory_exists "$DOTFILES_DIR/src/neovim/plugins"
-  pass
-}
-
-# Test: Shell configuration setup
-it "should set up shell configuration" && {
-  export HOME="$TEST_HOME"
-
-  # Check zsh configuration exists
-  assert_file_exists "$DOTFILES_DIR/src/zsh/zshrc"
-  assert_file_exists "$DOTFILES_DIR/src/zsh/zshenv"
-  pass
-}
-
-# Test: Git configuration setup
-it "should set up Git configuration" && {
-  export HOME="$TEST_HOME"
-
-  # Check git configs exist
-  assert_file_exists "$DOTFILES_DIR/src/git/gitconfig"
-  assert_file_exists "$DOTFILES_DIR/src/git/gitignore"
-  pass
-}
-
-# Test: Terminal emulator setup
-it "should set up terminal emulator configs" && {
-  export HOME="$TEST_HOME"
-
-  # Check at least one terminal config exists
-  local terminal_found=0
-
-  [[ -f "$DOTFILES_DIR/src/alacritty.toml" ]] && terminal_found=1
-  [[ -d "$DOTFILES_DIR/src/wezterm" ]] && terminal_found=1
-  [[ -d "$DOTFILES_DIR/src/kitty" ]] && terminal_found=1
-
-  assert_equals "$terminal_found" 1
-  pass
-}
-
-# Test: Theme system setup
-it "should set up theme switching system" && {
-  export HOME="$TEST_HOME"
-  mkdir -p "$TEST_HOME/.config/theme"
-
-  # Check theme components. Themes live as per-name subdirectories
-  # directly under src/theme/ (e.g. src/theme/tokyonight/), not under
-  # a `themes/` umbrella directory.
-  assert_file_exists "$DOTFILES_DIR/src/theme/switch-theme.sh"
-  assert_directory_exists "$DOTFILES_DIR/src/theme/tokyonight"
-  pass
-}
-
-# Test: Scripts installation
-it "should install utility scripts" && {
-  export HOME="$TEST_HOME"
-
-  # Check scripts exist
-  local script_count=$(ls "$DOTFILES_DIR/src/scripts/"* 2>/dev/null | grep -v "\.md$" | wc -l)
-  assert_greater_than "$script_count" 5
-  pass
-}
-
-# Test: Backup creation
-it "should create backups of existing files" && {
-  export HOME="$TEST_HOME"
-  export BACKUP_DIR="$TEST_HOME/.dotfiles-backup"
-
-  # Create existing file
-  echo "existing" >"$TEST_HOME/.zshrc"
-
-  # Check backup would be created (script outputs "Backed up existing file")
-  output=$("$DOTFILES_DIR/src/setup/symlinks.sh" --dry-run 2>&1 || true)
-
-  assert_contains "$output" "Backed" || assert_contains "$output" "backup" || assert_contains "$output" "skip"
-  pass
-}
-
-# Test: Platform-specific setup (unified script handles both macOS and Linux)
-it "should handle platform-specific setup" && {
-  export HOME="$TEST_HOME"
-
-  # Unified setup.sh handles both platforms
-  assert_file_exists "$DOTFILES_DIR/src/setup/install.sh"
-  local setup_content=$(cat "$DOTFILES_DIR/src/setup/install.sh")
-  # Should detect platform. Keep matching alternatives first: assert_contains
-  # counts a failure for every missed alternative ("Darwin" is absent -
-  # install.sh detects the platform via uname/Linux checks).
-  assert_contains "$setup_content" "uname" || assert_contains "$setup_content" "Linux" || assert_contains "$setup_content" "Darwin"
-  pass
-}
-
-# Test: Private repository integration
-it "should handle private repository if present" && {
-  export HOME="$TEST_HOME"
-
-  if [[ -d "$DOTFILES_DIR/.dotfiles.private" ]]; then
-    assert_directory_exists "$DOTFILES_DIR/.dotfiles.private"
-    pass
-  else
-    skip "Private repository not present"
-  fi
-}
-
-# Test: Environment variable setup
-it "should set up environment variables" && {
-  export HOME="$TEST_HOME"
-
-  # Check for environment setup
-  assert_file_exists "$DOTFILES_DIR/src/zsh/zshenv"
-
-  local env_content=$(cat "$DOTFILES_DIR/src/zsh/zshenv")
-  assert_contains "$env_content" "export" || assert_contains "$env_content" "PATH"
-  pass
-}
-
-# Test: Dependencies check
-it "should check for required dependencies" && {
-  export HOME="$TEST_HOME"
-
-  # Check setup script has dependency checking
-  local setup_content=$(cat "$DOTFILES_DIR/src/setup/install.sh")
-
-  assert_contains "$setup_content" "command -v" || assert_contains "$setup_content" "which"
-  assert_contains "$setup_content" "git" || assert_contains "$setup_content" "Git"
-  pass
-}
-
-# Test: Idempotency of full setup
-it "should be idempotent when run multiple times" && {
+test_core_install_without_homebrew_only_links() {
   new_sandbox
-  run_install --symlinks
+  fake_brew
+  run_install_on macos --core --skip-brew
   assert_equals "$RC" 0 "$OUT_END"
-  first_tree="$(tree_listing "$SB_HOME" | grep -v '^\.dotfiles-setup-')"
+  assert_contains "$OUT" "Setup complete"
+  assert_dotfiles_linked
+  assert_empty "$(calls | grep '^brew' | grep -vx 'brew --prefix')" "Homebrew was used"
+}
 
-  run_install --symlinks
+test_core_install_survives_a_failing_package() {
+  new_sandbox
+  fake xcode-select
+  fake brew 'case "$*" in
+    --prefix) echo /opt/homebrew ;;
+    list*|"install tmux") exit 1 ;;
+  esac'
+  run_install_on macos --core
   assert_equals "$RC" 0 "$OUT_END"
-  second_tree="$(tree_listing "$SB_HOME" | grep -v '^\.dotfiles-setup-')"
-  assert_equals "$second_tree" "$first_tree" "The second run changed files in HOME"
-  pass
+  assert_contains "$OUT" "Setup finished with failures (1): tmux"
+  assert_contains "$(calls)" "brew install ripgrep"
+  assert_dotfiles_linked
 }
 
-# Test: Upgrade workflow
-it "should handle upgrade from existing installation" && {
-  export HOME="$TEST_HOME"
+test_full_install_does_every_step_and_leaves_the_repository_clean() {
+  local step first
+  new_sandbox
+  fake_full_mac
+  repo_git init -q >/dev/null
+  repo_git add -A >/dev/null
+  repo_git commit -qm start >/dev/null
+  assert_equals "$RC" 0 "could not commit the sandbox: $OUT"
 
-  # Simulate existing installation
-  mkdir -p "$TEST_HOME/.config/nvim"
-  echo "old config" >"$TEST_HOME/.zshrc"
+  run_install_on macos --full
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "Setup complete"
+  assert_dotfiles_linked
+  for step in \
+    "xcode-select -p" \
+    "brew install git" \
+    "brew install --cask app" \
+    "defaults write" \
+    "pip3 install" \
+    "go install" \
+    "gem install" \
+    "npm install -g" \
+    "nvim --headless"; do
+    assert_contains "$(calls)" "$step"
+  done
+  assert_equals "$(readlink "$SB_REPO/.git/hooks/pre-commit")" "$SB_REPO/src/git/pre-commit-hook"
+  # Links in HOME lead into the repository, so a tool that edits its own config edits it.
+  assert_empty "$(repo_git status --porcelain)" "the install changed tracked files"
+  assert_empty "$(calls | grep '^sudo')" "sudo was used on a Mac"
 
-  # Check setup script handles existing files (backup logic in symlinks.sh)
-  local symlinks_content=$(cat "$DOTFILES_DIR/src/setup/symlinks.sh")
-  assert_contains "$symlinks_content" "backup" || assert_contains "$symlinks_content" "Backed"
-  pass
+  first="$(home_listing)"
+  run_install_on macos --full
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(home_listing)" "$first" "the second run changed HOME"
+  assert_empty "$(repo_git status --porcelain)" "the second run changed tracked files"
 }
 
-# Test: Post-installation verification
-it "should verify installation success" && {
-  export HOME="$TEST_HOME"
-
-  # Check setup script has verification
-  local setup_content=$(cat "$DOTFILES_DIR/src/setup/install.sh")
-
-  # "check" is the alternative that actually appears ("verify" is absent);
-  # keep it first - assert_contains counts every missed alternative.
-  assert_contains "$setup_content" "check" || assert_contains "$setup_content" "test" || assert_contains "$setup_content" "verify"
-  pass
-}
-
-# Cleanup after tests
-cleanup_test
-unset TEST_HOME
-
-# Summary
-echo -e "\n${GREEN}Setup workflow integration tests completed${NC}"
+run_test_functions
+run_tests

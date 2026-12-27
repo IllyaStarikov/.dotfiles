@@ -2,13 +2,7 @@
 # What install.sh installs on macOS, with a fake Homebrew, pip and npm. See
 # test/lib/install_sandbox.zsh.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
-source "$DOTFILES_DIR/test/lib/install_sandbox.zsh"
-
-# A fake Homebrew with nothing installed.
-fake_brew() {
-  fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
-}
+source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 
 # A fake Homebrew that has every package of config/packages.json, except the given ones.
 fake_full_brew() {
@@ -20,13 +14,6 @@ fake_full_brew() {
     list) [ \"\$3\" = -1 ] && exec cat '$SANDBOX/installed'
       exec grep -qxF -- \"\$3\" '$SANDBOX/installed' ;;
   esac"
-}
-
-# Replace the package lists by one or two packages each: installing all of them is slow.
-use_short_package_lists() {
-  print -r -- '{"brew": {"core": ["git", "coreutils"], "dev": ["go"], "lsp": ["gopls"],
-    "formatters": ["shfmt"], "fonts": ["font"], "gui": ["app"], "extras": ["figlet"]}}' \
-    >"$SB_REPO/config/packages.json"
 }
 
 # ── macOS packages ──────────────────────────────────────────────────────────
@@ -82,7 +69,8 @@ test_builtin_lists_match_packages_json() {
     run_install_code macos full \
       'install_macos_packages; setup_python; setup_node; setup_go_tools; setup_ruby_tools'
     assert_equals "$RC" 0 "$OUT_END"
-    installs[$without]="$(calls | grep install)"
+    # Each run has a HOME of its own
+    installs[$without]="${"$(calls | grep install)"//$SB_HOME/~}"
   done
   assert_contains "${installs[jq]}" "brew install --cask wezterm"
   assert_equals "${installs[jq]}" "${installs[none]}"
@@ -105,7 +93,7 @@ test_failed_packages_are_explained_and_do_not_stop_the_rest() {
   esac'
   run_install_code macos full 'setup_shell() { :; }; create_symlinks() { :; }
     setup_python() { :; }; setup_go_tools() { :; }; setup_ruby_tools() { :; }
-    setup_latex_tools() { :; }; setup_node() { :; }; setup_neovim() { :; }; main'
+    setup_node() { :; }; setup_neovim() { :; }; main'
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "coreutils: installation failed: Error: boom"
   assert_contains "$OUT" "font: installation failed: no such cask"
@@ -157,8 +145,7 @@ test_failed_brew_update_still_links_the_dotfiles() {
     --prefix) echo /opt/homebrew ;;
     update) echo "fatal: unable to access" >&2; exit 1 ;;
   esac'
-  in_sandbox zsh -f -c 'OSTYPE=darwin; source "$1" core; main' \
-    install "$SB_REPO/src/setup/install.sh"
+  run_install_on macos core
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "brew update failed"
   assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc"
@@ -298,6 +285,52 @@ test_language_packages_are_ones_the_formatter_can_use() {
     assert_contains "$(calls)" "npm install -g neovim" "without $without"
     assert_not_contains "$(calls)" "lua-fmt" "without $without"
   done
+}
+
+test_gem_commands_are_installed_on_path() {
+  new_sandbox
+  fake gem
+  run_install_code macos full setup_ruby_tools
+  assert_equals "$RC" 0 "$OUT_END"
+  # zshenv puts ~/.local/bin on PATH, and nothing puts the gem directory there
+  assert_contains "$(calls)" "gem install --bindir $SB_HOME/.local/bin rubocop"
+  assert_contains "$(calls)" "gem install --bindir $SB_HOME/.local/bin rufo"
+}
+
+# Run setup_node with a fake fnm. Its `default` command, the one that tells whether a version
+# has been chosen, exits with the given status.
+run_setup_node_with_fnm() {
+  new_sandbox
+  fake_brew
+  fake npm
+  fake fnm "case \"\$*\" in default) exit $1 ;; env*) echo 'FNM_ENV=loaded' ;; esac"
+  run_install_code macos full 'setup_node; print -r -- "env=${FNM_ENV:-} failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "env=loaded failed=[]"
+  assert_contains "$(calls)" "npm install -g neovim"
+  # Homebrew's Node would be a second one, with global packages of its own
+  assert_not_contains "$(calls)" "brew install"
+}
+
+test_mac_node_comes_from_fnm() {
+  run_setup_node_with_fnm 1
+  assert_contains "$(calls)" $'fnm install --lts\nfnm default lts-latest\n'
+}
+
+test_chosen_node_is_left_alone() {
+  run_setup_node_with_fnm 0
+  assert_not_contains "$(calls)" "fnm install"
+  assert_not_contains "$(calls)" "fnm default lts"
+}
+
+test_node_without_fnm_still_gets_its_packages() {
+  new_sandbox
+  fake_brew
+  fake npm
+  run_install_code macos full setup_node
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "fnm is not installed"
+  assert_contains "$(calls)" "npm install -g neovim"
 }
 
 run_test_functions

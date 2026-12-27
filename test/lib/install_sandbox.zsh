@@ -1,27 +1,47 @@
 #!/usr/bin/env zsh
 # install_sandbox.zsh - Run src/setup scripts without reaching the machine
 #
-# Source it after test_helpers.zsh. Each new_sandbox is a private HOME with a copy of the
-# setup code in ~/.dotfiles, and a PATH that holds only fake commands and an explicit list
-# of harmless tools. A command that is in neither fails with "command not found", so a
-# script under test cannot reach the real brew, sudo, defaults or Neovim.
+# Each new_sandbox is a private HOME with a copy of the setup code in ~/.dotfiles, and a
+# PATH that holds only fake commands and an explicit list of harmless tools. A command that
+# is in neither fails with "command not found", so a script under test cannot reach the real
+# brew, sudo, defaults or Neovim. Nothing in it links to the checkout under test either: the
+# setup writes to files in the repository through the links it makes in HOME.
 #
+#   source "${0:A:h:h:h}/lib/install_sandbox.zsh"   # also loads test_helpers.zsh
 #   new_sandbox                     # sets SANDBOX, SB_HOME, SB_REPO and SB_CALLS
 #   fake brew '[ "$1" != list ]'    # /bin/sh body; every call is recorded in SB_CALLS
-#   run_install --core              # execute install.sh; sets OUT, OUT_END and RC
+#   run_install --symlinks          # execute install.sh; sets OUT, OUT_END and RC
+#   run_install_on macos --core     # the same, as if on the given system
 #   run_install_code macos full 'setup_neovim'   # source it and call parts of it
 #   calls                           # print the recorded calls, one per line
 
+# A test file run on its own has no runner to set these.
+: "${TEST_DIR:=${${(%):-%x}:A:h:h}}"
+: "${DOTFILES_DIR:=${TEST_DIR:A:h}}"
+if [[ -z "${TEST_TMP_DIR:-}" ]]; then
+  TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-test.XXXXXX")"
+  trap "rm -rf -- ${(q)TEST_TMP_DIR}" EXIT
+fi
+export TEST_DIR DOTFILES_DIR TEST_TMP_DIR
+
+(( $+functions[run_tests] )) || source "$TEST_DIR/lib/test_helpers.zsh"
+
 SANDBOX_TOOLS=(
   awk basename bash cat chmod cmp cp cut date dirname env file find grep head id jq ln ls
-  mkdir mktemp mv readlink rm sed sh sha256sum shasum sort tail tar tee touch tr uname wc
-  xargs yes zsh
+  mkdir mktemp mv readlink rm sed sh sha256sum shasum sort tail tar tee touch tr uname unzip
+  wc xargs yes zsh
 )
 
 # Usage: new_sandbox [tool to leave out]...
 new_sandbox() {
-  local tool entry
+  local tool entry pristine="$TEST_TMP_DIR/pristine"
   local -a links=()
+  # One copy for all sandboxes of a test file. -L: a source that is itself a link must not
+  # become a link to the original.
+  if [[ ! -d "$pristine" ]]; then
+    mkdir -p "$pristine"
+    cp -RL "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$pristine/"
+  fi
   SANDBOX="$(mktemp -d "$TEST_TMP_DIR/install.XXXXXX")"
   SB_HOME="$SANDBOX/home"
   SB_REPO="$SB_HOME/.dotfiles"
@@ -29,11 +49,12 @@ new_sandbox() {
   mkdir -p "$SB_REPO/src/neovim" "$SANDBOX"/{bin,tools,tmp,zdotdir}
   : >"$SB_CALLS"
 
-  # Copies of what the setup scripts run or write to, links to what they only link to.
-  cp -R "$DOTFILES_DIR/config" "$SB_REPO/"
-  cp -R "$DOTFILES_DIR"/src/{setup,lib,git} "$SB_REPO/src/"
-  cp "$DOTFILES_DIR/src/neovim/lazy-lock.json" "$SB_REPO/src/neovim/"
-  for entry in "$DOTFILES_DIR"/src/*(DN); do
+  # Every sandbox has its own copy of what the setup scripts run or write to. The rest is
+  # only linked to.
+  cp -R "$pristine/config" "$SB_REPO/"
+  cp -R "$pristine"/src/{setup,lib,git,zsh} "$SB_REPO/src/"
+  cp "$pristine/src/neovim/lazy-lock.json" "$SB_REPO/src/neovim/"
+  for entry in "$pristine"/src/*(DN); do
     [[ -e "$SB_REPO/src/${entry:t}" ]] || links+=("$entry")
   done
   ln -s "${links[@]}" "$SB_REPO/src/"
@@ -68,6 +89,19 @@ calls() {
   cat "$SB_CALLS"
 }
 
+# A fake Homebrew with nothing installed.
+fake_brew() {
+  fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
+}
+
+# Replace the Homebrew lists by one or two packages each: installing all of them is slow.
+use_short_package_lists() {
+  local lists='{"core": ["git", "coreutils"], "dev": ["go"], "lsp": ["gopls"],
+    "formatters": ["shfmt"], "fonts": ["font"], "gui": ["app"], "extras": ["figlet"]}'
+  jq --argjson lists "$lists" '.brew = $lists' "$DOTFILES_DIR/config/packages.json" \
+    >"$SB_REPO/config/packages.json"
+}
+
 # Everything below a directory, with symlink targets, one entry per line.
 tree_listing() {
   zmodload -F zsh/stat b:zstat
@@ -92,18 +126,27 @@ run_install() {
   in_sandbox zsh -f "$SB_REPO/src/setup/install.sh" "$@"
 }
 
-# Source install.sh as if on the given system and run code after detect_system.
-# Usage: run_install_code <macos|apt|dnf|pacman> <full|core|symlinks> <code>
-run_install_code() {
+# Run code after sourcing install.sh as if on the given system.
+# Usage: _source_install <macos|apt|dnf|pacman> <code> <install.sh arguments>...
+_source_install() {
   local ostype=darwin
   if [[ "$1" != macos ]]; then
     ostype=linux-gnu
     fake "${${1/#%apt/apt-get}}"
   fi
-  in_sandbox zsh -f -c '
-    OSTYPE="$1"
-    source "$2" "$3"
-    detect_system
-    eval "$4"
-  ' install "$ostype" "$SB_REPO/src/setup/install.sh" "$2" "$3"
+  in_sandbox zsh -f -c "
+    OSTYPE=$ostype
+    source '$SB_REPO/src/setup/install.sh' \"\$@\"
+    $2" install "${@:3}"
+}
+
+# Usage: run_install_on <macos|apt|dnf|pacman> <install.sh arguments>...
+run_install_on() {
+  _source_install "$1" main "${@:2}"
+}
+
+# Usage: run_install_code <macos|apt|dnf|pacman> <full|core|symlinks> <code>
+run_install_code() {
+  _source_install "$1" "detect_system
+    $3" "$2"
 }

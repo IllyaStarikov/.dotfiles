@@ -41,7 +41,6 @@
     "dev": [
       "pyenv",
       "pyenv-virtualenv",
-      "node",
       "ruby",
       "rust",
       "rustup",
@@ -169,11 +168,11 @@
     "tree",
     "gnupg",
     "unzip",
-    "python-pip"
+    "python-pip",
+    "gitleaks"
   ],
   "linux_optional": [
-    "git-delta",
-    "gitleaks"
+    "git-delta"
   ],
   "pip": {
     "required": [
@@ -207,12 +206,5 @@
   "gem": [
     "rubocop",
     "rufo"
-  ],
-  "cpan": [
-    "YAML::Tiny",
-    "File::HomeDir",
-    "Log::Log4perl",
-    "Log::Dispatch::File",
-    "Unicode::GCString"
   ]
 }

@@ -3,7 +3,8 @@
 # TEST_SIZE: medium
 # Tests that setup scripts work correctly and install everything properly
 
-source "${TEST_DIR}/lib/framework.zsh"
+source "${0:A:h:h}/lib/install_sandbox.zsh"
+source "$TEST_DIR/lib/framework.zsh"
 
 # This file executes setup scripts, which work on $HOME.
 export HOME="$TEST_TMP_DIR/home"
@@ -139,43 +140,6 @@ test_homebrew_detection() {
   else
     log "ERROR" "install.sh doesn't handle Homebrew"
     return 1
-  fi
-
-  return 0
-}
-
-# Test package installation lists
-test_package_lists() {
-  log "TRACE" "Testing package installation lists"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for packages.json or inline package lists"
-
-  local packages_json="$DOTFILES_DIR/config/packages.json"
-  local found_packages=0
-
-  if [[ -f "$packages_json" ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Found config/packages.json"
-    if command -v jq >/dev/null 2>&1; then
-      local brew_count
-      brew_count=$(jq -r '.brew.core[]?, .brew.cask[]?' "$packages_json" 2>/dev/null | wc -l | tr -d ' ')
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "packages.json declares $brew_count brew packages"
-    fi
-    found_packages=1
-  fi
-
-  # Check for package lists in setup scripts
-  for setup_file in "$DOTFILES_DIR"/src/setup/*.sh; do
-    [[ -f "$setup_file" ]] || continue
-
-    if grep -q "brew install\|apt install\|yum install\|pacman -S" "$setup_file" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Found package installations in $(basename "$setup_file")"
-      found_packages=1
-    fi
-  done
-
-  if [[ $found_packages -eq 0 ]]; then
-    log "WARNING" "No package installation lists found"
-  else
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Package lists found"
   fi
 
   return 0
@@ -376,3 +340,4 @@ test_setup_logging() {
 # Run all test_* functions defined above (provided by framework.zsh).
 # ============================================================================
 run_test_functions
+run_tests

@@ -7,12 +7,10 @@
     "starship": "https://starship.rs/install.sh",
     "starship_sha256": null,
     "rust": "https://sh.rustup.rs",
-    "rust_sha256": null,
-    "nvm": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh",
-    "nvm_sha256": "4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f"
+    "rust_sha256": null
   },
   "releases": {
-    "_comment": "Binaries for Linux distributions whose package is older than .minimum. The version, URLs and sha256 digests (published on the GitHub release page) change together.",
+    "_comment": "Binaries for Linux: Neovim if the packaged one is older than .minimum, gitleaks if the packaged one lacks the command that the pre-commit hook runs, and fnm. The URLs and sha256 digests (published on the GitHub release page) of a tool change together.",
     "neovim": {
       "minimum": "0.12",
       "version": "v0.13.0",
@@ -20,6 +18,18 @@
       "linux_x86_64_sha256": "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
       "linux_arm64": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-arm64.tar.gz",
       "linux_arm64_sha256": "2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8"
+    },
+    "gitleaks": {
+      "linux_x86_64": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+      "linux_x86_64_sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+      "linux_arm64": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz",
+      "linux_arm64_sha256": "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+    },
+    "fnm": {
+      "linux_x86_64": "https://github.com/Schniz/fnm/releases/download/v1.39.0/fnm-linux.zip",
+      "linux_x86_64_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",
+      "linux_arm64": "https://github.com/Schniz/fnm/releases/download/v1.39.0/fnm-arm64.zip",
+      "linux_arm64_sha256": "4eaff58b2c5bf30d0934027572dd0b5bbb60d2a1af309230b53662d4b1d45599"
     }
   },
   "apis": {

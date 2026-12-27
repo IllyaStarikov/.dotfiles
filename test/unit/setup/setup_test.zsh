@@ -1,88 +1,48 @@
 #!/usr/bin/env zsh
-# Unit tests for install.sh setup script
+# install.sh as a program: it starts, describes itself, and recognises the system. What it
+# installs is tested in install_test.zsh, install_packages_test.zsh and install_linux_test.zsh.
 
-# Tests handle errors explicitly
+source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
-source "$TEST_DIR/lib/test_helpers.zsh"
-
-# This file executes install.sh, which works on $HOME.
-export HOME="$TEST_TMP_DIR/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
-mkdir -p "$HOME"
-
-describe "install.sh setup script"
-
-# Test: Script exists and is executable
-it "should exist and be executable" && {
-  assert_file_exists "$DOTFILES_DIR/src/setup/install.sh"
-  assert_file_executable "$DOTFILES_DIR/src/setup/install.sh"
+test_help_describes_every_mode_and_changes_nothing() {
+  local option word before
+  new_sandbox
+  before="$(tree_listing "$SB_HOME")"
+  for option in --help -h; do
+    # Through its #! line, as a user would start it
+    in_sandbox "$SB_REPO/src/setup/install.sh" "$option"
+    assert_equals "$RC" 0 "$option: $OUT_END"
+    for word in Usage --full --core --symlinks --skip-brew --dry-run; do
+      assert_contains "$OUT" "$word" "$option"
+    done
+  done
+  assert_empty "$(calls)" "commands run"
+  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
 }
 
-# Test: Valid shell syntax
-it "should have valid shell syntax" && {
-  if zsh -n "$DOTFILES_DIR/src/setup/install.sh" 2>/dev/null; then
-    pass
-  else
-    fail "Syntax error in install.sh"
-  fi
+test_system_and_package_manager_are_detected() {
+  local system expected
+  for system expected in \
+    macos "macos none" apt "linux apt" dnf "linux dnf" pacman "linux pacman"; do
+    new_sandbox
+    run_install_code $system core 'print -r -- "detected: $OS ${PKG_MANAGER:-none}"'
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$OUT" "detected: $expected"
+  done
 }
 
-# Test: Help message
-it "should display help message" && {
-  output=$("$DOTFILES_DIR/src/setup/install.sh" --help 2>&1 || true)
-  assert_contains "$output" "Usage"
-  assert_contains "$output" "core"
-  assert_contains "$output" "symlinks"
+test_unsupported_systems_are_refused_before_anything_is_linked() {
+  local system message
+  for system message in \
+    freebsd14.1 "Unsupported operating system: freebsd14.1" \
+    linux-gnu "No supported package manager found"; do
+    new_sandbox
+    in_sandbox zsh -f -c "OSTYPE=$system; source '$SB_REPO/src/setup/install.sh' --core; main"
+    assert_equals "$RC" 1 "$system: $OUT_END"
+    assert_contains "$OUT" "$message"
+    [[ ! -e "$SB_HOME/.zshrc" ]] || fail "$system: the dotfiles were linked"
+  done
 }
 
-# Test: Required tools validation
-it "should validate required tools" && {
-  assert_command_exists "git"
-}
-
-# Test: Configuration file paths
-it "should use correct configuration paths" && {
-  local script_content=$(cat "$DOTFILES_DIR/src/setup/install.sh" 2>/dev/null || echo "")
-  assert_contains "$script_content" "DOTFILES_DIR"
-  assert_contains "$script_content" ".zshrc"
-  assert_contains "$script_content" ".config"
-}
-
-# Test: Platform detection
-it "should detect operating system" && {
-  local script_content=$(cat "$DOTFILES_DIR/src/setup/install.sh")
-  assert_contains "$script_content" "darwin"
-  assert_contains "$script_content" "linux"
-}
-
-# Test: Network lookups must not abort the script. install.sh runs under
-# `set -euo pipefail`, so `VAR=$(curl ... | ...)` exits the whole script when
-# curl fails (e.g. the GitHub API rate-limiting a shared CI runner) and the
-# "could not fetch, skipping" fallback right below it never runs. This made the
-# scheduled Docker e2e job fail intermittently on "Installing lazygit...".
-it "should guard curl pipeline assignments against set -e aborts" && {
-  local install_sh="$DOTFILES_DIR/src/setup/install.sh" unguarded
-  # Guarded = `||` on the same line, or on the next line after a `\` continuation.
-  unguarded=$(awk '
-    /^[[:space:]]*(local )?[A-Za-z_]+=\$\(curl[^)]*\|/ {
-      line = $0; n = NR
-      if (line ~ /\|\|/) next
-      if (line ~ /\\$/ && (getline nxt) > 0 && nxt ~ /^[[:space:]]*\|\|/) next
-      print n ": " line
-    }' "$install_sh" 2>/dev/null)
-  if [[ ! -f "$install_sh" ]]; then
-    fail "install.sh not found at $install_sh"
-  elif [[ -z "$unguarded" ]]; then
-    pass
-  else
-    fail "Unguarded curl pipeline (add '|| VAR=\"\"'): $unguarded"
-  fi
-}
-
-# Run tests
+run_test_functions
 run_tests
