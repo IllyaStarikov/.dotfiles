@@ -585,7 +585,7 @@ collect_software_versions() {
         show_version poetry
         show_version pyenv
         show_version rbenv
-        show_version nvm
+        show_version fnm
         show_version rustup
 
         # Code quality tools
@@ -1374,7 +1374,19 @@ collect_theme_info() {
         defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light"
         echo
         echo "=== Switch Lock ==="
-        ls -la "$theme_cache/theme-switch.lock" 2>/dev/null || echo "no lock held (good)"
+        # The file stays after a switch, and the lock ends with the process that
+        # holds it: only an attempt to take the lock tells whether one is running.
+        # The subshell gives it back at once.
+        local lock="$theme_cache/theme-switch.lock"
+        if [[ -e "$lock" && ! -w "$lock" ]]; then
+            echo "not writable, so the theme cannot be switched:"
+            ls -la "$lock"
+        elif [[ ! -e "$lock" ]] \
+            || (zmodload zsh/system && zsystem flock -t 0 "$lock") 2>/dev/null; then
+            echo "no lock held (good)"
+        else
+            echo "held: a theme switch is running"
+        fi
         echo
         echo "=== theme-switch.log (last 100 lines) ==="
         tail -100 "$theme_cache/theme-switch.log" 2>/dev/null || echo "no switch log"

@@ -616,6 +616,7 @@ test_versions_name_only_missing_tools_as_not_found() {
   fake_command versions docker-langserver 'echo "0.14.1"'
   fake_command versions yq 'echo "yq: broken" >&2; exit 1'
   fake_command versions python 'echo "Python 3.13.6"'
+  fake_command versions fnm 'echo "fnm 1.39.0"'
   run_copy versions 'setup_report_dir
     collect_software_versions
     mv "$REPORT_DIR/system" "$REPORT_DIR/../"' collect_software_versions \
@@ -631,6 +632,7 @@ test_versions_name_only_missing_tools_as_not_found() {
   assert_contains "$report" $'\nshellcheck: ShellCheck\nversion: 0.11.0\nstylua: '
   assert_contains "$report" $'\ndockerfile-language-server: 0.14.1\n'
   assert_contains "$report" $'\npython: Python 3.13.6\nnode: not found\n'
+  assert_contains "$report" $'\nrbenv: not found\nfnm: fnm 1.39.0\nrustup: '
   assert_contains "$report" $'\nyq: not found\n'
   assert_contains "$report" $'\nneovide: not found\n'
 }
@@ -764,6 +766,43 @@ test_shell_report_describes_the_interactive_shell() {
   report="$(<"$COPY/shell_performance.txt")"
   assert_match "$report" $'Interactive shell:\n[^\n]* total\n' "Should time a shell that fails"
   assert_not_contains "$report" "not available"
+}
+
+# The theme switcher leaves its lock file behind: only the lock says that it runs.
+test_theme_report_tells_a_held_lock_from_its_file() {
+  zmodload zsh/system 2>/dev/null || { skip "zsh has no zsh/system module"; return; }
+  local RUN_HOME
+  local -a RUN_WITH
+  private_home theme defaults
+  local lock="$RUN_HOME/.cache/theme/theme-switch.lock"
+  local -i lock_fd
+
+  # Print the part of the report about the lock. Usage: lock_report <name>
+  lock_report() {
+    run_copy "$1" 'setup_report_dir
+      collect_theme_info
+      cp "$REPORT_DIR/config/theme_info.txt" "$REPORT_DIR/../"' \
+      collect_theme_info > "$SANDBOX/$1.log" 2>&1
+    local report="$(<"$SANDBOX/$1/theme_info.txt")"
+    print -r -- "${${report#*=== Switch Lock ===$'\n'}%%$'\n\n'*}"
+  }
+
+  assert_equals "$(lock_report lock_missing)" "no lock held (good)"
+  mkdir -p "${lock:h}"
+  : > "$lock"
+  assert_equals "$(lock_report lock_left)" "no lock held (good)" "Should ignore a lock file at rest"
+
+  zsystem flock -f lock_fd "$lock"
+  assert_equals "$(lock_report lock_held)" "held: a theme switch is running"
+  zsystem flock -u "$lock_fd"
+  assert_equals "$(lock_report lock_released)" "no lock held (good)" "Should not keep the lock"
+
+  if (( EUID != 0 )); then
+    chmod 444 "$lock"
+    assert_match "$(lock_report lock_denied)" $'^not writable[^\n]*:\n-r--r--r--.*switch.lock$' \
+      "Should not call it held"
+  fi
+  unfunction lock_report
 }
 
 test_lsp_report_lists_configured_servers() {
