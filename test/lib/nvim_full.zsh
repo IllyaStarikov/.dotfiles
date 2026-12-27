@@ -96,6 +96,7 @@ nvim_full_setup() {
 }
 
 nvim_full_cleanup() {
+  trap '' INT TERM # also for rm, which a signal to the process group would stop
   [[ "${NVIM_FULL:-}" == */nvim-full.* ]] && rm -rf "$NVIM_FULL"
 }
 

@@ -113,6 +113,23 @@ test_two_signals_at_once_remove_the_directory() {
   done
 }
 
+# timeout(1) also signals the process group, and so the rm that removes the directory.
+test_a_signal_during_the_cleanup_does_not_stop_it() {
+  local -a path=("$TEST_TMP_DIR/bin" $path)
+  local signal expected
+  mkdir "$TEST_TMP_DIR/signaled"
+  stand_in "$TEST_TMP_DIR/signaled/rm" <<'SH'
+kill -s "$SIGNAL" "$PPID" "$$"
+exec /bin/rm "$@"
+SH
+  for signal expected in INT 130 TERM 143; do
+    SIGNAL=$signal probe "" 0 'print -r -- "$NVIM_FULL"' \
+      'path=("$TEST_TMP_DIR/signaled" $path)' 'kill -s "$SIGNAL" $$'
+    assert_equals "$RC" "$expected" "Exit status after two SIG$signal"
+    expect_removed "$OUT"
+  done
+}
+
 test_linked_plugins_can_be_written_to() {
   local installed="$TEST_TMP_DIR/installed" new="$TEST_TMP_DIR/linked" release=target/release
   local -a names
