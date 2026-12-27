@@ -1,17 +1,10 @@
 #!/usr/bin/env zsh
 # Unit tests for the tool configs in src/language: each one is loaded by its own tool.
 
-# Get the test directory path
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
-
-# Test framework
-source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 LANGUAGE_DIR="${DOTFILES_DIR}/src/language"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/language_test.XXXXXX")" || exit 1
-WORK="${WORK:A}"
-trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d "${TEST_TMP_DIR:A}/language.XXXXXX")" || exit 1
 
 # The tools look for user configs and caches under HOME. pyenv shims need the real root.
 export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
@@ -239,7 +232,9 @@ test_latexmkrc_does_not_signal_viewer() {
   cd "$dir" || return 1
   print -r -- '\shipout\hbox{}\csname @@end\endcsname' >viewed.tex
   # This viewer counts hangup signals and reports them when it is asked to. It also stops when
-  # its directory is gone, even if this test is killed.
+  # its directory is gone. Its full path is for the runner, which looks for the directory of a
+  # test in command lines: latexmk gives the viewer a process group of its own, so it survives
+  # when this test is killed.
   cat >viewer.pl <<'EOF'
 my $hangups = 0;
 $SIG{HUP} = sub { $hangups++ };
@@ -250,7 +245,8 @@ put('answer', "hangups: $hangups");
 EOF
 
   latexmk -norc -r "$LANGUAGE_DIR/latexmkrc" -pdf -pvc -e '$| = 1; $sleep_time = 1;' \
-    -e '$pdf_previewer = "perl viewer.pl %S";' viewed.tex >"$log" 2>&1 </dev/null &
+    -e "\$pdf_previewer = 'perl \"$dir/viewer.pl\" %S';" viewed.tex \
+    >"$log" 2>&1 </dev/null &
   latexmk_pid=$!
   if wait_for_lines "$log" 1 '=== Watching' && wait_for_lines started 1 '[0-9]'; then
     print -r -- '% changed' >>viewed.tex
@@ -263,6 +259,8 @@ EOF
   fi
   kill "$latexmk_pid" 2>/dev/null
   wait "$latexmk_pid" 2>/dev/null
+  # The directory of a failed test is kept, so a viewer that started late needs this to stop.
+  : >ask
   cd "$TEST_TMP_DIR"
 }
 
