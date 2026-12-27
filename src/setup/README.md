@@ -56,9 +56,19 @@ same arguments. It needs only a POSIX shell: `sh src/setup/bootstrap.sh --core`.
 Updates everything in place (`update` alias): Homebrew formulae and casks, pipx, npm,
 gems, Rust/cargo, Go tools, Node LTS via fnm, Neovim plugins (`Lazy! sync`, which also
 rebuilds Tree-sitter parsers), Mason packages (`:MasonUpdate` then `:MasonUpgradeAll`),
-Zinit and its plugins, and the dotfiles repo itself. `--dry-run` shows what would change;
-`--skip-system`, `--skip-packages`, `--skip-languages` and `--skip-tools` narrow it.
-`--docker-prune` also deletes unused Docker data, and `--verbose` shows more output.
+Zinit and its plugins, and the dotfiles repo itself.
+
+The repo is pulled before the Neovim plugins are synced. With local edits in it, only a fast-forward
+is tried. New files that need a link are listed, not linked. A step that fails does not stop the
+later ones, but the exit status is then 1.
+
+**Options:**
+
+- `--dry-run` - Show what would change, change nothing
+- `--skip-system`, `--skip-packages`, `--skip-languages`, `--skip-tools` - Leave out a part
+- `--docker-prune` - Also delete stopped Docker containers, unused images built over 7 days ago,
+  unused networks and anonymous volumes
+- `--verbose` - Trace every command
 
 ### symlinks.sh
 
@@ -118,8 +128,10 @@ generated: theme settings, caches, logs and old theme backups.
 
 A full install takes its package lists from [`config/packages.json`](../../config/packages.json),
 with one list for each group of Homebrew packages and one for each Linux package manager. On Linux
-it also installs Starship, lazygit, Alacritty, WezTerm, Rust and the tree-sitter CLI, and a current
-Neovim if the packaged one is too old. Fonts are installed on macOS only.
+it also installs Starship, lazygit, Alacritty, WezTerm, Rust, the tree-sitter CLI and fnm. If the
+packaged Neovim is older than 0.12, it adds the official release in `~/.local/opt` and links it as
+`~/.local/bin/nvim`. If the distribution has no gitleaks that is new enough for the pre-commit hook,
+it adds one in `~/.local/bin`. Fonts are installed on macOS only.
 
 `--core` skips the language tools, Neovim plugins, macOS settings and git hooks, and installs fewer
 packages:
@@ -130,9 +142,10 @@ packages:
 ## Work Machine Detection
 
 `install.sh` asks `.dotfiles.private/bin/check-machine` which kind of machine this is. On a work
-machine it limits how long Homebrew may take to update and to install each package, and uses PyPy
-instead of compiling Python. Homebrew is still used there unless you add `--skip-brew`. Work configs
-come from `.dotfiles.private/bin/setup`, which you run yourself afterwards.
+machine Homebrew may take 30 seconds to update itself and 10 minutes for each core package with its
+dependencies ([`config/timeouts.json`](../../config/timeouts.json)), and Python is PyPy instead of
+being compiled. Homebrew is still used there unless you add `--skip-brew`. Work configs come from
+`.dotfiles.private/bin/setup`, which you run yourself afterwards.
 
 ## Safety Features
 
@@ -146,6 +159,14 @@ come from `.dotfiles.private/bin/setup`, which you run yourself afterwards.
 
 ```bash
 xcode-select --install
+```
+
+**macOS asks for permission when Neovim debugs C, C++, Rust or Swift**: This stops it for
+administrators and the `_developer` group. The installer leaves it to you, because it loosens a
+security setting:
+
+```bash
+sudo DevToolsSecurity -enable
 ```
 
 **Permission errors**: Don't use sudo, script handles permissions

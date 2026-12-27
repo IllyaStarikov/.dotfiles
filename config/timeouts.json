@@ -1,8 +1,8 @@
 {
   "brew": {
     "update": 30,
-    "install": 60,
-    "_comment": "Shorter timeouts for work machines with managed Homebrew"
+    "install": 600,
+    "_comment": "Work machines only. The install limit covers a core package and its dependencies"
   },
   "python": {
     "install": 600,

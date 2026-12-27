@@ -28,7 +28,8 @@ Cortex only reads `cortex/config.yaml`. Its runtime files (selected model, logs,
   format, and `{dotfiles}` for this repository.
 - `extensions`: the language of each file extension and its formatters. The first formatter in the
   list that is installed is used. Those under `additional` run after it.
-- `ignore`: generated files, which are formatted only when they are named on the command line.
+- `ignore`: generated files, and test fixtures that are broken on purpose. They are formatted only
+  when they are named on the command line. Each entry is a glob that matches the end of a path.
 
 For example, this formats Python with yapf, or with the next formatter that is installed, and then
 sorts the imports:
@@ -47,3 +48,6 @@ sorts the imports:
 
 To add a formatter, define it under `formatters` and put its name in the list of each extension that
 it is for. `fixy --verbose <file>` shows which formatter was used.
+
+Some of what fixy does is not set here. For example, it replaces curly quotes by default only in
+`txt` and `text` files. `fixy --help` has the options for that.

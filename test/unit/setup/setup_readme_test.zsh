@@ -17,6 +17,12 @@ section() {
   awk -v heading="### $1" '/^##/ { on = ($0 == heading) } on' "$README"
 }
 
+# Print a "##" section of the README on one line, so that a phrase in it can be found where
+# the text wraps.
+prose_of() {
+  awk -v heading="## $1" '/^## / { on = ($0 == heading) } on' "$README" | tr '\n' ' '
+}
+
 # Print the long options in the input, each one once.
 options_in() {
   grep -oE -- '--[a-z][a-z-]*' | sort -u
@@ -100,6 +106,52 @@ test_core_on_linux_is_as_documented() {
   done
   assert_empty "$(print -r -- "$only_full" | grep -vE 'alacritty|wezterm|rust')" \
     "a full install adds more than the README says"
+}
+
+test_docker_prune_age_is_as_documented() {
+  local tool days
+  new_sandbox
+  for tool in docker df du; do fake "$tool"; done
+  in_sandbox zsh -f "$SB_REPO/src/setup/update.sh" --skip-system --skip-packages \
+    --skip-languages --skip-tools --docker-prune
+  assert_equals "$RC" 0 "$OUT_END"
+  days="$(section update.sh | sed -nE 's/.*over ([0-9]+) days.*/\1/p')"
+  assert_contains "$(calls)" "docker image prune -a --filter until=$(( days * 24 ))h"
+}
+
+test_work_machine_time_limits_are_as_documented() {
+  local text check_machine tool limit
+  text="$(prose_of 'Work Machine Detection')"
+  new_sandbox
+  use_short_package_lists
+  check_machine="$SB_REPO/.dotfiles.private/bin/check-machine"
+  mkdir -p "${check_machine:h}"
+  print -r -- $'#!/bin/sh\necho work' >"$check_machine"
+  chmod +x "$check_machine"
+  fake_brew
+  for tool in xcode-select starship; do fake "$tool"; done
+  fake timeout 'shift; exec "$@"'
+  run_install_code macos full 'setup_homebrew; install_macos_packages'
+  assert_equals "$RC" 0 "$OUT_END"
+
+  limit="$(print -r -- "$text" | sed -nE 's/.* ([0-9]+) seconds .*/\1/p')"
+  assert_contains "$(calls)" "timeout $limit brew update"$'\n' "the limit for an update"
+  limit="$(print -r -- "$text" | sed -nE 's/.* ([0-9]+) minutes .*/\1/p')"
+  # The core packages of the short lists, and no others.
+  assert_equals "$(calls | grep '^timeout .* install ')" \
+    "$(printf "timeout $(( limit * 60 )) brew install %s\n" git coreutils)" \
+    "the limit for each core package"
+}
+
+test_oldest_neovim_on_linux_is_as_documented() {
+  local oldest
+  oldest="$(prose_of 'Packages Installed' \
+    | sed -nE 's/.*Neovim is older than ([0-9.]+[0-9]).*/\1/p')"
+  new_sandbox
+  fake nvim 'echo "NVIM v0.9.5"'
+  run_install_code apt core ensure_linux_neovim
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "this config needs $oldest or newer"
 }
 
 run_test_functions

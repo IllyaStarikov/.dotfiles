@@ -87,6 +87,17 @@ test_every_standard_is_checked() {
   done
 }
 
+# An entry that matches nothing protects nothing, for example after a file was renamed.
+test_every_ignored_path_of_fixy_exists() {
+  local glob
+  local -a found globs=("${(@f)$(jq -r '.ignore[]' "$CONFIG/fixy.json")}")
+  assert_not_empty "$globs" "fixy.json should have an ignore list"
+  for glob in "${globs[@]}"; do
+    found=("$DOTFILES_DIR"/${~glob}(N))
+    (( ${#found} )) || fail "no file matches $glob"
+  done
+}
+
 test_schemas_exist() {
   local file schema
   for file in "$CONFIG"/*.json; do
