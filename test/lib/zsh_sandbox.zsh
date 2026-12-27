@@ -45,6 +45,19 @@ sandbox_zsh() {
   sandbox_env "$ZSH_BIN" "$@" 2>"$SANDBOX/stderr" </dev/null
 }
 
+# The same on a pseudo terminal, where zsh also has its line editor. sandbox_zsh has
+# none, unless it finds the terminal that the tests were started from.
+sandbox_terminal_zsh() {
+  zmodload zsh/zpty || return
+  local output="$SANDBOX/terminal-output" ignored
+  zpty sandbox_terminal "sandbox_env ${(q)ZSH_BIN} ${(j: :)${(@q)@}} \
+    >${(q)output} 2>${(q)SANDBOX}/stderr"
+  # This waits until the shell has ended.
+  while zpty -r sandbox_terminal ignored; do :; done
+  zpty -d sandbox_terminal
+  cat "$output"
+}
+
 # Run a command with the environment of sandbox_zsh. Usage: sandbox_env <command>
 sandbox_env() {
   env -i HOME="$SANDBOX" TERM=xterm-256color STUB_LOG="$SANDBOX/log" \
@@ -52,11 +65,9 @@ sandbox_env() {
     DOTFILES_SKIP_ZINIT_INSTALL=1 "${SANDBOX_ENV[@]}" "$@"
 }
 
-# Print what the last shell wrote to stderr, without the complaint of zsh that
-# an interactive shell has no terminal.
+# Print what the last shell wrote to stderr.
 sandbox_errors() {
-  grep -v "can't change option: zle" "$SANDBOX/stderr"
-  return 0
+  cat "$SANDBOX/stderr"
 }
 
 # Create an executable that logs its name and arguments, then runs a zsh body.

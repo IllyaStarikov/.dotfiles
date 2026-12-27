@@ -45,10 +45,10 @@ fi
 
 # One interactive zsh answers the cases below. Each line is "RESULT <name> <value>".
 new_sandbox keys
-sandbox_zsh -ic '
+sandbox_terminal_zsh -ic '
   print -r -- "RESULT main $(bindkey -lL main)"
   for entry in "viins ^X^E" "vicmd ^X^E" "vicmd v" "viins ^Q" "vicmd ^Q" "viins ^[." \
-    "viins ^?" "viins ^R" "viins ^T" "viins ^S" "viins ^Xr"; do
+    "viins ^?" "viins ^R" "viins ^T" "viins ^[c" "viins ^S" "viins ^Xr"; do
     binding=(${=entry})
     print -r -- "RESULT $entry $(bindkey -M $binding[1] $binding[2])"
   done
@@ -87,14 +87,15 @@ test_case "Zsh multiline editing bindings work"
 test_case "Zsh changes the cursor shape with the vi mode"
 assert_contains "$ZSH_KEYS" "RESULT select-widget user:_dotfiles-zle-keymap-select" && pass
 
-test_case "fzf takes over Ctrl-R and Ctrl-T in zsh"
+test_case "fzf takes over Ctrl-R, Ctrl-T and ESC c in zsh"
 if [[ "$ZSH_KEYS" == *"RESULT fzf 0"* ]]; then
   skip "fzf is not installed"
 elif ! fzf --zsh &>/dev/null; then
   skip "this fzf has no --zsh option"
 else
   assert_contains "$ZSH_KEYS" 'RESULT viins ^R "^R" fzf-history-widget' \
-    && assert_contains "$ZSH_KEYS" 'RESULT viins ^T "^T" fzf-file-widget' && pass
+    && assert_contains "$ZSH_KEYS" 'RESULT viins ^T "^T" fzf-file-widget' \
+    && assert_contains "$ZSH_KEYS" 'RESULT viins ^[c "^[c" fzf-cd-widget' && pass
 fi
 
 # Test: No keybinding prevents basic editing

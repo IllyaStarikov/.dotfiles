@@ -397,16 +397,39 @@ readonly FZF_PROBE='print -rl -- "RESULT default $FZF_DEFAULT_COMMAND" \
 test_fzf_lists_files_with_fd() {
   new_sandbox fzf_fd
   make_stub "$STUBS/fd" ''
-  make_stub "$STUBS/fzf" 'print "STUB_LOADED=1"'
+  make_stub "$STUBS/fzf" 'print ":"'
   local output
-  output="$(sandbox_zsh -ic "$FZF_PROBE; print -r -- \"RESULT loaded \$STUB_LOADED\"")"
+  output="$(sandbox_zsh -ic "$FZF_PROBE")"
   assert_contains "$output" "RESULT default fd --type f --hidden --exclude .git"
   assert_contains "$output" "RESULT files fd --type f --hidden --exclude .git"
   assert_contains "$output" "RESULT dirs fd --type d --hidden --exclude .git"
   assert_contains "$output" "RESULT alias fd"
-  assert_contains "$output" "RESULT loaded 1"
   # Each start of a program delays the first prompt.
   assert_equals "$(logged '^fd ')" 1 "starts of fd"
+}
+
+# Programs start interactive shells without a terminal, for example to read the aliases.
+test_fzf_loads_only_with_a_line_editor() {
+  (( ${+commands[perl]} )) || { skip "perl is not installed"; return; }
+  new_sandbox fzf_terminal
+  # The real one does this at the end, to restore the options of the shell.
+  make_stub "$STUBS/fzf" \
+    'print -r -- "STUB_LOADED=1; eval \"options=(\${(j: :)\${(@kv)options}})\""'
+  local probe='print -r -- "RESULT ${STUB_LOADED:-0} $options[zle]"' output
+
+  # A session of its own has no terminal, whether the tests were started from one or not.
+  output="$(sandbox_env perl -MPOSIX -e 'POSIX::setsid() > 0 or die "setsid: $!"; exec @ARGV' \
+    "$ZSH_BIN" -ic "$probe" 2>"$SANDBOX/stderr" </dev/null)"
+  assert_empty "$(sandbox_errors)"
+  assert_contains "$output" "RESULT 0 "
+
+  output="$(sandbox_terminal_zsh -ic "$probe")"
+  assert_empty "$(sandbox_errors)" "on a terminal"
+  assert_contains "$output" "RESULT 1 on"
+
+  # A line editor that was turned off stays off.
+  output="$(sandbox_terminal_zsh -i +Z -c "$probe")"
+  assert_contains "$output" "RESULT 0 off"
 }
 
 test_fzf_lists_files_with_find_when_fd_is_blocked() {

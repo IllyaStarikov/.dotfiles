@@ -384,7 +384,9 @@ add-zsh-hook preexec _dotfiles-cursor-preexec
 # so fzf's ^R deliberately wins over the plain incremental search bound
 # there (which stays as the no-fzf fallback), and BEFORE the local and
 # work overrides so that they can replace the commands. Cached like starship.
-if command -v fzf &>/dev/null; then
+# Not without a terminal, where there is no line editor. The zle option is on all the
+# same, but setting it fails, and fzf's code would print an error when it does that.
+if command -v fzf &>/dev/null && [[ -o zle ]] && setopt zle 2>/dev/null; then
     _zsh_cache_source fzf fzf fzf --zsh
 fi
 # Use fd for listings: faster, honors .gitignore, skips .git noise.
