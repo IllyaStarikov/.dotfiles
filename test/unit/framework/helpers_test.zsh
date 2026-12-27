@@ -325,6 +325,11 @@ for signals in "TERM TERM:143" "INT INT:130"; do
     eval '(( PROBE_RC == ${signals#*:} )) && ! says "still running" && [[ ! -e "$USED_TMP_DIR" ]]'
 done
 
+# As under the runner. Otherwise a comparison with a fixed text depends on who starts the test.
+start_directly LC_ALL=en_US.UTF-8 LC_CTYPE=C -- \
+  'assert_equals "${LC_ALL-unset} $LC_CTYPE $LC_COLLATE" "unset en_US.UTF-8 C"'
+check "it sorts by bytes, and LC_ALL only sets the character set" test "$PROBE_RC" -eq 0
+
 # tmux falls back to /tmp, the live server, when the directory of its socket is gone.
 start_directly -- 'zmodload zsh/net/socket; mkdir tmux-1; cd tmux-1; zsocket -l default'
 check "it stays when there is a socket in it, which a program may still use" \
@@ -389,9 +394,10 @@ cp "$TEST_DIR/lib/stand_in.sh" "$CHECKOUT/test/lib/"
 
 # A test that forgets that a stand-in is a link, or code under test that writes to it. In a
 # checkout of its own, because this one would lose the file.
-start_directly -- 'stand_in ./gadget <<<"echo found"' './gadget && print broken >./gadget'
-check "a write to a stand-in does not reach the checkout" eval \
-  'says found && cmp -s "$CHECKOUT/test/lib/stand_in.sh" "$TEST_DIR/lib/stand_in.sh"'
+start_directly -- 'stand_in ./gadget <<<"echo found"' 'print broken >./gadget' './gadget'
+check "a write to a stand-in does not reach the checkout" \
+  cmp -s "$CHECKOUT/test/lib/stand_in.sh" "$TEST_DIR/lib/stand_in.sh"
+check "and does not change the stand-in" says $'\nfound'
 
 # The test would go on with the real program.
 for problem in "mkdir gone; cd gone; rmdir ../gone" \
@@ -549,20 +555,41 @@ fi
 
 describe "Every helper is used"
 
+# Usage: is_called <function of test_helpers.zsh> <file>...
+# A call does not reach that function in a file which defines one of the same name.
+is_called() {
+  local name="$1"
+  local -a files=(${(f)"$(grep -LE "^[[:space:]]*$name\(\)" "${@:2}")"})
+  (( ${#files} )) \
+    && grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "${files[@]}"
+}
+
 # The other test files and helpers, without comments. This file calls each helper to test it.
 callers=("$TEST_DIR"/**/*.zsh(N.))
 callers=("${(@)callers:#*/(test_helpers|helpers_test).zsh}")
-sed '/^[[:space:]]*#/d' "${callers[@]}" >"$WORK/callers"
+mkdir "$WORK/callers"
+awk -v directory="$WORK/callers" 'FNR == 1 { close(file); file = directory "/" ++files }
+  !/^[[:space:]]*#/ { print >file }' "${callers[@]}"
 unused=()
 for name in ${(ok)functions[(I)[a-z]*]}; do
   [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
-  grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "$WORK/callers" \
-    || unused+=("$name")
+  is_called "$name" "$WORK"/callers/*(N) || unused+=("$name")
 done
 test_case "test_helpers.zsh has no function that no test calls"
 if (( ${#unused} )); then
   (( BROKEN += 1 ))
   fail "not called: $unused"
+else
+  pass
+fi
+
+print 'before="$(snapshot_dir "$HOME")"' >"$WORK/caller"
+{ print -l 'snapshot_dir() {' '  true' '}'; cat "$WORK/caller" } >"$WORK/own_copy"
+test_case "a file with its own copy of a helper is no caller of the shared one"
+if is_called snapshot_dir "$WORK/own_copy" \
+  || ! is_called snapshot_dir "$WORK/own_copy" "$WORK/caller"; then
+  (( BROKEN += 1 ))
+  fail "is_called is wrong about one of them"
 else
   pass
 fi

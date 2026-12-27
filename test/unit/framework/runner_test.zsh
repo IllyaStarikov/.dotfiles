@@ -521,6 +521,11 @@ starts=(${(f)"$(cat "$WORK/home/starts")"})
 check "it is started once before the first test uses it, not in every test ($starts)" \
   test "$starts" = "stand_in gadget gadget"
 cp "$TEST_DIR/lib/stand_in.sh" "$FIXTURE/test/lib/"
+# A test that forgets that its stand-in is a link would change the program for all later ones.
+add_test unit/a_test.zsh 'stand_in ./gadget <<<"echo x"' '{ print broken >./gadget } 2>/dev/null' \
+  'assert_equals "$(./gadget)" x'
+run_runner -- -j 1 unit/a_test unit/b_test
+check "a test that writes to a stand-in does not change those of the next one" exits 0
 rm "$FIXTURE/test/unit/b_test.zsh"
 
 # Whoever starts the runner, and wherever, a test gets the same environment. Otherwise it passes

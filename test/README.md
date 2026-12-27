@@ -138,10 +138,10 @@ warning names the programs that were still in its process group. The test should
 itself, because nothing else does when it is started without the runner.
 
 A test file that is started directly with `zsh` gets only a part of this, from
-`lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, and a `TEST_TMP_DIR`
-where it starts and which is removed at the end. **It runs with the real home**, the
-installed plugins, your terminal and all variables of your shell, so give it a private `HOME`
-if it can change anything there.
+`lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, `LC_CTYPE` and
+`LC_COLLATE` as above, and a `TEST_TMP_DIR` where it starts and which is removed at the end.
+**It runs with the real home**, the installed plugins, your terminal and all other variables of
+your shell, so give it a private `HOME` if it can change anything there.
 
 ### Tests and tmux
 
