@@ -710,6 +710,50 @@ H.eq(H.ls.expand(), false, "no comment syntax, so no expansion")
 LUA
 }
 
+# blink.cmp tells the snippet about the text before the trigger, except when the typed part of the
+# trigger is all there is on the line.
+test_todo_accepted_after_a_partial_trigger_is_a_comment() {
+  if [[ ! -d "$PLUGIN_ROOT/blink.cmp" ]]; then
+    skip "blink.cmp is not installed"
+    return
+  fi
+  run_case <<'LUA'
+local H = ...
+vim.opt.rtp:prepend(H.plugins .. "/blink.cmp")
+for _, case in ipairs({
+  { "python", "tod", 0, "todo", "# TODO: " },
+  { "c", "hac", 0, "hack", "// HACK: " },
+  { "html", "fix", 0, "fixme", "<!-- FIXME:  -->" },
+  { "python", "    tod", 4, "todo", "    # TODO: " },
+  { "python", "# tod", 2, "todo", "# TODO: " },
+  { "html", "<!-- tod", 5, "todo", "<!-- TODO: " },
+}) do
+  local ft, text, from, label, expected = unpack(case)
+  H.type(ft, "", text)
+  H.eq(H.blink_accept(label, from), { expected }, ("%s, %q"):format(ft, text))
+end
+-- A commentstring without markers adds nothing, not even a space.
+H.type("python", "", "tod")
+vim.bo.commentstring = "%s"
+H.eq(H.blink_accept("todo", 0), { "TODO: " }, "no markers")
+LUA
+}
+
+test_todo_expanded_without_its_trigger_uses_the_comment_syntax() {
+  run_case <<'LUA'
+local H = ...
+local todo
+for _, snip in ipairs(H.ls.get_snippets("all")) do
+  todo = snip.trigger == "todo" and snip or todo
+end
+for ft, expected in pairs({ css = "/* TODO:  */", text = "TODO: " }) do
+  H.type(ft, "", "")
+  H.ls.snip_expand(todo)
+  H.eq(H.lines(), { expected }, ft)
+end
+LUA
+}
+
 test_global_triggers_do_not_shadow_a_language() {
   run_case <<'LUA'
 local H = ...

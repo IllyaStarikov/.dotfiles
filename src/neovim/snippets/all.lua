@@ -28,6 +28,13 @@ local function comment_markers()
   return vim.bo.commentstring:match("^%s*(.-)%s*%%s%s*(.-)%s*$")
 end
 
+-- What a tag puts before and after its text: the markers, each with a space towards the tag.
+local function comment_wrapper()
+  local open, close = comment_markers()
+  open, close = open or "", close or ""
+  return open == "" and "" or open .. " ", close == "" and "" or " " .. close
+end
+
 local function in_comment(before, open)
   return before:find(open, 1, true) ~= nil
     -- A continuation line of a C-style block comment: " * todo"
@@ -36,18 +43,22 @@ end
 
 -- A snippet whose nodes are wrapped in the buffer's comment markers, unless the trigger was
 -- typed inside a comment. It does not expand where the filetype has no comment syntax.
+--
+-- resolveExpandParams looks at the text before the trigger. blink.cmp skips it when it accepts a
+-- partly typed trigger at the start of a line ("tod"). Nothing precedes the trigger there, so the
+-- nodes then take the markers themselves.
 local function tag(trig, nodes)
   table.insert(
     nodes,
     1,
     f(function(_, snip)
-      return snip.env.COMMENT_OPEN
+      return snip.env.COMMENT_OPEN or (comment_wrapper())
     end)
   )
   table.insert(
     nodes,
     f(function(_, snip)
-      return snip.env.COMMENT_CLOSE
+      return snip.env.COMMENT_CLOSE or select(2, comment_wrapper())
     end)
   )
   table.insert(nodes, i(0))
@@ -60,19 +71,15 @@ local function tag(trig, nodes)
       return not PROSE[vim.bo.filetype] and comment_markers() ~= nil
     end,
     resolveExpandParams = function(_, line_to_cursor, match)
-      local open, close = comment_markers()
-      if not open then
+      local marker = comment_markers()
+      if not marker then
         return nil
       end
-      if in_comment(line_to_cursor:sub(1, -#match - 1), open) then
+      local open, close = comment_wrapper()
+      if in_comment(line_to_cursor:sub(1, -#match - 1), marker) then
         open, close = "", ""
       end
-      return {
-        env_override = {
-          COMMENT_OPEN = open == "" and "" or open .. " ",
-          COMMENT_CLOSE = close == "" and "" or " " .. close,
-        },
-      }
+      return { env_override = { COMMENT_OPEN = open, COMMENT_CLOSE = close } }
     end,
   }, nodes)
 end
