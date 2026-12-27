@@ -56,9 +56,18 @@ alias gs='git status'" >"$REPO/src/zsh/zshrc"
   done
   behave install.sh "$LINKS"
   behave nvim "$WITHOUT_PLUGINS"
+  commit_repository
 }
 
-# Run the script. Sets OUT and RC. Usage: run_container [VAR=value]...
+commit_repository() {
+  (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    cd "${REPO:?}" && git init -q && git add -A \
+      && git -c user.name=test -c user.email=test@example.com commit -qm image
+  ) || fail "could not commit the stand-in for the repository"
+}
+
+# Run the script. Sets OUT and RC. Usage: run_container [VAR=value]... [command that starts it]
 run_container() {
   RC=0
   OUT="$(cd "$BOX_HOME" && env -i HOME="$BOX_HOME" DOTFILES_DIR="$REPO" USER=testuser \
@@ -111,6 +120,55 @@ for link in .zshrc .gitconfig .tmux.conf .config/nvim; do
   ln -s /dev/null "$HOME/$link"
 done'
   expect_no_links "the links lead elsewhere"
+}
+
+test_a_failed_setup_ends_the_run_with_a_summary() {
+  new_container
+  behave install.sh 'exit 1'
+  expect_failed_phase "Run Setup Script" "Phases Failed: 1" "install.sh"
+  assert_not_contains "$OUT" "Verify Installations" "nothing else can work"
+}
+
+test_failed_unit_tests_do_not_stop_the_later_phases() {
+  new_container
+  behave runner.zsh 'echo "runner $*"
+case "$*" in *--unit*) exit 1 ;; esac'
+  expect_failed_phase "Run Unit Tests" "Phases Failed: 1" "a unit test"
+  assert_equals "$RC" 1
+  assert_contains "$OUT" "runner --functional"
+  assert_contains "$OUT" "Run Functional Tests completed"
+}
+
+test_debug_mode_works_without_the_variables_of_ci() {
+  new_container
+  run_container DEBUG=true env -u CI -u E2E_TEST
+  assert_equals "$RC" 0 "$OUT"
+  assert_contains "$OUT" "Debug mode enabled"
+}
+
+test_a_changed_repository_fails() {
+  new_container
+  # An image that is built from a checkout with uncommitted changes contains them.
+  print "# not committed" >>"$REPO/src/zsh/zshrc"
+  print "[diff]\nnoprefix = true" >"$REPO/src/git/gitconfig"
+  touch "$REPO/new-file"
+  run_container
+  assert_equals "$RC" 0 "$OUT"
+
+  # Programs that change their own configuration reach the repository through the links.
+  behave install.sh "$LINKS
+echo '# added by an installer' >>\"\$HOME/.zshrc\""
+  expect_failed_phase "Verify Repository" "+# added by an installer" "a changed file"
+  assert_not_contains "$OUT" "not committed" "these changes are older"
+
+  new_container
+  behave nvim "$WITHOUT_PLUGINS
+touch \"\$HOME/.config/nvim/lazy-lock.json\""
+  expect_failed_phase "Verify Repository" "?? src/neovim/" "a new file"
+
+  new_container
+  rm -rf "$REPO/.git"
+  expect_failed_phase "Verify Repository" "not a git repository" "nothing to compare with"
 }
 
 test_errors_in_zshrc_fail() {
@@ -181,6 +239,7 @@ use_real_config() {
   ln -s "$FAKE" "$REPO/src/setup/install.sh"
   behave install.sh "$LINKS
 ln -sfn \"\$DOTFILES_DIR/src/zsh/zshenv\" \"\$HOME/.zshenv\""
+  commit_repository
 }
 
 # With DOTFILES_SKIP_ZINIT_INSTALL, zshrc does not download zinit.

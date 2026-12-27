@@ -34,6 +34,7 @@ typeset -g PHASE_COUNT=0
 typeset -g PHASE_PASSED=0
 typeset -g PHASE_FAILED=0
 typeset -g TEST_START_TIME=$(date +%s)
+typeset -g REPO_STATE_BEFORE=""
 
 # ────────────────────────────────────────────────────────────────────────────────
 # Helper Functions
@@ -76,6 +77,7 @@ print_debug() {
   fi
 }
 
+# Run a phase and count its result. The script goes on after a failure, which finish reports.
 run_phase() {
   local phase_name="$1"
   local phase_function="$2"
@@ -88,8 +90,43 @@ run_phase() {
   else
     PHASE_FAILED=$((PHASE_FAILED + 1))
     print_error "$phase_name failed"
-    return 1
   fi
+}
+
+# Run a phase that the later ones depend on. The script ends if it fails.
+run_required_phase() {
+  local failed_before=$PHASE_FAILED
+  run_phase "$@"
+  if (( PHASE_FAILED > failed_before )); then
+    finish
+  fi
+}
+
+# Print the result of all phases and exit with it.
+finish() {
+  print_header "Test Summary"
+  echo ""
+  echo "Phases Run: $PHASE_COUNT"
+  echo "Phases Passed: $PHASE_PASSED"
+  echo "Phases Failed: $PHASE_FAILED"
+  echo "Duration: $(($(date +%s) - TEST_START_TIME))s"
+  echo ""
+
+  if [[ $PHASE_FAILED -eq 0 ]]; then
+    print_header "✅ E2E Test Completed Successfully!"
+    exit 0
+  else
+    print_header "❌ E2E Test Failed"
+    exit 1
+  fi
+}
+
+# Print the changes in the repository since the last commit. The image can contain some, because
+# it is built from a checkout. The setup links a git configuration, which must not matter here.
+repository_state() {
+  local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git -C "$DOTFILES_DIR" status --porcelain --ignore-submodules=all \
+    && git -C "$DOTFILES_DIR" diff --ignore-submodules=all HEAD
 }
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -132,6 +169,7 @@ phase_prepare_environment() {
   mkdir -p "${HOME}/.config"
   mkdir -p "${HOME}/.local/bin"
 
+  REPO_STATE_BEFORE="$(repository_state 2>&1)"
   return 0
 }
 
@@ -282,106 +320,52 @@ phase_test_neovim() {
   print_success "Neovim starts and loads the config"
 }
 
-phase_run_unit_tests() {
-  cd "${DOTFILES_DIR}/test"
-
-  # Set environment for CI - CRITICAL for non-interactive tests
-  export CI=true
-  export CI_MODE=1
-  export E2E_TEST=true
-  export SKIP_GUI_TESTS=1
-  export SKIP_HARDWARE_TESTS=1
-  export SKIP_INTERACTIVE_TESTS=1
-  export NONINTERACTIVE=1
-  export TERM=dumb
-  export NO_COLOR=1
-
-  # Disable any readline/input features
-  export DEBIAN_FRONTEND=noninteractive
-  unset DISPLAY
-
-  # Make sure stdin is not a TTY to prevent interactive prompts
-  exec </dev/null
-
-  # Run unit tests with longer timeout for full tests
-  if [[ -x "./runner.zsh" ]]; then
-    local timeout_val=300 # Increased from 180
-    if [[ "${DEBUG:-false}" == true ]]; then
-      print_info "Running FULL unit tests (may take several minutes)..."
-      timeout_val=600 # Increased from 300
-    fi
-
-    # Run with explicit timeout and non-interactive flags
-    print_debug "Running: CI_MODE=1 NONINTERACTIVE=1 E2E_TEST=1 ./runner.zsh --unit"
-    if timeout --kill-after=30 --preserve-status "$timeout_val" zsh -c "CI_MODE=1 NONINTERACTIVE=1 E2E_TEST=1 ./runner.zsh --unit < /dev/null"; then
-      print_success "Unit tests passed"
-      return 0
-    else
-      local exit_code=$?
-      if [[ $exit_code -eq 124 ]] || [[ $exit_code -eq 137 ]] || [[ $exit_code -eq 143 ]]; then
-        print_error "Unit tests FAILED - timed out after ${timeout_val}s (exit: $exit_code)"
-        return 1 # FAIL on timeout
-      else
-        print_error "Unit tests FAILED (exit code: $exit_code)"
-        # ALL test failures are critical for E2E
-        return 1 # FAIL on any test failure
-      fi
-    fi
-  else
-    print_error "Test runner not found or not executable"
+# The links lead into the repository, so a program that changes its own configuration changes it.
+phase_verify_repository() {
+  local state
+  if ! state="$(repository_state 2>&1)"; then
+    print_error "Cannot tell whether the repository has changed: $state"
     return 1
   fi
+  if [[ "$state" != "$REPO_STATE_BEFORE" ]]; then
+    print_error "The setup, zsh or Neovim changed the repository:"
+    diff <(print -r -- "$REPO_STATE_BEFORE") <(print -r -- "$state")
+    return 1
+  fi
+  print_success "The repository is unchanged"
+}
+
+phase_run_unit_tests() {
+  run_test_category unit
 }
 
 phase_run_functional_tests() {
-  cd "${DOTFILES_DIR}/test"
+  run_test_category functional
+}
 
-  # Set environment for CI - CRITICAL for non-interactive tests
-  export CI=true
-  export CI_MODE=1
-  export E2E_TEST=true
-  export SKIP_GUI_TESTS=1
-  export SKIP_HARDWARE_TESTS=1
-  export SKIP_INTERACTIVE_TESTS=1
-  export NONINTERACTIVE=1
-  export TERM=dumb
-  export NO_COLOR=1
-
-  # Disable any readline/input features
-  export DEBIAN_FRONTEND=noninteractive
-  unset DISPLAY
-
-  # Make sure stdin is not a TTY to prevent interactive prompts
-  exec </dev/null
-
-  # Run functional tests with longer timeout for full tests
-  if [[ -x "./runner.zsh" ]]; then
-    local timeout_val=300 # Increased from 180
-    if [[ "${DEBUG:-false}" == true ]]; then
-      print_info "Running FULL functional tests (may take several minutes)..."
-      timeout_val=600 # Increased from 300
-    fi
-
-    # Run with explicit timeout and non-interactive flags
-    print_debug "Running: CI_MODE=1 NONINTERACTIVE=1 E2E_TEST=1 ./runner.zsh --functional"
-    if timeout --kill-after=30 --preserve-status "$timeout_val" zsh -c "CI_MODE=1 NONINTERACTIVE=1 E2E_TEST=1 ./runner.zsh --functional < /dev/null"; then
-      print_success "Functional tests passed"
-      return 0
-    else
-      local exit_code=$?
-      if [[ $exit_code -eq 124 ]] || [[ $exit_code -eq 137 ]] || [[ $exit_code -eq 143 ]]; then
-        print_error "Functional tests FAILED - timed out after ${timeout_val}s (exit: $exit_code)"
-        return 1 # FAIL on timeout
-      else
-        print_error "Functional tests FAILED (exit code: $exit_code)"
-        # ALL test failures are critical for E2E
-        return 1 # FAIL on any test failure
-      fi
-    fi
-  else
-    print_error "Test runner not found or not executable"
-    return 1
+# Run the tests of a category without a terminal and with a time limit.
+# Usage: run_test_category <unit|functional>
+run_test_category() {
+  local category="$1" limit=300 rc=0
+  if [[ "${DEBUG:-false}" == true ]]; then
+    print_info "Running all $category tests (may take several minutes)..."
+    limit=600
   fi
+
+  (
+    unset DISPLAY
+    export CI=true CI_MODE=1 E2E_TEST=true NONINTERACTIVE=1 TERM=dumb NO_COLOR=1 \
+      DEBIAN_FRONTEND=noninteractive
+    cd "$DOTFILES_DIR/test" \
+      && timeout --kill-after=30 "$limit" ./runner.zsh "--$category" </dev/null
+  ) || rc=$?
+
+  if (( rc == 124 || rc == 137 )); then
+    print_error "The $category tests were stopped after ${limit}s"
+  elif (( rc )); then
+    print_error "The $category tests failed (exit code: $rc)"
+  fi
+  return "$rc"
 }
 
 phase_verify_development_tools() {
@@ -423,42 +407,24 @@ main() {
     print_debug "Environment variables:"
     print_debug "  HOME=$HOME"
     print_debug "  DOTFILES_DIR=$DOTFILES_DIR"
-    print_debug "  CI=$CI"
-    print_debug "  E2E_TEST=$E2E_TEST"
+    print_debug "  CI=${CI:-}"
+    print_debug "  E2E_TEST=${E2E_TEST:-}"
   fi
 
   # Run all test phases
   run_phase "System Information" phase_system_info
   run_phase "Prepare Environment" phase_prepare_environment
-  run_phase "Run Setup Script" phase_run_setup || exit 1
-  run_phase "Verify Installations" phase_verify_installations || exit 1
-  run_phase "Verify Symlinks" phase_verify_symlinks || exit 1
+  run_required_phase "Run Setup Script" phase_run_setup
+  run_required_phase "Verify Installations" phase_verify_installations
+  run_required_phase "Verify Symlinks" phase_verify_symlinks
   run_phase "Test Shell Configuration" phase_test_shell_config
   run_phase "Test Neovim" phase_test_neovim
+  run_phase "Verify Repository" phase_verify_repository
   run_phase "Run Unit Tests" phase_run_unit_tests
   run_phase "Run Functional Tests" phase_run_functional_tests
   run_phase "Verify Development Tools" phase_verify_development_tools
 
-  # Calculate test duration
-  local TEST_END_TIME=$(date +%s)
-  local DURATION=$((TEST_END_TIME - TEST_START_TIME))
-
-  # Print summary
-  print_header "Test Summary"
-  echo ""
-  echo "Phases Run: $PHASE_COUNT"
-  echo "Phases Passed: $PHASE_PASSED"
-  echo "Phases Failed: $PHASE_FAILED"
-  echo "Duration: ${DURATION}s"
-  echo ""
-
-  if [[ $PHASE_FAILED -eq 0 ]]; then
-    print_header "✅ E2E Test Completed Successfully!"
-    exit 0
-  else
-    print_header "❌ E2E Test Failed"
-    exit 1
-  fi
+  finish
 }
 
 # Run main function

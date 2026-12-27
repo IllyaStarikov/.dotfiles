@@ -177,6 +177,7 @@ run_docker_test() {
       --rm \
       -e NONINTERACTIVE=1 \
       -e CI=true \
+      -e E2E_TEST=true \
       -e DEBUG=true \
       "dotfiles-test:latest" \
       bash -c "$docker_cmd" 2>&1 | tee -a "$log_file"
@@ -188,6 +189,7 @@ run_docker_test() {
       --rm \
       -e NONINTERACTIVE=1 \
       -e CI=true \
+      -e E2E_TEST=true \
       -e DEBUG=false \
       "dotfiles-test:latest" \
       bash -c "$docker_cmd" \

@@ -16,9 +16,14 @@ These tests set up a new system from this repository and check the result.
    finds `fd` and `bat` under these names
 7. **Test Neovim** - Neovim is 0.12 or newer and loads the whole config without errors, except
    that plugins are missing: they are not installed when `CI` is set
-8. **Run Unit Tests** - `test/runner.zsh --unit` passes
-9. **Run Functional Tests** - `test/runner.zsh --functional` passes
-10. **Verify Development Tools** - lists what else is there; it cannot fail
+8. **Verify Repository** - none of the phases before changed a file in the repository, where the
+   links lead
+9. **Run Unit Tests** - `test/runner.zsh --unit` passes
+10. **Run Functional Tests** - `test/runner.zsh --functional` passes
+11. **Verify Development Tools** - lists what else is there; it cannot fail
+
+A failure in phase 3, 4 or 5 ends the run, because the later ones depend on them. The others run
+all the same, and the summary at the end counts the failures.
 
 Only the `--core` mode of `install.sh` is covered. Nothing runs the full installation, with
 the terminals, Python, Node, Go, Ruby, the Neovim plugins and the git hooks, on a new system:
@@ -51,7 +56,7 @@ CI also uses Arch Linux. Its image exists only for x86-64, hence the platform:
 ```bash
 docker build --platform linux/amd64 -t dotfiles-test:arch -f test/e2e/Dockerfile.arch .
 docker run --rm --platform linux/amd64 -e CI=true -e E2E_TEST=true dotfiles-test:arch \
-  zsh /home/testuser/.dotfiles/test/e2e/docker-e2e-test.zsh
+  bash -c 'cd ~/.dotfiles && test/e2e/docker-e2e-test.zsh'
 ```
 
 ## In CI
@@ -73,7 +78,8 @@ repository. All output is in the log of the job.
   command after the name of the image has to start with a shell. The Ubuntu image has no Neovim,
   because installing one that is new enough is a job of `install.sh`
 - `complete_workflows.zsh` - the `--e2e` category of `test/runner.zsh`. It runs on this machine,
-  without Docker
+  without Docker: `symlinks.sh` sets up an empty home directory, and in a private tmux server
+  the linked zsh, Neovim and git edit a file, commit it and find it. Neovim has no plugins there
 
 The images contain everything in the checkout that `.dockerignore` at the top of the repository
 does not list. Add new kinds of private or generated files there as well as to `.gitignore`.

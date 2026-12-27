@@ -1,448 +1,128 @@
 #!/usr/bin/env zsh
-# End-to-End Tests: Complete Development Workflows
-# TEST_SIZE: large
-# Tests complete workflows from start to finish
+# A working day in a new home directory: symlinks.sh links the configuration, tmux starts with
+# it, and what is typed into the pane edits a file, commits it and searches for it.
+#
+# The tests in functional/ cover tmux, zsh, Neovim and git one at a time. Here they start each
+# other, each with the configuration that its link leads to. Neovim runs without plugins, so that
+# the test needs no network and is the same on every system.
 
-source "${TEST_DIR}/lib/framework.zsh"
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
-# Test complete development workflow
-test_complete_dev_workflow() {
-  log "TRACE" "Testing complete development workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Simulating full developer workflow"
+describe "A new home directory"
 
-  local workflow_dir=$(mktemp -d -t dev_workflow.XXXXXX)
-  cd "$workflow_dir"
+for tool in tmux nvim git; do
+  command -v "$tool" >/dev/null || skip_file "$tool is not installed"
+done
 
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Working in: $workflow_dir"
+new_tmux_sandbox
+trap stop_tmux_sandbox EXIT
 
-  # 1. Initialize a Git repository
-  log "TRACE" "Step 1: Initialize Git repository"
-  git init >/dev/null 2>&1
-  if [[ $? -ne 0 ]]; then
-    log "ERROR" "Failed to initialize Git repository"
-    cd - >/dev/null
-    rm -rf "$workflow_dir"
-    return 1
-  fi
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Git repository initialized"
+readonly NEW_HOME="${TEST_TMP_DIR:A}/new-home"
+readonly PROJECT="$NEW_HOME/project"
 
-  # 2. Create a project structure
-  log "TRACE" "Step 2: Create project structure"
-  mkdir -p src tests docs
-  echo "# Test Project" >README.md
-  echo "console.log('Hello World');" >src/index.js
-  echo "test('sample', () => {});" >tests/index.test.js
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Project structure created"
+# A clean environment, so that nothing the caller has set can satisfy a check. The directory
+# limit keeps git out of a repository around the home directory if the project has none.
+readonly -a NEW_ENV=(
+  env -i HOME="$NEW_HOME" PATH="$PATH" SHELL="${commands[zsh]}" TERM=xterm-256color
+  LANG=en_US.UTF-8 TMUX_TMPDIR="$TMUX_SANDBOX" TMUX_GUARD_LIVE="$TMUX_GUARD_LIVE"
+  DOTFILES_SKIP_ZINIT_INSTALL=1 GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$NEW_HOME"
+)
 
-  # 3. Test Neovim can edit files
-  log "TRACE" "Step 3: Edit files with Neovim"
-  # NOTE: don't pipe text into `nvim -es` and then `:r /dev/stdin` - in -es
-  # mode nvim reads its ex-commands FROM stdin, so the read races the
-  # script and appends nothing (broke outright on nvim 0.12.4). Append via
-  # a normal-mode command instead; no stdin involved.
-  nvim --headless +'normal GoAdded via Neovim' +'wq' README.md 2>/dev/null
+# Copy the repository into the new home directory and set it up. The links lead into the copy,
+# so nothing that runs here can change the checkout.
+set_up_new_home() {
+  local repo="$NEW_HOME/.dotfiles" output
+  mkdir -p "$repo" || return
+  cp -RL "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$repo/" || return
+  print 'return {}' >"$repo/src/neovim/plugins.lua"
+  output="$("${NEW_ENV[@]}" DOTFILES_SKIP_THEME_CACHE=1 \
+    zsh -f "$repo/src/setup/symlinks.sh" 2>&1 </dev/null)" \
+    || { fail "symlinks.sh failed: $output"; return 1; }
+  # There is no key here to sign commits with. symlinks.sh prints this way out.
+  "${NEW_ENV[@]}" git config --file "$NEW_HOME/.gitconfig.local" commit.gpgsign false
+}
 
-  if grep -q "Added via Neovim" README.md; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Neovim can edit files"
-  else
-    log "ERROR" "Neovim failed to edit file"
-    cd - >/dev/null
-    rm -rf "$workflow_dir"
-    return 1
-  fi
+# Start tmux as a user does, except that the socket is named. The pane runs a login shell, like
+# any other, which keeps the sandbox alive for the programs that it starts.
+start_session() {
+  (cd "$NEW_HOME" && "${NEW_ENV[@]}" tmux -S "${TMUX_SOCKET:?}" new-session -d -s day -x 100 -y 30 \
+    "exec 9>'$TMUX_SANDBOX/alive'; exec \"\$SHELL\" -l")
+}
 
-  # 4. Test Git operations
-  log "TRACE" "Step 4: Git operations"
-  git add . >/dev/null 2>&1
-  git commit -m "Initial commit" >/dev/null 2>&1
+screen() { sandbox_tmux capture-pane -p -t day; }
+type_text() { sandbox_tmux send-keys -t day -l -- "$1"; }
+press() { sandbox_tmux send-keys -t day "$@"; }
+enter_command() { type_text "$1" && press Enter; }
 
-  local commit_count=$(git rev-list --count HEAD 2>/dev/null)
-  if [[ "$commit_count" -eq 1 ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Git commit successful"
-  else
-    log "ERROR" "Git commit failed"
-  fi
+screen_shows() { [[ "$(screen)" == *"$1"* ]]; }
+format_is() { [[ "$(sandbox_tmux display-message -p -t day "$1")" == "$2" ]]; }
+last_commit_is() {
+  [[ "$("${NEW_ENV[@]}" git -C "$PROJECT" log -1 --format=%s 2>/dev/null)" == "$1" ]]
+}
 
-  # 5. Test script execution
-  log "TRACE" "Step 5: Script execution"
-  cat >test_script.sh <<'EOF'
-#!/usr/bin/env zsh
-echo "Script test OK"
-EOF
-  chmod +x test_script.sh
-
-  local script_output=$(./test_script.sh 2>&1)
-  if [[ "$script_output" == "Script test OK" ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Script execution works"
-  else
-    log "ERROR" "Script execution failed"
-  fi
-
-  # 6. Test searching with grep/rg
-  log "TRACE" "Step 6: File searching"
-  echo "searchable_content_xyz123" >>src/index.js
-
-  if grep -r "searchable_content_xyz123" . >/dev/null 2>&1; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "grep search works"
-  fi
-
-  if command -v rg >/dev/null 2>&1; then
-    if rg "searchable_content_xyz123" >/dev/null 2>&1; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "ripgrep search works"
+# Wait until a command succeeds. Usage: wait_for <what> <command> [argument]...
+wait_for() {
+  local what="$1"
+  local -i end=$((SECONDS + 10))
+  shift
+  until "$@"; do
+    if (( SECONDS >= end )); then
+      fail "No $what. The screen shows:"$'\n'"$(screen)"
+      return 1
     fi
-  fi
-
-  # Cleanup
-  cd - >/dev/null
-  rm -rf "$workflow_dir"
-
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Complete development workflow test passed"
-  return 0
+    sleep 0.05
+  done
 }
 
-# Test Python development workflow
-test_python_dev_workflow() {
-  log "TRACE" "Testing Python development workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setting up Python project"
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    log "INFO" "Python not installed, skipping"
-    return 77
-  fi
-
-  local project_dir=$(mktemp -d -t python_project.XXXXXX)
-  cd "$project_dir"
-
-  # Create Python project
-  cat >main.py <<'EOF'
-def hello(name):
-  """Say hello."""
-  return f"Hello, {name}!"
-
-if __name__ == "__main__":
-  print(hello("World"))
-EOF
-
-  cat >test_main.py <<'EOF'
-import main
-
-def test_hello():
-  assert main.hello("Test") == "Hello, Test!"
-EOF
-
-  # Test Python execution
-  local output=$(python3 main.py 2>&1)
-  if [[ "$output" == "Hello, World!" ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Python script executes correctly"
-  else
-    log "ERROR" "Python execution failed: $output"
-  fi
-
-  # Test Neovim Python editing
-  local nvim_test=$(nvim --headless +'py3 print("nvim_python_ok")' +'qa!' 2>&1)
-  if [[ "$nvim_test" == *"nvim_python_ok"* ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Neovim Python support works"
-  else
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "Neovim Python support not configured"
-  fi
-
-  # Test formatting with black/ruff if available
-  if command -v ruff >/dev/null 2>&1; then
-    ruff format main.py >/dev/null 2>&1
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Ruff formatter works"
-  elif command -v black >/dev/null 2>&1; then
-    black main.py >/dev/null 2>&1
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Black formatter works"
-  fi
-
-  # Cleanup
-  cd - >/dev/null
-  rm -rf "$project_dir"
-
-  return 0
+# Leave insert mode, which moves the cursor to the left. A key that follows Escape at once would
+# be read as Alt with that key.
+leave_insert_mode() {
+  local -i column="$(sandbox_tmux display-message -p -t day '#{cursor_x}')"
+  press Escape
+  wait_for "normal mode" format_is '#{cursor_x}' $((column - 1))
 }
 
-# Test web development workflow
-test_web_dev_workflow() {
-  log "TRACE" "Testing web development workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setting up web project"
+test_edit_commit_and_search_in_tmux() {
+  set_up_new_home || return
+  start_session || { fail "tmux did not start"; return; }
+  assert_equals "$(sandbox_tmux show-options -gv prefix)" C-a "tmux runs without ~/.tmux.conf"
 
-  local project_dir=$(mktemp -d -t web_project.XXXXXX)
-  cd "$project_dir"
+  enter_command 'mkdir project && cd project && git init -q && print "in ${PWD:t}: $EDITOR"'
+  wait_for "new repository" screen_shows "in project: nvim" || return
 
-  # Create basic web files
-  cat >index.html <<'EOF'
-<!DOCTYPE html>
-<html>
-<head>
-  <title>Test Page</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
-  <h1>Hello World</h1>
-  <script src="script.js"></script>
-</body>
-</html>
-EOF
+  # Only the configuration makes Ctrl-S save the file.
+  enter_command 'nvim notes.txt'
+  wait_for "Neovim" format_is '#{pane_current_command}' nvim || return
+  type_text 'iWritten in Neovim'
+  wait_for "typed text" screen_shows "Written in Neovim" || return
+  press C-s
+  wait_for "saved file" test -s "$PROJECT/notes.txt" || return
+  assert_equals "$(<"$PROJECT/notes.txt")" "Written in Neovim"
+  leave_insert_mode || return
+  enter_command ':quit'
+  wait_for "prompt" format_is '#{pane_current_command}' zsh || return
 
-  cat >style.css <<'EOF'
-body {
-  font-family: Arial, sans-serif;
-  margin: 0;
-  padding: 20px;
-}
-h1 {
-  color: #333;
-}
-EOF
+  # The message is written in the editor of ~/.gitconfig, which starts with ~/.gitmessage.
+  enter_command 'gaa && gc'
+  wait_for "commit template" screen_shows "# <type>(<scope>): <subject>" || return
+  type_text 'idocs: add notes'
+  wait_for "typed message" screen_shows "docs: add notes" || return
+  leave_insert_mode || return
+  enter_command ':wq'
+  wait_for "commit" last_commit_is "docs: add notes" || return
+  assert_equals "$("${NEW_ENV[@]}" git -C "$PROJECT" show --format= --name-only)" notes.txt
 
-  cat >script.js <<'EOF'
-console.log('Page loaded');
-document.addEventListener('DOMContentLoaded', () => {
-  console.log('DOM ready');
-});
-EOF
-
-  # Test HTML validation
-  if command -v tidy >/dev/null 2>&1; then
-    tidy -q -e index.html 2>/dev/null
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "HTML validation available"
+  if command -v rg >/dev/null; then
+    # ~/.ripgreprc lets this find what is written with capitals, and in hidden files.
+    enter_command 'mv notes.txt .notes.txt && clear && rg "written in"'
+    wait_for "search result" screen_shows "1:Written in Neovim" || return
   fi
-
-  # Test CSS processing
-  if command -v prettier >/dev/null 2>&1; then
-    prettier --write style.css >/dev/null 2>&1
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Prettier formatting works"
-  fi
-
-  # Test JavaScript linting
-  if command -v eslint >/dev/null 2>&1; then
-    eslint script.js >/dev/null 2>&1 || true
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "ESLint available"
-  fi
-
-  # Test package.json creation
-  cat >package.json <<'EOF'
-{
-  "name": "test-project",
-  "version": "1.0.0",
-  "scripts": {
-  "test": "echo 'No tests'"
-  }
-}
-EOF
-
-  if command -v npm >/dev/null 2>&1; then
-    npm run test >/dev/null 2>&1
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "npm scripts work"
-  fi
-
-  # Cleanup
-  cd - >/dev/null
-  rm -rf "$project_dir"
-
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Web development workflow test passed"
-  return 0
 }
 
-# Test Docker workflow
-test_docker_workflow() {
-  log "TRACE" "Testing Docker workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking Docker setup"
-
-  if ! command -v docker >/dev/null 2>&1; then
-    log "INFO" "Docker not installed, skipping"
-    return 77
-  fi
-
-  # Check if Docker daemon is running
-  if ! docker info >/dev/null 2>&1; then
-    log "INFO" "Docker daemon not running, skipping"
-    return 77
-  fi
-
-  local project_dir=$(mktemp -d -t docker_project.XXXXXX)
-  cd "$project_dir"
-
-  # Create Dockerfile
-  cat >Dockerfile <<'EOF'
-FROM alpine:latest
-RUN echo "Docker test"
-CMD ["echo", "Container running"]
-EOF
-
-  # Create docker-compose.yml
-  cat >docker-compose.yml <<'EOF'
-version: '3'
-services:
-  test:
-  build: .
-  command: echo "Compose test"
-EOF
-
-  # Validate Dockerfile syntax
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Docker files created"
-
-  # Test docker-compose if available
-  if command -v docker-compose >/dev/null 2>&1; then
-    docker-compose config >/dev/null 2>&1
-    if [[ $? -eq 0 ]]; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "docker-compose configuration valid"
-    fi
-  fi
-
-  # Cleanup
-  cd - >/dev/null
-  rm -rf "$project_dir"
-
-  return 0
-}
-
-# Test tmux workflow
-test_tmux_workflow() {
-  log "TRACE" "Testing tmux workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Testing tmux session management"
-
-  if ! command -v tmux >/dev/null 2>&1; then
-    log "INFO" "tmux not installed, skipping"
-    return 77
-  fi
-
-  # Check if we're already in tmux
-  if [[ -n "$TMUX" ]]; then
-    log "INFO" "Already in tmux, skipping nested session test"
-    return 0
-  fi
-
-  # Create a test session
-  local session_name="test_session_$$"
-
-  # Start tmux session
-  tmux new-session -d -s "$session_name" 2>/dev/null
-  if [[ $? -eq 0 ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "tmux session created"
-
-    # Send commands to session
-    tmux send-keys -t "$session_name" "echo 'tmux test'" Enter
-    sleep 1
-
-    # Capture pane content
-    local content=$(tmux capture-pane -t "$session_name" -p 2>/dev/null)
-    if [[ "$content" == *"tmux test"* ]]; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "tmux command execution works"
-    fi
-
-    # Kill session
-    tmux kill-session -t "$session_name" 2>/dev/null
-  else
-    log "WARNING" "Could not create tmux session"
-  fi
-
-  return 0
-}
-
-# Test configuration reload workflow
-test_config_reload_workflow() {
-  log "TRACE" "Testing configuration reload workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Testing hot-reload of configurations"
-
-  # Test Neovim config reload
-  local nvim_reload=$(nvim --headless -c "source \$MYVIMRC" -c "echo 'reload_ok'" -c "qa!" 2>&1)
-  if [[ "$nvim_reload" == *"reload_ok"* ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Neovim config can be reloaded"
-  fi
-
-  # Test tmux config reload
-  if command -v tmux >/dev/null 2>&1; then
-    if [[ -f "$DOTFILES_DIR/src/tmux.conf" ]]; then
-      tmux source-file "$DOTFILES_DIR/src/tmux.conf" 2>/dev/null
-      if [[ $? -eq 0 ]]; then
-        [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "tmux config can be reloaded"
-      fi
-    fi
-  fi
-
-  return 0
-}
-
-# Test Git workflow with branches
-test_git_branch_workflow() {
-  log "TRACE" "Testing Git branching workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Testing Git branch operations"
-
-  local repo_dir=$(mktemp -d -t git_workflow.XXXXXX)
-  cd "$repo_dir"
-
-  # Initialize repo
-  git init >/dev/null 2>&1
-  echo "initial" >file.txt
-  git add . >/dev/null 2>&1
-  git commit -m "Initial commit" >/dev/null 2>&1
-
-  # Create and switch branch
-  git checkout -b feature/test >/dev/null 2>&1
-  echo "feature" >>file.txt
-  git add . >/dev/null 2>&1
-  git commit -m "Feature commit" >/dev/null 2>&1
-
-  # Switch back to main
-  git checkout main >/dev/null 2>&1 || git checkout master >/dev/null 2>&1
-
-  # Merge branch
-  git merge feature/test >/dev/null 2>&1
-
-  if grep -q "feature" file.txt; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Git branching workflow works"
-  else
-    log "ERROR" "Git merge failed"
-  fi
-
-  # Test Git aliases if configured
-  local git_aliases=$(git config --get-regexp alias 2>/dev/null | wc -l)
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Found $git_aliases Git aliases"
-
-  # Cleanup
-  cd - >/dev/null
-  rm -rf "$repo_dir"
-
-  return 0
-}
-
-# Test complete theme switching workflow
-test_theme_switching_workflow() {
-  log "TRACE" "Testing theme switching workflow"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Testing complete theme change across tools"
-
-  local theme_script="$DOTFILES_DIR/src/theme/switch-theme.sh"
-
-  if [[ ! -x "$theme_script" ]]; then
-    log "INFO" "Theme switcher not available, skipping"
-    return 77
-  fi
-
-  # Test dry-run
-  local dry_output=$("$theme_script" --dry-run dark 2>&1)
-  if [[ $? -eq 0 ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Theme switcher dry-run works"
-
-    # Check what it would change
-    if [[ "$dry_output" == *"alacritty"* ]]; then
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Would update Alacritty theme"
-    fi
-    if [[ "$dry_output" == *"tmux"* ]]; then
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Would update tmux theme"
-    fi
-    if [[ "$dry_output" == *"neovim"* ]] || [[ "$dry_output" == *"nvim"* ]]; then
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Would update Neovim theme"
-    fi
-  else
-    log "WARNING" "Theme switcher dry-run failed"
-  fi
-
-  return 0
-}
-
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
 run_test_functions
+stop_tmux_sandbox
+run_tests

@@ -15,18 +15,24 @@ readonly TIMEOUT="$(whence -p timeout || whence -p gtimeout)"
 mkdir -p "$BIN" "$IMAGE_REPO/test/e2e"
 ln -s "$TIMEOUT" "$BIN/timeout"
 # Runs the command of `docker run` right here. It is what follows the name of the image, as in
-# Docker when the image has no ENTRYPOINT, which is the case for both e2e images.
+# Docker when the image has no ENTRYPOINT, which is the case for both e2e images. The command
+# sees only the variables that -e passes on, and what the stand-in itself needs.
 cat >"$BIN/docker" <<'EOF'
 #!/usr/bin/env zsh
 print -r -- "$*" >>"$DOCKER_LOG"
 [[ $1 == run ]] || exit 0
-shift ${argv[(i)dotfiles-test:latest]}
-exec "${@//\/home\/testuser\/.dotfiles/$IMAGE_REPO}"
+variables=(PATH="$PATH" TEST_RESULT="${TEST_RESULT:-0}")
+while [[ $1 != dotfiles-test:latest ]]; do
+  [[ $1 == -e ]] && variables+=("$2")
+  shift
+done
+shift
+exec env -i "${variables[@]}" "${@//\/home\/testuser\/.dotfiles/$IMAGE_REPO}"
 EOF
 chmod +x "$BIN/docker"
 # The script in the container. It passes unless TEST_RESULT says otherwise.
-print 'print "tests are running"
-exit ${TEST_RESULT:-0}' >"$IMAGE_REPO/test/e2e/docker-e2e-test.zsh"
+print 'print "tests are running, CI=$CI E2E_TEST=$E2E_TEST"
+exit $TEST_RESULT' >"$IMAGE_REPO/test/e2e/docker-e2e-test.zsh"
 
 # Usage: run_e2e [option]... Sets OUT, RC, LOG_DIR and DOCKER_CALLS.
 run_e2e() {
@@ -40,11 +46,11 @@ run_e2e() {
 test_the_script_runs_in_the_container() {
   run_e2e
   assert_equals "$RC" 0 "$OUT"
-  assert_file_contains "$LOG_DIR/test.log" "tests are running"
+  assert_file_contains "$LOG_DIR/test.log" "tests are running, CI=true E2E_TEST=true"
 
   run_e2e --debug
   assert_equals "$RC" 0 "$OUT"
-  assert_contains "$OUT" "tests are running" "--debug shows the output"
+  assert_contains "$OUT" "tests are running, CI=true E2E_TEST=true" "--debug shows the output"
 }
 
 test_failed_tests_fail_the_run() {
