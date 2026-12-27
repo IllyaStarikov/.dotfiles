@@ -34,7 +34,9 @@
       "ca-certificates",
       "lua",
       "luajit",
-      "luarocks"
+      "luarocks",
+      "git-delta",
+      "gitleaks"
     ],
     "dev": [
       "pyenv",
@@ -59,14 +61,15 @@
       "git-quick-stats",
       "gnu-sed",
       "texlab",
-      "tree-sitter",
+      "tree-sitter-cli",
       "telnet",
       "unbound",
       "automake",
       "autoconf",
       "libtool",
       "pkgconf",
-      "lazygit"
+      "lazygit",
+      "fnm"
     ],
     "lsp": [
       "lua-language-server",
@@ -168,6 +171,10 @@
     "unzip",
     "python-pip"
   ],
+  "linux_optional": [
+    "git-delta",
+    "gitleaks"
+  ],
   "pip": {
     "required": [
       "pynvim>=0.6.0"
@@ -180,18 +187,16 @@
       "yapf",
       "autopep8",
       "isort",
-      "sqlformat",
+      "sqlparse",
       "cmake-format",
       "toml-sort",
-      "beautysh",
-      "xmlformatter"
+      "beautysh"
     ]
   },
   "npm": [
     "neovim",
     "eslint",
     "@fsouza/prettierd",
-    "lua-fmt",
     "@mermaid-js/mermaid-cli"
   ],
   "go": [

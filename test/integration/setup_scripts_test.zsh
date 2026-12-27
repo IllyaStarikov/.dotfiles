@@ -5,6 +5,12 @@
 
 source "${TEST_DIR}/lib/framework.zsh"
 
+# This file executes setup scripts, which work on $HOME.
+export HOME="$TEST_TMP_DIR/home"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"
+mkdir -p "$HOME"
+
 # Test setup script exists and is executable
 test_setup_script_exists() {
   log "TRACE" "Checking setup script existence and permissions"
@@ -49,12 +55,10 @@ test_symlinks_script() {
   fi
 
   # Test dry-run capability
-  local dry_run_output=$("$symlinks_script" --dry-run 2>&1)
-  if [[ $? -ne 0 ]]; then
-    log "WARNING" "Symlinks script dry-run failed"
-    [[ $VERBOSE -ge 1 ]] && echo "$dry_run_output" | while read -r line; do
-      log "DEBUG" "  $line"
-    done
+  local dry_run_output
+  if ! dry_run_output=$("$symlinks_script" --dry-run 2>&1); then
+    log "ERROR" "Symlinks script dry-run failed: $dry_run_output"
+    return 1
   fi
 
   [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Symlinks script validated"

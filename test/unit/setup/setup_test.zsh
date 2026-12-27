@@ -10,6 +10,11 @@ export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
 # Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
 
+# This file executes install.sh, which works on $HOME.
+export HOME="$TEST_TMP_DIR/home"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+mkdir -p "$HOME"
+
 describe "install.sh setup script"
 
 # Test: Script exists and is executable

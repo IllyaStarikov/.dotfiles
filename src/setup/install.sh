@@ -21,7 +21,8 @@
 #
 # OPTIONS:
 #   --skip-brew   - Skip Homebrew package installation
-#   --force-brew  - Force reinstall all Homebrew packages
+#   --force-brew  - Cancel an earlier --skip-brew
+#   --dry-run     - With --symlinks: show the links without creating them
 #   --verbose     - Show detailed output
 #   --help        - Display this help message
 #
@@ -47,7 +48,6 @@ set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
 readonly DOTFILES_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
-readonly LOG_FILE="$HOME/.dotfiles-setup-$(date +%Y%m%d_%H%M%S).log"
 
 # Load library (provides colors: $RED, $GREEN, $YELLOW, $BLUE, $MAGENTA, $CYAN, $NC)
 source "${DOTFILES_DIR}/src/lib/init.zsh"
@@ -55,15 +55,24 @@ source "${DOTFILES_DIR}/src/lib/init.zsh"
 # Load config library for reading JSON config files
 lib_load config 2>/dev/null || true
 
+# Running this script is the confirmation. Without this, `brew install` and `brew upgrade`
+# stop at a [y/n] prompt for every package that brings dependencies.
+export HOMEBREW_NO_ASK=1
+
 # Command line argument defaults
 # Initialize early to prevent undefined variable errors in strict mode
 INSTALL_MODE="full" # full, core, symlinks
 VERBOSE="${VERBOSE:-false}"
 SKIP_BREW_PACKAGES=""
+DRY_RUN=false
 
 # Process arguments
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    full | --full)
+      INSTALL_MODE="full"
+      shift
+      ;;
     core | --core)
       INSTALL_MODE="core"
       shift
@@ -74,6 +83,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-brew)
       SKIP_BREW_PACKAGES="true"
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=true
       shift
       ;;
     --verbose)
@@ -89,10 +102,12 @@ while [[ $# -gt 0 ]]; do
       echo "Usage: $0 [OPTIONS]"
       echo ""
       echo "Options:"
+      echo "  full, --full       Install everything (default)"
       echo "  core, --core       Install core packages only"
       echo "  symlinks, --symlinks  Create symlinks only"
       echo "  --skip-brew        Skip Homebrew package installation (for work machines)"
-      echo "  --force-brew       Force Homebrew packages even on work machines"
+      echo "  --force-brew       Cancel an earlier --skip-brew"
+      echo "  --dry-run          With symlinks: show the links without creating them"
       echo "  --verbose          Show detailed output (set -x)"
       echo "  --help, -h         Show this help message"
       echo ""
@@ -104,14 +119,24 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      # Support legacy positional argument
-      if [[ -z "$INSTALL_MODE" ]] || [[ "$INSTALL_MODE" == "full" ]]; then
-        INSTALL_MODE="$1"
-      fi
-      shift
+      # Nothing may be logged or changed before the arguments are known to be good.
+      print -ru2 -- "Unknown option: $1"
+      print -ru2 -- "Run '$0 --help' for usage information"
+      exit 2
       ;;
   esac
 done
+
+if [[ "$DRY_RUN" == true && "$INSTALL_MODE" != "symlinks" ]]; then
+  print -ru2 -- "--dry-run works only with --symlinks: '$INSTALL_MODE' would install packages"
+  exit 2
+fi
+
+if [[ "$DRY_RUN" == true ]]; then
+  readonly LOG_FILE=/dev/null
+else
+  readonly LOG_FILE="$HOME/.dotfiles-setup-$(date +%Y%m%d_%H%M%S).log"
+fi
 
 # Logging utilities
 # Provide consistent output format with timestamps and color coding
@@ -130,6 +155,92 @@ success() { log "${GREEN}[✓]${NC}" "$@"; }
 warning() { log "${YELLOW}[⚠]${NC}" "$@"; }
 error() { log "${RED}[✗]${NC}" "$@" >&2; }
 progress() { log "${CYAN}[➜]${NC}" "$@"; }
+
+# Run a command with a time limit. macOS has no `timeout`: it comes with coreutils, which
+# this script installs, so without it the command runs unlimited instead of failing.
+# Usage: run_with_timeout <seconds> <command> [args...]
+run_with_timeout() {
+  local limit="$1"
+  shift
+  if command -v timeout &>/dev/null; then
+    timeout "$limit" "$@"
+  elif command -v gtimeout &>/dev/null; then
+    gtimeout "$limit" "$@"
+  else
+    "$@"
+  fi
+}
+
+# Names of what could not be installed, for the summary at the end
+typeset -ga FAILED_ITEMS=()
+
+# Installed Homebrew packages by kind (formula, cask), read once by install_brew_packages
+typeset -gA BREW_INSTALLED=()
+
+# Warn that an optional item was not installed and remember it for the summary.
+# Usage: report_failure <name> [reason]
+report_failure() {
+  local reason="${2:-installation failed}"
+  # log() expands backslashes
+  warning "✗ $1: ${reason//\\/\\\\}"
+  FAILED_ITEMS+=("$1")
+}
+
+# Run a command with its output in the log file only. Returns its exit status, and sets
+# LAST_ERROR to its last error message, or else to its last line. Not for commands that ask
+# questions: they get no input. Call it in a condition, or `set -e` ends the script.
+# Usage: run_logged <command> [args...]
+run_logged() {
+  local start rc=0 line
+  LAST_ERROR=""
+  print -r -- "\$ $*" >>"$LOG_FILE"
+  start=$(wc -c <"$LOG_FILE")
+  "$@" </dev/null >>"$LOG_FILE" 2>&1 || rc=$?
+  (( rc == 0 )) && return 0
+
+  local error=""
+  for line in "${(@f)$(tail -c "+$(( start + 1 ))" "$LOG_FILE")}"; do
+    [[ -n "${line//[[:space:]]/}" ]] || continue
+    LAST_ERROR="$line"
+    # npm ends with "npm error A complete log of this run can be found in: ..."
+    [[ "$line" == *([Ee]rror|ERROR)*[^[:space:]]* && "$line" != *"complete log of this run"* ]] \
+      && error="$line"
+  done
+  LAST_ERROR="${error:-${LAST_ERROR:-exit status $rc}}"
+  return $rc
+}
+
+# Install Homebrew packages one at a time, so that one failure does not stop the rest.
+# Usage: install_brew_packages <formula|cask> <time limit in seconds, 0 for none> <name>...
+install_brew_packages() {
+  local kind="$1" limit="$2" pkg listing rc
+  shift 2
+  # One `brew list` for everything: asking about a single package takes half a second.
+  if [[ -z "${BREW_INSTALLED[$kind]:-}" ]]; then
+    listing=$(brew list "--$kind" -1 2>/dev/null) || listing=""
+    BREW_INSTALLED[$kind]=" ${listing//$'\n'/ } "
+  fi
+
+  for pkg in "$@"; do
+    if [[ "${BREW_INSTALLED[$kind]}" == *" $pkg "* ]]; then
+      info "✓ $pkg already installed"
+      continue
+    fi
+    info "Installing $pkg..."
+    local -a install=(brew install)
+    [[ "$kind" == cask ]] && install+=(--cask)
+    (( limit > 0 )) && install=(run_with_timeout "$limit" "${install[@]}")
+    rc=0
+    run_logged "${install[@]}" "$pkg" || rc=$?
+    if (( rc == 0 )); then
+      success "✓ $pkg installed successfully"
+    elif (( limit > 0 && rc == 124 )); then
+      report_failure "$pkg" "installation timed out (likely corporate network restrictions)"
+    else
+      report_failure "$pkg" "installation failed: $LAST_ERROR"
+    fi
+  done
+}
 
 # System detection utilities
 # Determine OS, architecture, and environment configuration
@@ -209,8 +320,8 @@ detect_system() {
 detect_work_environment() {
   IS_WORK_MACHINE=false
 
-  # Get current hostname
-  CURRENT_HOSTNAME=$(hostname -f 2>/dev/null || hostname)
+  # Arch does not install a hostname command by default
+  CURRENT_HOSTNAME=$(hostname -f 2>/dev/null) || CURRENT_HOSTNAME="${HOST:-unknown}"
 
   # Check for work machine using private dotfiles detection
   # Hostname patterns are stored in private dotfiles to avoid exposing work machine names
@@ -282,9 +393,12 @@ setup_homebrew() {
     if [[ ${#non_writable_dirs[@]} -gt 0 ]]; then
       warning "Detected non-writable Homebrew directories."
       info "Attempting to fix permissions with sudo. You may be prompted for your password."
-      sudo chown -R "$USER" "${non_writable_dirs[@]}"
-      chmod u+w "${non_writable_dirs[@]}"
-      success "Homebrew directory permissions fixed."
+      if sudo chown -R "$USER" "${non_writable_dirs[@]}" \
+        && chmod u+w "${non_writable_dirs[@]}"; then
+        success "Homebrew directory permissions fixed."
+      else
+        warning "Could not fix the permissions of: ${non_writable_dirs[*]}"
+      fi
     else
       success "Homebrew directory permissions are correct."
     fi
@@ -303,9 +417,9 @@ setup_homebrew() {
   if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
     local brew_update_timeout
     brew_update_timeout=$(get_config "timeouts.json" ".brew.update" "30")
-    timeout "$brew_update_timeout" brew update 2>/dev/null || info "Brew update skipped (timeout or restricted)"
+    run_with_timeout "$brew_update_timeout" brew update 2>/dev/null || info "Brew update skipped (timeout or restricted)"
   else
-    brew update
+    brew update || warning "brew update failed, continuing with the current package index"
   fi
   # Check if Homebrew architecture matches system architecture
   if ! command -v brew &>/dev/null; then
@@ -366,7 +480,7 @@ install_macos_packages() {
       "starship" "ripgrep" "fd" "bat" "eza" "fzf" "zoxide"
       "gh" "jq" "tree" "htop" "ranger" "wget" "curl" "gnupg" "pinentry-mac"
       "colordiff" "coreutils" "readline" "ncurses" "sqlite" "openssl@3"
-      "ca-certificates" "lua" "luajit" "luarocks"
+      "ca-certificates" "lua" "luajit" "luarocks" "git-delta" "gitleaks"
     )
   fi
 
@@ -375,8 +489,8 @@ install_macos_packages() {
       "pyenv" "pyenv-virtualenv" "node" "ruby" "rust" "rustup" "go"
       "openjdk" "julia" "cmake" "ninja" "llvm" "gcc" "colima" "lima"
       "cloc" "ctags" "dos2unix" "git-filter-repo" "git-quick-stats"
-      "gnu-sed" "texlab" "tree-sitter" "telnet" "unbound"
-      "automake" "autoconf" "libtool" "pkgconf" "lazygit"
+      "gnu-sed" "texlab" "tree-sitter-cli" "telnet" "unbound"
+      "automake" "autoconf" "libtool" "pkgconf" "lazygit" "fnm"
     )
   fi
 
@@ -395,176 +509,51 @@ install_macos_packages() {
     )
   fi
 
-  # Install based on mode
-  if [[ "$INSTALL_MODE" == "full" ]]; then
-    # Install packages one by one to continue on failures
-    info "Installing core packages..."
-    for pkg in "${core_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      else
-        # Apply timeouts and fallbacks for corporate environments
-        # Work machines often have proxy/firewall issues that cause hangs
-        if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
-          # Prefer pre-built bottles (fast, less likely to fail on corporate
-          # networks); fall back to building from source only if the bottle
-          # fetch fails.
-          local brew_install_timeout
-          brew_install_timeout=$(get_config "timeouts.json" ".brew.install" "60")
-          # `&& exit_code=0 || exit_code=$?` keeps set -e from aborting the
-          # whole install when one formula fails (the elaborate handling
-          # below was dead code otherwise).
-          output=$(timeout "$brew_install_timeout" brew install "$pkg" 2>&1 || timeout "$brew_install_timeout" brew install --build-from-source "$pkg" 2>&1) && exit_code=0 || exit_code=$?
-        else
-          output=$(brew install "$pkg" 2>&1) && exit_code=0 || exit_code=$?
-        fi
-
-        # Provide detailed feedback based on installation results
-        # Different exit codes and output patterns indicate specific issues
-        if [[ $exit_code -eq 0 ]]; then
-          success "✓ $pkg installed successfully"
-        elif [[ $exit_code -eq 124 ]]; then
-          warning "✗ $pkg installation timed out (likely corporate network restrictions)"
-        elif echo "$output" | grep -q "already installed"; then
-          info "✓ $pkg already installed"
-        elif echo "$output" | grep -q "Rosetta 2\|no bottle available"; then
-          warning "✗ $pkg skipped (architecture/bottle compatibility issue)"
-        else
-          warning "✗ $pkg installation failed"
-          # Special handling for critical packages with alternative installation methods
-          if [[ "$pkg" == "starship" ]]; then
-            info "Homebrew failed for Starship, trying official installer..."
-            lib_load installer
-            if installer_run starship sh -- -y; then
-              success "✓ Starship installed via official installer"
-            else
-              error "✗ Starship installation failed completely"
-            fi
-          fi
-        fi
-      fi
-    done
-
-    info "Installing development packages..."
-    for pkg in "${dev_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      else
-        output=$(brew install "$pkg" 2>&1) && exit_code=0 || exit_code=$?
-        if [[ $exit_code -eq 0 ]]; then
-          success "✓ $pkg installed successfully"
-        elif echo "$output" | grep -q "already installed"; then
-          info "✓ $pkg already installed"
-        elif echo "$output" | grep -q "Rosetta 2"; then
-          warning "✗ $pkg skipped (architecture mismatch)"
-        else
-          warning "✗ $pkg installation failed"
-        fi
-      fi
-    done
-
-    info "Installing language servers..."
-    for pkg in "${lsp_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      else
-        output=$(brew install "$pkg" 2>&1) && exit_code=0 || exit_code=$?
-        if [[ $exit_code -eq 0 ]]; then
-          success "✓ $pkg installed successfully"
-        elif echo "$output" | grep -q "already installed"; then
-          info "✓ $pkg already installed"
-        elif echo "$output" | grep -q "Rosetta 2"; then
-          warning "✗ $pkg skipped (architecture mismatch)"
-        else
-          warning "✗ $pkg installation failed"
-        fi
-      fi
-    done
-
-    info "Installing code formatters and linters..."
-    for pkg in "${formatter_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      else
-        output=$(brew install "$pkg" 2>&1) && exit_code=0 || exit_code=$?
-        if [[ $exit_code -eq 0 ]]; then
-          success "✓ $pkg installed successfully"
-        elif echo "$output" | grep -q "already installed"; then
-          info "✓ $pkg already installed"
-        else
-          warning "✗ $pkg installation failed"
-        fi
-      fi
-    done
-
-    # Load fonts, GUI apps, and extras from config if available
-    local -a font_packages gui_packages extra_packages
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array font_packages "packages.json" ".brew.fonts"
-      load_config_array gui_packages "packages.json" ".brew.gui"
-      load_config_array extra_packages "packages.json" ".brew.extras"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#font_packages[@]} -eq 0 ]]; then
-      font_packages=("font-jetbrains-mono-nerd-font" "font-hack-nerd-font" "font-ibm-plex-mono")
-    fi
-    if [[ ${#gui_packages[@]} -eq 0 ]]; then
-      gui_packages=("wezterm" "raycast" "amethyst")
-    fi
-    if [[ ${#extra_packages[@]} -eq 0 ]]; then
-      extra_packages=(
-        "cmatrix" "cowsay" "figlet" "fastfetch"
-        "ffmpeg" "imagemagick" "yt-dlp" "tesseract"
-      )
-    fi
-
-    # Nerd Fonts (check if already installed first)
-    info "Installing Nerd Fonts..."
-    for font in "${font_packages[@]}"; do
-      if brew list --cask "$font" &>/dev/null; then
-        info "✓ $font already installed"
-      elif brew install --cask "$font" 2>/dev/null; then
-        success "✓ $font installed successfully"
-      else
-        warning "✗ $font installation failed"
-      fi
-    done
-
-    # GUI Applications (check if already installed first)
-    info "Installing GUI applications..."
-    for app in "${gui_packages[@]}"; do
-      if brew list --cask "$app" &>/dev/null; then
-        info "✓ $app already installed"
-      elif brew install --cask "$app" 2>/dev/null; then
-        success "✓ $app installed successfully"
-      else
-        warning "✗ $app installation failed"
-      fi
-    done
-    info "Installing extra tools..."
-    for pkg in "${extra_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      elif brew install "$pkg" 2>/dev/null; then
-        success "✓ $pkg installed successfully"
-      else
-        warning "✗ $pkg installation failed"
-      fi
-    done
-  else
-    info "Installing core packages only..."
-    for pkg in "${core_packages[@]}"; do
-      if brew list --formula "$pkg" &>/dev/null; then
-        info "✓ $pkg already installed"
-      elif brew install "$pkg" 2>/dev/null; then
-        success "✓ $pkg installed successfully"
-      else
-        warning "✗ $pkg installation failed"
-      fi
-    done
+  # On a work machine, proxies and firewalls can make a download hang. The limit covers a
+  # package and all its dependencies.
+  local time_limit=0
+  if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
+    time_limit=$(get_config "timeouts.json" ".brew.install" "600")
   fi
+
+  info "Installing core packages..."
+  install_brew_packages formula "$time_limit" "${core_packages[@]}"
+  info "Installing development packages..."
+  install_brew_packages formula 0 "${dev_packages[@]}"
+  info "Installing language servers..."
+  install_brew_packages formula 0 "${lsp_packages[@]}"
+  info "Installing code formatters and linters..."
+  install_brew_packages formula 0 "${formatter_packages[@]}"
+
+  # Load fonts, GUI apps, and extras from config if available
+  local -a font_packages gui_packages extra_packages
+
+  if has_config "packages.json" 2>/dev/null; then
+    load_config_array font_packages "packages.json" ".brew.fonts"
+    load_config_array gui_packages "packages.json" ".brew.gui"
+    load_config_array extra_packages "packages.json" ".brew.extras"
+  fi
+
+  # Fallback to hardcoded if config loading failed
+  if [[ ${#font_packages[@]} -eq 0 ]]; then
+    font_packages=("font-jetbrains-mono-nerd-font" "font-hack-nerd-font" "font-ibm-plex-mono")
+  fi
+  if [[ ${#gui_packages[@]} -eq 0 ]]; then
+    gui_packages=("wezterm" "raycast" "amethyst")
+  fi
+  if [[ ${#extra_packages[@]} -eq 0 ]]; then
+    extra_packages=(
+      "cmatrix" "cowsay" "figlet" "fastfetch"
+      "ffmpeg" "imagemagick" "yt-dlp" "tesseract"
+    )
+  fi
+
+  info "Installing Nerd Fonts..."
+  install_brew_packages cask 0 "${font_packages[@]}"
+  info "Installing GUI applications..."
+  install_brew_packages cask 0 "${gui_packages[@]}"
+  info "Installing extra tools..."
+  install_brew_packages formula 0 "${extra_packages[@]}"
 
   success "Package installation complete"
 
@@ -575,13 +564,14 @@ install_macos_packages() {
   elif ! command -v starship &>/dev/null; then
     info "Installing Starship via official installer..."
     lib_load installer
-    installer_run starship sh -- -y || {
-      warning "Starship installation failed, trying alternative method..."
-      # Try cargo if available
-      if command -v cargo &>/dev/null; then
-        cargo install starship --locked || warning "Could not install Starship"
-      fi
-    }
+    if installer_run starship sh -- -y \
+      || { command -v cargo &>/dev/null && cargo install starship --locked; }; then
+      # Homebrew may have failed to install it above
+      FAILED_ITEMS=(${FAILED_ITEMS:#starship})
+      success "✓ Starship installed"
+    elif (( ! ${FAILED_ITEMS[(Ie)starship]} )); then
+      report_failure starship
+    fi
   else
     success "Starship already installed"
   fi
@@ -612,7 +602,7 @@ setup_macos() {
             bool) defaults write "$domain" "$key" -bool "$value" ;;
             string) defaults write "$domain" "$key" -string "$value" ;;
             float) defaults write "$domain" "$key" -float "$value" ;;
-          esac
+          esac || warning "Could not set $domain $key"
         done
       done
     else
@@ -636,16 +626,131 @@ setup_macos() {
 # Linux-specific setup functions
 # Support multiple distributions with appropriate package managers
 
+# Install packages with the distribution's package manager.
+linux_install() {
+  case "$PKG_MANAGER" in
+    apt) sudo apt-get install -y "$@" ;;
+    dnf | yum) sudo dnf install -y "$@" ;;
+    pacman) sudo pacman -S --noconfirm "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Debian and Ubuntu install fd as `fdfind` and bat as `batcat`. The shell config and the
+# scripts here use the upstream names.
+link_debian_command_names() {
+  local name debian_name
+  for name debian_name in fd fdfind bat batcat; do
+    command -v "$name" &>/dev/null && continue
+    command -v "$debian_name" &>/dev/null || continue
+    mkdir -p "$HOME/.local/bin"
+    if ln -sf "$(command -v "$debian_name")" "$HOME/.local/bin/$name"; then
+      success "Linked $name to $debian_name"
+    else
+      warning "Could not link $name to $debian_name"
+    fi
+  done
+}
+
+# Print the version of a Neovim binary as "major.minor.patch". Fails if it does not run.
+nvim_version() {
+  local output
+  output=$("$1" --version 2>/dev/null) || return 1
+  [[ "$output" =~ 'NVIM v([0-9]+\.[0-9]+\.[0-9]+)' ]] || return 1
+  print -r -- "${match[1]}"
+}
+
+# True if the first version is the second or newer.
+version_at_least() {
+  autoload -Uz is-at-least
+  is-at-least "$2" "$1"
+}
+
+# Most distributions package a Neovim that is too old for this config. If so, install the
+# official release under ~/.local. Never fails: the rest of the setup works without it.
+ensure_linux_neovim() {
+  local minimum current=""
+  minimum=$(get_config "urls.json" ".releases.neovim.minimum" "0.12")
+  current=$(nvim_version nvim) || current=""
+  if [[ -n "$current" ]] && version_at_least "$current" "$minimum"; then
+    success "Neovim $current is recent enough"
+    return 0
+  fi
+
+  info "Neovim ${current:-is missing}, this config needs $minimum or newer"
+  if install_neovim_release "$minimum"; then
+    success "Neovim $(nvim_version nvim) installed in $HOME/.local"
+  else
+    FAILED_ITEMS+=(Neovim)
+    warning "Neovim $minimum or newer is not installed, so the Neovim config will not work"
+    warning "Install it from https://github.com/neovim/neovim/releases"
+  fi
+}
+
+# Download the pinned Neovim release, verify it and link it as ~/.local/bin/nvim.
+# Usage: install_neovim_release <minimum version>
+install_neovim_release() {
+  local minimum="$1" arch version url sha link="$HOME/.local/bin/nvim"
+  case "$ARCH" in
+    x86_64 | amd64) arch="x86_64" ;;
+    aarch64 | arm64) arch="arm64" ;;
+    *)
+      warning "There is no Neovim release for $ARCH"
+      return 1
+      ;;
+  esac
+
+  version=$(get_config "urls.json" ".releases.neovim.version")
+  url=$(get_config "urls.json" ".releases.neovim.linux_${arch}")
+  sha=$(get_config "urls.json" ".releases.neovim.linux_${arch}_sha256")
+  if [[ -z "$version" || -z "$url" || -z "$sha" ]]; then
+    warning "Could not read the Neovim release from config/urls.json (is jq installed?)"
+    return 1
+  fi
+  if [[ -e "$link" && ! -L "$link" ]]; then
+    warning "$link is not a symlink, leaving it alone"
+    return 1
+  fi
+
+  lib_load installer
+  local tmp target="$HOME/.local/opt/nvim-$version" installed=""
+  tmp=$(mktemp -d) || return 1
+  info "Downloading Neovim $version..."
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 \
+    -o "$tmp/nvim.tar.gz" "$url" \
+    && _installer_verify_sha "$tmp/nvim.tar.gz" "$sha" \
+    && mkdir "$tmp/nvim" \
+    && tar -xzf "$tmp/nvim.tar.gz" -C "$tmp/nvim" --strip-components=1; then
+    # A release built for a newer glibc unpacks but does not run.
+    installed=$(nvim_version "$tmp/nvim/bin/nvim") || installed=""
+  fi
+  if [[ -z "$installed" ]] || ! version_at_least "$installed" "$minimum"; then
+    rm -rf "$tmp"
+    warning "The Neovim $version release could not be downloaded, verified or started"
+    return 1
+  fi
+
+  mkdir -p "${target:h}" "${link:h}" \
+    && rm -rf "$target" \
+    && mv "$tmp/nvim" "$target" \
+    && ln -sfn "$target/bin/nvim" "$link" || {
+    rm -rf "$tmp"
+    return 1
+  }
+  rm -rf "$tmp"
+  rehash
+}
+
 install_linux_packages() {
   progress "Installing packages for Linux..."
 
-  # Update package manager
+  # Update package manager. A stale package list or an unreachable mirror is no reason to stop.
   case "$PKG_MANAGER" in
     apt) sudo apt-get update ;;
     dnf | yum) sudo dnf upgrade -y ;;
     pacman) sudo pacman -Syu --noconfirm ;;
     *) warning "Cannot update unknown package manager" ;;
-  esac
+  esac || warning "Could not update the package lists, continuing"
 
   # Core packages (varies by distro) - load from config if available
   local -a packages
@@ -692,24 +797,34 @@ install_linux_packages() {
   # Install packages
   if [[ ${#packages[@]} -gt 0 ]]; then
     info "Installing packages: ${packages[*]}"
-    # Install all packages at once, properly handling the command
-    case "$PKG_MANAGER" in
-      apt)
-        sudo apt-get install -y "${packages[@]}" || warning "Some packages failed to install"
-        ;;
-      dnf | yum)
-        sudo dnf install -y "${packages[@]}" || warning "Some packages failed to install"
-        ;;
-      pacman)
-        sudo pacman -S --noconfirm "${packages[@]}" || warning "Some packages failed to install"
-        ;;
-    esac
+    linux_install "${packages[@]}" \
+      || report_failure "$PKG_MANAGER packages" "some packages failed to install"
   fi
+
+  # Not every supported release has these. One unknown name fails the whole transaction,
+  # so each gets its own.
+  local -a optional_packages
+  load_config_array optional_packages "packages.json" ".linux_optional"
+  if [[ ${#optional_packages[@]} -eq 0 ]]; then
+    optional_packages=("git-delta" "gitleaks")
+  fi
+  local pkg
+  for pkg in "${optional_packages[@]}"; do
+    linux_install "$pkg" || {
+      FAILED_ITEMS+=("$pkg")
+      warning "$pkg is not available from $PKG_MANAGER, skipping"
+    }
+  done
+
+  # The commands installed below go here, and a fresh login shell may not have it yet.
+  export PATH="$HOME/.local/bin:$PATH"
+  link_debian_command_names
+  ensure_linux_neovim
 
   # Install Starship
   if [[ -z "${SKIP_STARSHIP:-}" ]] && ! command -v starship &>/dev/null; then
     lib_load installer
-    installer_run starship sh -- -y
+    installer_run starship sh -- -y || report_failure starship
   fi
 
   # Install lazygit
@@ -726,7 +841,7 @@ install_linux_packages() {
         LAZYGIT_VERSION=$(curl -sf "$lazygit_api_url" | jq -r '.tag_name' | sed 's/v//') \
           || LAZYGIT_VERSION=""
         if [[ -z "$LAZYGIT_VERSION" || "$LAZYGIT_VERSION" == "null" ]]; then
-          warning "Could not fetch lazygit version (GitHub API rate limit?), skipping"
+          report_failure lazygit "could not fetch its version (GitHub API rate limit?)"
         else
           # Match the lazygit release asset for the current architecture so
           # ARM Linux doesn't silently get an x86_64 binary.
@@ -746,7 +861,7 @@ install_linux_packages() {
             success "lazygit installed"
           else
             rm -f lazygit lazygit.tar.gz
-            warning "Failed to install lazygit from GitHub releases (network issue?), skipping"
+            report_failure lazygit "could not download or install the GitHub release"
           fi
         fi
         ;;
@@ -755,7 +870,7 @@ install_linux_packages() {
         if sudo dnf copr enable atim/lazygit -y && sudo dnf install -y lazygit; then
           success "lazygit installed"
         else
-          warning "Failed to install lazygit via dnf, skipping"
+          report_failure lazygit
         fi
         ;;
       pacman)
@@ -763,7 +878,7 @@ install_linux_packages() {
         if sudo pacman -S --noconfirm lazygit; then
           success "lazygit installed"
         else
-          warning "Failed to install lazygit via pacman, skipping"
+          report_failure lazygit
         fi
         ;;
       *)
@@ -783,20 +898,22 @@ install_linux_packages() {
         apt)
           # For Ubuntu/Debian - using cargo for latest version
           if command -v cargo &>/dev/null; then
-            sudo apt-get install -y cmake pkg-config libfreetype6-dev libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev python3
-            cargo install alacritty || warning "Failed to install Alacritty via cargo"
+            sudo apt-get install -y cmake pkg-config libfreetype6-dev libfontconfig1-dev \
+              libxcb-xfixes0-dev libxkbcommon-dev python3 \
+              && cargo install alacritty \
+              || report_failure Alacritty
           else
             # Try snap as fallback
-            sudo snap install alacritty --classic 2>/dev/null || warning "Failed to install Alacritty"
+            sudo snap install alacritty --classic 2>/dev/null || report_failure Alacritty
           fi
           ;;
         dnf | yum)
           # For Fedora/RHEL
-          sudo dnf install -y alacritty || warning "Failed to install Alacritty"
+          sudo dnf install -y alacritty || report_failure Alacritty
           ;;
         pacman)
           # For Arch Linux
-          sudo pacman -S --noconfirm alacritty || warning "Failed to install Alacritty"
+          sudo pacman -S --noconfirm alacritty || report_failure Alacritty
           ;;
         *)
           warning "Cannot install Alacritty for unknown package manager"
@@ -815,24 +932,33 @@ install_linux_packages() {
           local wezterm_key_url wezterm_repo_url
           wezterm_key_url=$(get_config "urls.json" ".repositories.wezterm_apt_key" "https://apt.fury.io/wez/gpg.key")
           wezterm_repo_url=$(get_config "urls.json" ".repositories.wezterm_apt_repo" "https://apt.fury.io/wez/")
-          curl -fsSL "$wezterm_key_url" | sudo gpg --yes --dearmor -o /usr/share/keyrings/wezterm-fury.gpg
-          echo "deb [signed-by=/usr/share/keyrings/wezterm-fury.gpg] ${wezterm_repo_url} * *" | sudo tee /etc/apt/sources.list.d/wezterm.list
-          sudo apt update
-          sudo apt install -y wezterm || warning "Failed to install WezTerm"
+          if curl -fsSL "$wezterm_key_url" \
+            | sudo gpg --yes --dearmor -o /usr/share/keyrings/wezterm-fury.gpg \
+            && echo "deb [signed-by=/usr/share/keyrings/wezterm-fury.gpg] ${wezterm_repo_url} * *" \
+            | sudo tee /etc/apt/sources.list.d/wezterm.list >/dev/null \
+            && sudo apt-get update \
+            && sudo apt-get install -y wezterm; then
+            success "WezTerm installed"
+          else
+            # Without its key the repository makes every later `apt-get update` fail
+            sudo rm -f /etc/apt/sources.list.d/wezterm.list || true
+            report_failure WezTerm
+          fi
           ;;
         dnf | yum)
           # For Fedora/RHEL
-          sudo dnf copr enable -y wezfurlong/wezterm-nightly
-          sudo dnf install -y wezterm || warning "Failed to install WezTerm"
+          sudo dnf copr enable -y wezfurlong/wezterm-nightly \
+            && sudo dnf install -y wezterm \
+            || report_failure WezTerm
           ;;
         pacman)
           # For Arch Linux
           sudo pacman -S --noconfirm wezterm || {
             # Try AUR if not in official repos
             if command -v yay &>/dev/null; then
-              yay -S --noconfirm wezterm || warning "Failed to install WezTerm"
+              yay -S --noconfirm wezterm || report_failure WezTerm
             else
-              warning "WezTerm not in official repos, install from AUR"
+              report_failure WezTerm "not in the official repositories, install it from the AUR"
             fi
           }
           ;;
@@ -851,8 +977,10 @@ install_linux_packages() {
   # Install Rust
   if ! command -v rustup &>/dev/null && [[ "$INSTALL_MODE" == "full" ]]; then
     lib_load installer
-    installer_run rust sh -- -y
-    source "$HOME/.cargo/env"
+    installer_run rust sh -- -y || report_failure Rust
+    if [[ -f "$HOME/.cargo/env" ]]; then
+      source "$HOME/.cargo/env"
+    fi
   fi
 
   # Ensure rustfmt is installed (comes with rustup but make sure it's available)
@@ -864,7 +992,7 @@ install_linux_packages() {
   if command -v cargo &>/dev/null; then
     if ! command -v tree-sitter &>/dev/null; then
       info "Installing tree-sitter CLI..."
-      cargo install tree-sitter-cli || warning "Failed to install tree-sitter CLI"
+      cargo install tree-sitter-cli || report_failure "tree-sitter CLI"
     else
       success "tree-sitter CLI already installed"
     fi
@@ -888,41 +1016,109 @@ setup_linux() {
 # Common functionality for shell, languages, and development tools
 
 setup_shell() {
-  progress "Setting up Zsh and Zinit..."
+  progress "Setting up Zsh..."
 
-  # Install Zsh if needed
-  if ! command -v zsh &>/dev/null; then
-    if [[ "$OS" == "macos" ]]; then
-      brew install zsh
-    else
-      case "$PKG_MANAGER" in
-        apt) sudo apt-get install -y zsh ;;
-        dnf | yum) sudo dnf install -y zsh ;;
-        pacman) sudo pacman -S --noconfirm zsh ;;
-        *) warning "Cannot install zsh with unknown package manager" ;;
-      esac
+  if [[ "${SHELL:-}" != *zsh* ]]; then
+    set_login_shell
+  fi
+
+  # zshrc clones Zinit when the first interactive shell starts. Zinit's own installer would
+  # also append its loader to ~/.zshrc, which is a link into this repository.
+}
+
+# Make zsh the login shell. A wrong path here would lock the user out of new terminals, so
+# use only a zsh that runs and that the system accepts as a login shell.
+set_login_shell() {
+  local zsh_path=/bin/zsh
+  if [[ "$OS" != "macos" ]]; then
+    zsh_path=$(command -v zsh) || zsh_path=""
+  fi
+  if [[ ! -x "$zsh_path" ]] || ! grep -qxF -- "$zsh_path" /etc/shells; then
+    warning "Not changing the login shell: '$zsh_path' is not listed in /etc/shells"
+    return 0
+  fi
+
+  info "Setting $zsh_path as the login shell..."
+  chsh -s "$zsh_path" \
+    || warning "Could not change the login shell. Run this yourself: chsh -s $zsh_path"
+}
+
+# Print the newest installed pyenv Python that is 3.10 or later. Prints nothing without one.
+newest_pyenv_python() {
+  local -a versions
+  versions=(${(f)"$(pyenv versions --bare 2>/dev/null)"})
+  # Plain versions only, not virtualenvs such as 3.13.6/envs/x
+  versions=(${(M)versions:#3.<10->.<->})
+  versions=(${(On)versions})
+  print -r -- "${versions[1]:-}"
+}
+
+# Make sure `python3` is a recent one, without changing a version the user has chosen.
+setup_pyenv_python() {
+  local current chosen series system_version
+  current=$(pyenv global 2>/dev/null) || current=""
+  current="${current%%$'\n'*}"
+  if [[ -n "$current" && "$current" != "system" ]]; then
+    info "pyenv already uses Python $current, leaving it alone"
+    return 0
+  fi
+
+  chosen=$(newest_pyenv_python)
+  if [[ -n "$chosen" ]]; then
+    info "Found existing Python $chosen, using it"
+    pyenv global "$chosen" || report_failure "Python $chosen" "could not make it the default"
+    return 0
+  fi
+
+  if command -v python3 &>/dev/null; then
+    system_version=$(python3 --version 2>/dev/null) || system_version=""
+    if [[ "${system_version#Python }" == 3.<10->* ]]; then
+      info "System $system_version is sufficient, using it"
+      return 0
     fi
   fi
 
-  # Set Zsh as default shell
-  if [[ "$SHELL" != *"zsh"* ]]; then
-    info "Setting Zsh as default shell..."
-    if [[ "$OS" == "macos" ]]; then
-      sudo dscl . -create /Users/$USER UserShell /usr/local/bin/zsh 2>/dev/null \
-        || sudo dscl . -create /Users/$USER UserShell /opt/homebrew/bin/zsh 2>/dev/null \
-        || chsh -s $(which zsh)
-    else
-      chsh -s $(which zsh)
+  warning "No suitable Python found, will attempt installation"
+  info "Press Ctrl+C within 5 seconds to skip Python installation..."
+  sleep 5
+
+  # Update pyenv to ensure latest Python versions are available
+  # Corporate firewalls may block updates, so continue on failure
+  info "Updating pyenv to get latest Python versions..."
+  brew update && brew upgrade pyenv 2>/dev/null || true
+
+  local -a available matches
+  available=(${(f)"$(pyenv install --list 2>/dev/null)"})
+  available=(${available//[[:space:]]/})
+  for series in \
+    "$(get_config "timeouts.json" ".versions.python_preferred" "3.13")" \
+    "$(get_config "timeouts.json" ".versions.python_fallback" "3.12")"; do
+    matches=(${(M)available:#${series}.<->})
+    matches=(${(On)matches})
+    chosen="${matches[1]:-}"
+    [[ -n "$chosen" ]] && break
+  done
+
+  if [[ -n "$chosen" ]]; then
+    info "Installing Python $chosen (this may take 5-10 minutes)..."
+    warning "Python is being compiled from source. This is normal but can be slow."
+    info "To speed up future installs, consider using python-build with precompiled binaries"
+
+    # Compilation can hang on corporate networks or fail due to security restrictions,
+    # so limit it and show its progress.
+    local python_install_timeout
+    python_install_timeout=$(get_config "timeouts.json" ".python.install" "600")
+    if run_with_timeout "$python_install_timeout" pyenv install -v "$chosen" \
+      && pyenv global "$chosen"; then
+      success "Python $chosen configured"
+      return 0
     fi
   fi
 
-  # Install Zinit
-  if [[ ! -d "$HOME/.local/share/zinit/zinit.git" ]]; then
-    info "Installing Zinit..."
-    lib_load installer
-    installer_run zinit bash || warning "Zinit installer failed"
-  else
-    success "Zinit already installed"
+  report_failure "Python ${chosen:-3.10+}" "it could not be found, built or made the default"
+  info "This can happen due to corporate security or network issues"
+  if [[ -n "${system_version:-}" ]]; then
+    info "Using system Python $system_version"
   fi
 }
 
@@ -944,7 +1140,7 @@ setup_python() {
     # Install PyPy via Homebrew
     if [[ "$OS" == "macos" ]] && command -v brew &>/dev/null; then
       info "Installing PyPy3 via Homebrew..."
-      brew install pypy3 || warning "Failed to install PyPy3"
+      run_logged brew install pypy3 || report_failure PyPy3 "$LAST_ERROR"
 
       # Create python3 symlink to pypy3 for compatibility
       if command -v pypy3 &>/dev/null; then
@@ -966,102 +1162,8 @@ setup_python() {
   fi
 
   # Personal machine - use regular Python setup
-  if [[ "$OS" == "macos" ]]; then
-    if command -v pyenv &>/dev/null; then
-      # Check if we already have a good Python version installed
-      EXISTING_PYTHON=$(pyenv versions 2>/dev/null | grep -E "^[\*[:space:]]*3\.(1[0-9]|[2-9][0-9])" | head -1 | sed 's/^[* ]*//' | awk '{print $1}' || true)
-      if [[ -n "$EXISTING_PYTHON" ]]; then
-        info "Found existing Python $EXISTING_PYTHON, using it"
-        pyenv global "$EXISTING_PYTHON"
-        success "Python environment configured"
-        return 0
-      fi
-
-      # Check system Python version
-      if command -v python3 &>/dev/null; then
-        SYSTEM_PYTHON_VERSION=$(python3 --version | grep -oE '[0-9]+\.[0-9]+')
-        if [[ "${SYSTEM_PYTHON_VERSION%%.*}" -ge 3 ]] && [[ "${SYSTEM_PYTHON_VERSION#*.}" -ge 10 ]]; then
-          info "System Python $(python3 --version) is sufficient, using it"
-          success "Python environment configured"
-          return 0
-        fi
-      fi
-
-      # Attempt Python installation if needed
-      warning "No suitable Python found, will attempt installation"
-      info "Press Ctrl+C within 5 seconds to skip Python installation..."
-      sleep 5
-
-      # Update pyenv to ensure latest Python versions are available
-      # Corporate firewalls may block updates, so continue on failure
-      info "Updating pyenv to get latest Python versions..."
-      brew update && brew upgrade pyenv 2>/dev/null || true
-
-      # Try to find an available Python 3.13.x version
-      AVAILABLE_PYTHON=$(pyenv install --list | grep -E "^\s*3\.13\.[0-9]+$" | tail -1 | xargs || true)
-      if [[ -n "$AVAILABLE_PYTHON" ]]; then
-        PYTHON_VERSION="$AVAILABLE_PYTHON"
-        info "Found Python $PYTHON_VERSION available"
-      else
-        # Fall back to latest Python 3.12.x if 3.13 not available
-        PYTHON_VERSION=$(pyenv install --list | grep -E "^\s*3\.12\.[0-9]+$" | tail -1 | xargs || true)
-        info "Using Python $PYTHON_VERSION (3.13 not available)"
-      fi
-
-      # Check if the version is already installed
-      if [[ -n "$PYTHON_VERSION" ]] && ! pyenv versions | grep -q "$PYTHON_VERSION"; then
-        info "Installing Python $PYTHON_VERSION (this may take 5-10 minutes)..."
-        warning "Python is being compiled from source. This is normal but can be slow."
-        info "To speed up future installs, consider using python-build with precompiled binaries"
-
-        # Use verbose mode to show compilation progress and timeout for stuck builds
-        # Python compilation can hang on corporate networks or fail due to security restrictions
-        if command -v timeout &>/dev/null; then
-          # Timeout prevents indefinite hangs during compilation (10 minutes max)
-          local python_install_timeout
-          python_install_timeout=$(get_config "timeouts.json" ".python.install" "600")
-          timeout "$python_install_timeout" pyenv install -v "$PYTHON_VERSION" || {
-            warning "Python installation timed out or failed"
-            info "This can happen due to corporate security or network issues"
-            info "Checking for existing Python installations..."
-
-            # Try to use any existing Python 3.10+ version
-            EXISTING_PYTHON=$(pyenv versions | grep -E "^[\*[:space:]]*3\.(1[0-9]|[2-9][0-9])" | head -1 | sed 's/^[* ]*//' | awk '{print $1}' || true)
-            if [[ -n "$EXISTING_PYTHON" ]]; then
-              info "Using existing Python $EXISTING_PYTHON"
-              pyenv global "$EXISTING_PYTHON"
-              PYTHON_VERSION="$EXISTING_PYTHON"
-            elif command -v python3 &>/dev/null; then
-              info "Using system Python $(python3 --version)"
-              PYTHON_VERSION="system"
-            fi
-          }
-        else
-          # No timeout command, run with verbose output
-          pyenv install -v "$PYTHON_VERSION" || {
-            warning "Failed to install Python $PYTHON_VERSION"
-            info "Checking for existing Python installations..."
-
-            # Try to use any existing Python 3.10+ version
-            EXISTING_PYTHON=$(pyenv versions | grep -E "^[\*[:space:]]*3\.(1[0-9]|[2-9][0-9])" | head -1 | sed 's/^[* ]*//' | awk '{print $1}' || true)
-            if [[ -n "$EXISTING_PYTHON" ]]; then
-              info "Using existing Python $EXISTING_PYTHON"
-              pyenv global "$EXISTING_PYTHON"
-              PYTHON_VERSION="$EXISTING_PYTHON"
-            elif command -v python3 &>/dev/null; then
-              info "Using system Python $(python3 --version)"
-              PYTHON_VERSION="system"
-            fi
-          }
-        fi
-      fi
-
-      # Set as global if installation succeeded
-      if pyenv versions | grep -q "$PYTHON_VERSION"; then
-        pyenv global "$PYTHON_VERSION"
-        success "Python $PYTHON_VERSION configured"
-      fi
-    fi
+  if [[ "$OS" == "macos" ]] && command -v pyenv &>/dev/null; then
+    setup_pyenv_python
   fi
 
   # Install global Python packages
@@ -1096,40 +1198,37 @@ setup_python() {
     if [[ ${#pip_optional[@]} -eq 0 ]]; then
       pip_optional=(
         "black" "ruff" "mypy" "ipython" "yapf" "autopep8" "isort"
-        "sqlformat" "cmake-format" "toml-sort" "beautysh" "xmlformatter"
+        "sqlparse" "cmake-format" "toml-sort" "beautysh"
       )
     fi
 
     # pynvim is ESSENTIAL for Neovim's Python integration
     # Install to system Python that Neovim uses (not --user which may not be in path)
     info "Installing pynvim for Neovim Python integration..."
-    if ! pip3 install $pip_flags --upgrade "pynvim>=${pynvim_min_version}" 2>/dev/null; then
-      # Fallback: try with --user flag
-      if ! pip3 install --user --upgrade "pynvim>=${pynvim_min_version}" 2>/dev/null; then
-        warning "Failed to install pynvim via pip"
-        info "Trying system package manager..."
-        if [[ "$OS" == "linux" ]]; then
-          case "$PKG_MANAGER" in
-            apt) sudo apt-get install -y python3-pynvim 2>/dev/null || true ;;
-            dnf | yum) sudo dnf install -y python3-neovim 2>/dev/null || true ;;
-            pacman) sudo pacman -S --noconfirm python-pynvim 2>/dev/null || true ;;
-            *) true ;;
-          esac
-        elif [[ "$OS" == "macos" ]]; then
-          # On macOS, pynvim should be installed via pip to the homebrew Python
-          warning "pynvim installation failed. Run manually: pip3 install --break-system-packages pynvim"
-        fi
-      fi
-    else
+    # The --user flag is the fallback
+    if run_logged pip3 install $pip_flags --upgrade "pynvim>=${pynvim_min_version}" \
+      || run_logged pip3 install --user --upgrade "pynvim>=${pynvim_min_version}"; then
       success "pynvim installed successfully"
+    else
+      local pynvim_error="$LAST_ERROR" pynvim_package=""
+      if [[ "$OS" == "linux" ]]; then
+        info "Installing pynvim with pip failed, trying the system package manager..."
+        case "$PKG_MANAGER" in
+          apt) pynvim_package="python3-pynvim" ;;
+          dnf | yum) pynvim_package="python3-neovim" ;;
+          pacman) pynvim_package="python-pynvim" ;;
+        esac
+      fi
+      if [[ -z "$pynvim_package" ]] || ! linux_install "$pynvim_package"; then
+        report_failure pynvim "$pynvim_error"
+      fi
     fi
 
     # Install other Python packages (these are optional, use --user to avoid permission issues)
     for pkg in "${pip_optional[@]}"; do
-      pip3 install --user "$pkg" 2>/dev/null || pip3 install $pip_flags "$pkg" 2>/dev/null || {
-        # Silent failure for optional packages - they're not critical
-        true
-      }
+      run_logged pip3 install --user "$pkg" \
+        || run_logged pip3 install $pip_flags "$pkg" \
+        || report_failure "$pkg" "$LAST_ERROR"
     done
   fi
 
@@ -1161,7 +1260,7 @@ setup_go_tools() {
     for pkg in "${go_packages[@]}"; do
       local pkg_name="${pkg##*/}"
       pkg_name="${pkg_name%@*}"
-      go install "$pkg" 2>/dev/null || warning "Failed to install $pkg_name"
+      run_logged go install "$pkg" || report_failure "$pkg_name" "$LAST_ERROR"
     done
 
     success "Go tools installed"
@@ -1190,7 +1289,7 @@ setup_ruby_tools() {
     fi
 
     for pkg in "${gem_packages[@]}"; do
-      gem install "$pkg" 2>/dev/null || warning "Failed to install $pkg (may need newer Ruby)"
+      run_logged gem install "$pkg" || report_failure "$pkg" "$LAST_ERROR"
     done
 
     success "Ruby tools installed"
@@ -1245,13 +1344,7 @@ setup_node() {
 
   if [[ "$OS" == "macos" ]]; then
     info "Installing Node.js via Homebrew for macOS..."
-    if brew list node &>/dev/null; then
-      info "✓ Node.js already installed"
-    elif brew install node; then
-      success "✓ Node.js installed successfully"
-    else
-      warning "✗ Node.js installation failed via Homebrew"
-    fi
+    install_brew_packages formula 0 node
   else
     # Keep original nvm logic for Linux
     if [[ ! -d "$HOME/.nvm" ]]; then
@@ -1273,7 +1366,7 @@ setup_node() {
     if command -v nvm &>/dev/null; then
       info "Installing latest LTS Node.js via nvm..."
       set +u
-      nvm install --lts &>/dev/null || warning "Node.js LTS installation via nvm failed"
+      nvm install --lts &>/dev/null || report_failure "Node.js LTS"
       nvm use --lts &>/dev/null || warning "Failed to use Node.js LTS via nvm"
       set -u
     else
@@ -1294,11 +1387,11 @@ setup_node() {
 
     # Fallback to hardcoded if config loading failed
     if [[ ${#npm_packages[@]} -eq 0 ]]; then
-      npm_packages=("neovim" "eslint" "@fsouza/prettierd" "lua-fmt" "@mermaid-js/mermaid-cli")
+      npm_packages=("neovim" "eslint" "@fsouza/prettierd" "@mermaid-js/mermaid-cli")
     fi
 
     for pkg in "${npm_packages[@]}"; do
-      npm install -g "$pkg" &>/dev/null || warning "Failed to install $pkg"
+      run_logged npm install -g "$pkg" || report_failure "$pkg" "$LAST_ERROR"
     done
   else
     warning "npm not found, skipping global package installation for Neovim and formatters."
@@ -1311,23 +1404,62 @@ create_symlinks() {
   progress "Creating dotfile symlinks..."
 
   # Run the symlink creation script
+  local -a link_args
+  [[ "$DRY_RUN" == true ]] && link_args=(--dry-run)
   if [[ -f "$SCRIPT_DIR/symlinks.sh" ]]; then
-    zsh "$SCRIPT_DIR/symlinks.sh"
+    zsh "$SCRIPT_DIR/symlinks.sh" "${link_args[@]}"
   else
     error "Symlink script not found"
     return 1
   fi
 
-  success "Symlinks created"
+  if [[ "$DRY_RUN" != true ]]; then
+    success "Symlinks created"
+  fi
 }
 
 setup_neovim() {
   progress "Setting up Neovim..."
 
-  # Sync lazy.nvim plugins (lazy.nvim bootstraps itself from init.lua)
-  nvim --headless "+Lazy! sync" +qa 2>/dev/null || true
+  if ! command -v nvim &>/dev/null; then
+    warning "nvim is not on PATH, skipping its plugins. Run nvim once after installing it."
+    return 0
+  fi
 
-  success "Neovim configured"
+  # Startup installs missing plugins at the commits in lazy-lock.json, and `restore` moves
+  # the ones already there to those commits. `sync` would update them past the lockfile.
+  # lazy.nvim does not exit non-zero when a clone fails, so ask it what is missing.
+  local missing_check="lua local ok, err = pcall(function()
+    local missing = {}
+    for _, plugin in ipairs(require('lazy').plugins()) do
+      if plugin.url and not plugin._.installed then
+        table.insert(missing, plugin.name)
+      end
+    end
+    assert(#missing == 0, 'missing plugins: ' .. table.concat(missing, ', '))
+  end)
+  if not ok then
+    io.stderr:write(tostring(err), '\\n')
+    vim.cmd.cquit()
+  end"
+  missing_check="${missing_check//$'\n'/ }"
+
+  # lazy.nvim drops a plugin from the lockfile when its clone fails, so keep a copy.
+  local lockfile="$DOTFILES_DIR/src/neovim/lazy-lock.json" pinned="" ok=true
+  [[ -f "$lockfile" ]] && pinned=$(<"$lockfile")
+  nvim --headless "+Lazy! restore" +qa </dev/null >>"$LOG_FILE" 2>&1 \
+    && nvim --headless "+$missing_check" +qa </dev/null >>"$LOG_FILE" 2>&1 \
+    || ok=false
+  if [[ -n "$pinned" && "$(<"$lockfile")" != "$pinned" ]]; then
+    print -r -- "$pinned" >|"$lockfile"
+  fi
+
+  if [[ "$ok" == true ]]; then
+    success "Neovim configured"
+  else
+    FAILED_ITEMS+=("Neovim plugins")
+    warning "Some Neovim plugins were not installed. Start nvim to retry; details: $LOG_FILE"
+  fi
 }
 
 setup_tmux() {
@@ -1357,7 +1489,7 @@ main() {
   echo ""
 
   info "Setup mode: $INSTALL_MODE"
-  info "Log file: $LOG_FILE"
+  [[ "$DRY_RUN" == true ]] || info "Log file: $LOG_FILE"
   echo ""
 
   # Detect system
@@ -1384,7 +1516,9 @@ main() {
   fi
 
   # Create necessary directories
-  mkdir -p "$HOME/.config" "$HOME/.local/bin" "$HOME/.cache"
+  if [[ "$DRY_RUN" != true ]]; then
+    mkdir -p "$HOME/.config" "$HOME/.local/bin" "$HOME/.cache"
+  fi
 
   case "$INSTALL_MODE" in
     full)
@@ -1415,7 +1549,7 @@ main() {
 
       # Install git hooks
       if [[ -f "$DOTFILES_DIR/src/git/install-git-hooks" ]]; then
-        zsh "$DOTFILES_DIR/src/git/install-git-hooks"
+        zsh "$DOTFILES_DIR/src/git/install-git-hooks" || report_failure "git hooks"
       fi
       ;;
 
@@ -1428,15 +1562,7 @@ main() {
         if [[ "$SKIP_BREW_PACKAGES" != "true" ]]; then
           setup_macos_xcode
           setup_homebrew
-          for pkg in git neovim tmux starship ripgrep fd; do
-            if brew list --formula "$pkg" &>/dev/null; then
-              info "✓ $pkg already installed"
-            elif brew install "$pkg" 2>/dev/null; then
-              success "✓ $pkg installed successfully"
-            else
-              warning "✗ $pkg installation failed"
-            fi
-          done
+          install_brew_packages formula 0 git git-delta neovim tmux starship ripgrep fd
         else
           info "Skipping Homebrew setup and packages (--skip-brew)"
         fi
@@ -1452,24 +1578,33 @@ main() {
       info "Creating symlinks only..."
       create_symlinks
       ;;
-
-    *)
-      error "Unknown install mode: '$INSTALL_MODE'. Supported modes: full, core, symlinks"
-      error "Run '$0 --help' for usage information"
-      exit 1
-      ;;
   esac
+
+  if [[ "$DRY_RUN" == true ]]; then
+    info "Dry run: no links were created"
+    return 0
+  fi
 
   echo ""
   echo "════════════════════════════════════════════════════════════════════"
-  success "✨ Setup complete!"
+  # Everything reported is optional, so the exit status stays 0.
+  if (( ${#FAILED_ITEMS[@]} > 0 )); then
+    warning "Setup finished with failures (${#FAILED_ITEMS[@]}): ${(j:, :)FAILED_ITEMS}"
+  else
+    success "✨ Setup complete!"
+  fi
   echo ""
   echo "Next steps:"
   echo "  1. Restart your terminal or run: source ~/.zshrc"
   echo "  2. Run: nvim to finish plugin installation"
   echo "  3. Check the log file for any warnings: $LOG_FILE"
+  if [[ -x "$HOME/.dotfiles/.dotfiles.private/bin/setup" ]]; then
+    echo "  4. Run: ~/.dotfiles/.dotfiles.private/bin/setup for work configs and tmuxinator templates"
+  fi
   echo "════════════════════════════════════════════════════════════════════"
 }
 
-# Run main function
-main "$@"
+# Run only when executed, so that tests can source this file and call one function.
+if [[ "$ZSH_EVAL_CONTEXT" != *:file* ]]; then
+  main "$@"
+fi

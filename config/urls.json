@@ -9,9 +9,18 @@
     "rust": "https://sh.rustup.rs",
     "rust_sha256": null,
     "nvm": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh",
-    "nvm_sha256": "4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f",
-    "zinit": "https://raw.githubusercontent.com/zdharma-continuum/zinit/6c9ac1c4bc9bcaede64cb473759ac2c5b9187f98/scripts/install.sh",
-    "zinit_sha256": "f08d2bf2b41106924db1c0b4ef561becf5b1228598b777b3ad9d5029fae94757"
+    "nvm_sha256": "4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f"
+  },
+  "releases": {
+    "_comment": "Binaries for Linux distributions whose package is older than .minimum. The version, URLs and sha256 digests (published on the GitHub release page) change together.",
+    "neovim": {
+      "minimum": "0.12",
+      "version": "v0.13.0",
+      "linux_x86_64": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz",
+      "linux_x86_64_sha256": "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
+      "linux_arm64": "https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-arm64.tar.gz",
+      "linux_arm64_sha256": "2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8"
+    }
   },
   "apis": {
     "lazygit_releases": "https://api.github.com/repos/jesseduffield/lazygit/releases/latest",

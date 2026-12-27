@@ -9,6 +9,7 @@ export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
 
 # Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/install_sandbox.zsh"
 
 # Test suite for setup workflow
 describe "Complete setup workflow integration tests"
@@ -19,19 +20,19 @@ setup_test
 # Create isolated test environment
 TEST_HOME="$TEST_TMP_DIR/home"
 mkdir -p "$TEST_HOME"
+export HOME="$TEST_HOME"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"
 
 # Test: Fresh installation workflow
 it "should complete fresh installation workflow" && {
-  # Set up clean environment
-  export HOME="$TEST_HOME"
-  export DOTFILES_TEST_MODE=1
-
-  # Run setup in dry-run mode
-  output=$("$DOTFILES_DIR/src/setup/install.sh" --dry-run 2>&1 || true)
-
-  # Should complete without errors
-  assert_not_contains "$output" "FATAL"
-  assert_not_contains "$output" "PANIC"
+  new_sandbox
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "Setup complete"
+  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc"
+  assert_equals "$(readlink "$SB_HOME/.gitconfig")" "$SB_REPO/src/git/gitconfig"
+  assert_equals "$(readlink "$SB_HOME/.config/nvim")" "$SB_REPO/src/neovim"
   pass
 }
 
@@ -216,15 +217,15 @@ it "should check for required dependencies" && {
 
 # Test: Idempotency of full setup
 it "should be idempotent when run multiple times" && {
-  export HOME="$TEST_HOME"
+  new_sandbox
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  first_tree="$(tree_listing "$SB_HOME" | grep -v '^\.dotfiles-setup-')"
 
-  # Run setup twice
-  output1=$("$DOTFILES_DIR/src/setup/install.sh" --dry-run 2>&1 || true)
-  output2=$("$DOTFILES_DIR/src/setup/install.sh" --dry-run 2>&1 || true)
-
-  # Both should succeed
-  assert_not_contains "$output1" "FATAL"
-  assert_not_contains "$output2" "FATAL"
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  second_tree="$(tree_listing "$SB_HOME" | grep -v '^\.dotfiles-setup-')"
+  assert_equals "$second_tree" "$first_tree" "The second run changed files in HOME"
   pass
 }
 

@@ -1,0 +1,214 @@
+#!/usr/bin/env zsh
+# install.sh, executed in a sandbox where every command that could change the machine is a
+# fake. See test/lib/install_sandbox.zsh.
+
+source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "$DOTFILES_DIR/test/lib/install_sandbox.zsh"
+
+# A fake Homebrew with nothing installed.
+fake_brew() {
+  fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
+}
+
+# ── Arguments ───────────────────────────────────────────────────────────────
+
+test_unknown_or_unsupported_options_change_nothing() {
+  local -a words
+  local line offender before
+  new_sandbox
+  fake_brew
+  before="$(tree_listing "$SB_HOME")"
+  # Arguments, then the one the message must name
+  for line in \
+    '--core --dry-run|--dry-run' \
+    '--dry-run --core|--dry-run' \
+    '--dry-run|--dry-run' \
+    '--skip-bew --core|--skip-bew' \
+    '--core --skip-bew|--skip-bew' \
+    'ful|ful'; do
+    words=(${=line%%|*})
+    offender="${line##*|}"
+    run_install "${words[@]}"
+    assert_equals "$RC" 2 "exit status of: $words"
+    assert_contains "$OUT" "$offender" "message of: $words"
+    assert_empty "$(calls)" "commands run by: $words"
+    assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME after: $words"
+  done
+}
+
+test_full_mode_has_a_flag() {
+  new_sandbox
+  in_sandbox zsh -f -c 'source "$1" --full; print -r -- "mode=$INSTALL_MODE"' \
+    install "$SB_REPO/src/setup/install.sh"
+  assert_contains "$OUT" "mode=full"
+}
+
+test_symlinks_dry_run_creates_no_links() {
+  new_sandbox
+  run_install --dry-run --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "[DRY RUN] Would link"
+  assert_not_contains "$OUT" "Setup complete"
+  local -a links=("$SB_HOME"/*(DN@) "$SB_HOME"/.config/**/*(DN@) "$SB_HOME"/.local/**/*(DN@))
+  assert_empty "$links" "a dry run created links"
+  local -a logs=("$SB_HOME"/.dotfiles-setup-*(DN))
+  assert_empty "$logs" "a dry run left a log"
+}
+
+# ── System detection ────────────────────────────────────────────────────────
+
+test_a_system_without_hostname_gets_its_links() {
+  new_sandbox
+  rm "$SANDBOX/bin/hostname"
+  run_install symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc"
+}
+
+# ── Shell ───────────────────────────────────────────────────────────────────
+
+# Decide what /etc/shells lists. Usage: fake_login_shells <grep exit status>
+fake_login_shells() {
+  fake grep "case \"\$*\" in */etc/shells) exit $1 ;; esac
+    exec '$SANDBOX/tools/grep' \"\$@\""
+}
+
+test_login_shell_is_set_to_a_zsh_that_exists() {
+  local os shell_path
+  for os in macos apt; do
+    new_sandbox
+    fake chsh
+    fake dscl
+    fake_login_shells 0
+    run_install_code $os full 'SHELL=/bin/bash; : >"'$SB_CALLS'"; setup_shell'
+    assert_equals "$RC" 0 "$OUT_END"
+    shell_path="$(calls | sed -n 's/^chsh -s //p')"
+    assert_file_executable "${shell_path:-none}" "$os"
+    assert_not_contains "$(calls)" "dscl" "$os"
+    assert_not_contains "$(calls)" "sudo" "$os"
+  done
+}
+
+test_login_shell_problems_do_not_stop_the_setup() {
+  local shell_setup
+  for shell_setup in 'SHELL=/bin/bash' 'unset SHELL'; do
+    new_sandbox
+    fake chsh 'exit 1'
+    fake_login_shells 0
+    run_install_code apt full "$shell_setup; setup_shell; echo still-running"
+    assert_contains "$OUT" "still-running" "$shell_setup"
+    assert_contains "$OUT" "chsh -s $SANDBOX/tools/zsh" "$shell_setup"
+  done
+}
+
+test_unlisted_zsh_is_not_made_the_login_shell() {
+  new_sandbox
+  fake chsh
+  fake_login_shells 1
+  run_install_code apt full 'SHELL=/bin/bash; setup_shell; echo still-running'
+  assert_contains "$OUT" "still-running"
+  assert_contains "$OUT" "not listed in /etc/shells"
+  assert_not_contains "$(calls)" "chsh"
+}
+
+test_zinit_is_left_to_zshrc() {
+  new_sandbox
+  run_install_code macos full '
+    export ZINIT_HOME="$HOME/.local/share/zinit/zinit.git"
+    setup_shell'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_not_contains "$(calls)" "curl"
+  [[ ! -e "$SB_HOME/.zshrc" ]] || fail "setup_shell wrote ~/.zshrc"
+  [[ ! -e "$SB_HOME/.local/share/zinit" ]] || fail "setup_shell created Zinit's directory"
+}
+
+# ── Neovim plugins ──────────────────────────────────────────────────────────
+
+test_neovim_plugins_come_from_the_lockfile() {
+  new_sandbox
+  fake nvim
+  run_install_code macos full setup_neovim
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$(calls)" "Lazy! restore"
+  assert_not_contains "$(calls)" "sync"
+  assert_contains "$OUT" "Neovim configured"
+}
+
+test_neovim_plugin_failures_are_reported() {
+  local problem body
+  for problem body in \
+    restore 'case "$*" in *restore*) exit 1 ;; esac' \
+    missing 'case "$*" in *cquit*) echo "missing plugins: x" >&2; exit 1 ;; esac'; do
+    new_sandbox
+    fake nvim "$body"
+    run_install_code macos full 'setup_neovim; echo still-running'
+    assert_contains "$OUT" "Some Neovim plugins were not installed" "$problem"
+    assert_not_contains "$OUT" "Neovim configured" "$problem"
+    assert_contains "$OUT" "still-running" "$problem"
+  done
+  assert_contains "$(cat "$SB_HOME"/.dotfiles-setup-*.log)" "missing plugins: x"
+}
+
+test_neovim_setup_without_nvim_is_a_warning() {
+  new_sandbox
+  run_install_code macos full 'setup_neovim; echo still-running'
+  assert_contains "$OUT" "nvim is not on PATH"
+  assert_not_contains "$OUT" "Neovim configured"
+  assert_contains "$OUT" "still-running"
+}
+
+test_neovim_setup_leaves_the_lockfile_as_it_was() {
+  new_sandbox
+  local lockfile="$SB_REPO/src/neovim/lazy-lock.json"
+  fake nvim "echo '{}' >'$lockfile'"
+  run_install_code macos full setup_neovim
+  cmp -s "$lockfile" "$DOTFILES_DIR/src/neovim/lazy-lock.json" \
+    || fail "setup_neovim changed lazy-lock.json"
+}
+
+# The check that decides whether plugins are missing, run by a real Neovim with a stub
+# lazy.nvim, because the fakes above only show what its exit status leads to.
+test_missing_plugin_check_in_neovim() {
+  if ! command -v nvim &>/dev/null; then
+    skip "nvim is not installed"
+    return
+  fi
+  local state expected real_nvim="$(whence -p nvim)"
+  for state expected in true 0 false 1 none 1; do
+    new_sandbox
+    fake nvim 'for arg; do case "$arg" in *cquit*) printf %s "$arg" >"$HOME/check" ;; esac; done'
+    run_install_code macos full setup_neovim
+    mkdir -p "$SANDBOX/rtp/lua"
+    [[ "$state" == none ]] || print -r -- "return { plugins = function() return {
+      { name = 'local' , _ = { installed = false } },
+      { name = 'remote', url = 'https://example.invalid', _ = { installed = $state } },
+    } end }" >"$SANDBOX/rtp/lua/lazy.lua"
+    RC=0
+    OUT="$(env HOME="$SB_HOME" XDG_STATE_HOME="$SANDBOX/tmp" "$real_nvim" -i NONE --headless \
+      --clean --cmd "set rtp^=$SANDBOX/rtp" "$(cat "$SB_HOME/check")" +qa 2>&1)" || RC=$?
+    assert_equals "$RC" "$expected" "installed: $state; $OUT"
+  done
+  assert_contains "$OUT" "lazy"
+}
+
+# ── Next steps ──────────────────────────────────────────────────────────────
+
+test_next_steps_mention_the_private_setup_only_if_present() {
+  new_sandbox
+  run_install symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "Setup complete"
+  assert_not_contains "$OUT" ".dotfiles.private/bin/setup"
+
+  mkdir -p "$SB_REPO/.dotfiles.private/bin"
+  print -r -- $'#!/bin/sh\ntouch "$HOME/private-setup-ran"' \
+    >"$SB_REPO/.dotfiles.private/bin/setup"
+  chmod +x "$SB_REPO/.dotfiles.private/bin/setup"
+  run_install symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" ".dotfiles.private/bin/setup"
+  [[ ! -e "$SB_HOME/private-setup-ran" ]] || fail "install.sh ran the private setup"
+}
+
+run_test_functions
+run_tests

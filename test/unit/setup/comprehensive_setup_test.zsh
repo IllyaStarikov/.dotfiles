@@ -41,14 +41,9 @@ it "should provide help information" && {
 
 # Test: Handles invalid arguments
 it "should handle invalid arguments gracefully" && {
-  output=$("$DOTFILES_DIR/src/setup/install.sh" --invalid-option 2>&1 || true)
-
-  # Should show error or usage
-  if [[ -n "$output" ]]; then
-    pass "Handled invalid argument"
-  else
-    fail "No output for invalid argument"
-  fi
+  exit_code=0
+  output=$("$DOTFILES_DIR/src/setup/install.sh" --invalid-option 2>&1) || exit_code=$?
+  assert_equals "$exit_code" 2 && assert_contains "$output" "--invalid-option" && pass
 }
 
 # Test: Core mode is supported
