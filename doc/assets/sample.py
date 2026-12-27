@@ -30,7 +30,8 @@ def   format_output(results:List[str],prefix:str=">>>")->str:
         lines.append(f"{prefix} {i+1}. {result}")
     return "\n".join(lines)
 
-SMART_QUOTES_TEST = "This has "smart quotes" and 'apostrophes'"
+# No double ones: "fixy -q" makes them plain quotes, and those would end the string.
+SMART_QUOTES_TEST = "This has ‘smart quotes’ and it’s got apostrophes"
 
 # keep-sorted start
 ITEMS = [

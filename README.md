@@ -80,13 +80,13 @@ nvim "+Telescope find_files"  # Fuzzy find everything
 
 | Tool       | What You Get                                                         |
 | ---------- | -------------------------------------------------------------------- |
-| **Neovim** | 50+ plugins, ~150ms startup, LSP for 20+ languages, AI built-in      |
+| **Neovim** | 50+ plugins, ~75ms startup, LSP for 20+ languages, AI built-in       |
 | **Zsh**    | Starship prompt, syntax highlighting, completions that actually work |
 | **tmux**   | Vim-style keys, live CPU, memory and battery, theme-aware            |
-| **Theme**  | 4 TokyoNight variants, one command syncs everything                  |
+| **Theme**  | 57 themes in 17 families, one command syncs everything                |
 | **Search** | fzf + ripgrep = find anything, fast                                  |
 
-**Languages:** Python · JavaScript · TypeScript · Go · Rust · C/C++ · Lua · Swift · Kotlin · LaTeX
+**Languages:** Python · JavaScript · TypeScript · Go · Rust · C/C++ · Lua · Swift · LaTeX
 
 ## Keybindings
 
@@ -103,13 +103,17 @@ Full reference: [Neovim keybindings](doc/usage/keybindings/neovim.md)
 
 ## Performance
 
-| Component       | Measured  | Notes               |
-| --------------- | --------- | ------------------- |
-| Neovim startup  | ~150ms    | M1 Mac, 50+ plugins |
-| Zsh startup     | 100-200ms | Warm caches         |
-| tmux startup    | ~125ms    | New session         |
-| Theme switching | <500ms    | All apps synced     |
-| Memory usage    | <200MB    | Under normal load   |
+| What           | Time      | Notes                                      |
+| -------------- | --------- | ------------------------------------------ |
+| Neovim startup | ~75ms     | ~125ms with a Lua file                     |
+| Zsh startup    | 100-200ms | Warm caches                                |
+| Theme switch   | ~150ms    | Without the reload of running applications |
+
+Measured on an M1 Max that was busy with other work. To measure yours:
+
+```bash
+./test/runner.zsh performance/performance_test.zsh -v
+```
 
 ## Documentation
 
@@ -122,7 +126,7 @@ Full reference: [Neovim keybindings](doc/usage/keybindings/neovim.md)
 | [Git](src/git/README.md)               | SSH signing, delta, hooks        |
 | [Scripts](src/scripts/README.md)       | fixy, theme, update, utilities   |
 | [Setup](src/setup/README.md)           | Installation, platform detection |
-| [Themes](src/theme/README.md) | TokyoNight, app sync             |
+| [Themes](src/theme/README.md)          | TokyoNight and 16 more, app sync |
 
 ### Guides
 

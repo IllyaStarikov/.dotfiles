@@ -1,31 +1,36 @@
 # Demo Assets
 
-Demo files for dotfiles gallery screenshots.
+Files for the demo session that the screenshots in the top-level README show.
 
 ## Files
 
-| File            | Purpose                              |
-| --------------- | ------------------------------------ |
-| `demo.tex`      | LaTeX demo for VimTeX showcase       |
-| `demo.pdf`      | Compiled PDF (generated)             |
-| `sample.py`     | Python file for fixy formatting demo |
-| `sample.tar.gz` | Archive for extract demo             |
+| File                  | Purpose                                                       |
+| --------------------- | ------------------------------------------------------------- |
+| `demo.tex`            | Document for the VimTeX tab                                   |
+| `demo.pdf`            | The compiled `demo.tex`                                       |
+| `sample.py`           | Badly formatted Python for `fixy`, with smart quotes          |
+| `demo_project.tar.gz` | Small project for `extract`                                   |
+| `ai-evolution`        | Animated history of AI assistants; not part of the session    |
 
 ## Usage
 
-Used by the `dot_demo` tmuxinator config:
+The `dot_demo` session is a tmuxinator template in the private repository:
 
 ```bash
 tmuxinator start dot_demo
 ```
 
+Do not format `sample.py`: the demo shows what `fixy` would change.
+
 ## Regenerating
 
 ```bash
-# LaTeX
 cd ~/.dotfiles/doc/assets
+
+# PDF
 latexmk -pdf demo.tex
 
-# Archive (after extract demo consumes it)
-echo "Sample content" > sample.txt && tar -czf sample.tar.gz sample.txt && rm sample.txt
+# Archive. Without the variable, tar on macOS adds a "._" file for every file.
+extract demo_project.tar.gz # then edit the files in demo_project
+COPYFILE_DISABLE=1 tar -czf demo_project.tar.gz demo_project
 ```

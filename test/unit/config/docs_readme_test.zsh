@@ -199,5 +199,20 @@ test_linux_versions_are_those_of_the_test_containers() {
   assert_equals "$listed" "$tested"
 }
 
+test_numbers_of_themes_and_plugins_are_true() {
+  local claim
+  local -i count=0 plugins
+  assert_equals "$(section Features | grep -oE '[0-9]+ themes in [0-9]+ families')" \
+    "$(jq -r '.families | "\(map(.variants | length) | add) themes in \(length) families"' \
+      "$DOTFILES_DIR/config/themes.json")"
+
+  plugins="$(jq length "$DOTFILES_DIR/src/neovim/lazy-lock.json")"
+  grep -oE '[0-9]+\+ plugins' "$README" | while IFS= read -r claim; do
+    count+=1
+    (( ${claim%%+*} <= plugins )) || fail "the page says $claim, and there are $plugins"
+  done
+  assert_greater_than $count 0 "the page should say how many plugins there are"
+}
+
 run_test_functions
 run_tests
