@@ -235,7 +235,8 @@ test_sanitize_keeps_text_around_value() {
 # Collectors sanitize their output and the final sweep does it again.
 test_sanitize_twice_changes_nothing_more() {
   local text=$'{"token":"abc","name":"lua_ls"}\ncurl -u me:pw http://a:b@db/x end\n'
-  text+=$'password = "two words" # note\ndeploy --token abc now\nlogin me password pw end'
+  text+=$'password = "two words" # note\ndeploy --token abc now\nlogin me password pw end\n'
+  text+='see "https://hooks.slack.com/services/T1/B2/ab" end'
   local once twice
   once="$(source "$SCRIPT_PATH"; print -r -- "$text" | sanitize)"
   twice="$(source "$SCRIPT_PATH"; print -r -- "$once" | sanitize)"
@@ -253,6 +254,11 @@ test_sanitize_redacts_private_key_block() {
   assert_not_contains "$result" "AAAAsecret"
   assert_contains "$result" "before"
   assert_contains "$result" "after" "Should resume after the key"
+
+  # Text of the key can share a line with the marker
+  block="-----BEGIN RSA $PEM_LABEL----- MIIfirst"$'\nMIIsecond\n'
+  block+="MIIthird -----END RSA $PEM_LABEL-----"
+  assert_not_contains "$(sanitize_each "$block")" "MII"
 }
 
 test_sanitize_redacts_machine_identifiers() {
@@ -277,22 +283,70 @@ test_sanitize_redacts_machine_identifiers() {
   assert_contains "${outputs[7]}" "<MAC_ADDRESS>" "Should not call a MAC address IPv6"
 }
 
-# The words come from the script's own rules, so that they are not repeated
-# here: build a sample for each rule with one of these labels and sanitize it.
-test_sanitize_redacts_internal_names() {
-  local labels='INTERNAL_RPC|INTERNAL_SVC|INTERNAL_FS|INTERNAL_REPO|REDACTED_PLUGIN|LINUX_DISTRO'
-  local line pattern word
-  local -a words
-  for line in "${(@f)$(grep -E "^ +-e 's/.*/<($labels)>/g' " "$SCRIPT_PATH")}"; do
-    pattern="${${line#*s/}%%/<*}"
-    pattern="${${pattern//\\b/}//\\./.}"
-    pattern="${${pattern//\[_-\]/-}%\[^*}"
-    words+=("${(@s:|:)${pattern//[()]/}}")
+# One sample for each rule that replaces a known shape, and what becomes of it. A
+# value has fewer than 40 characters, because the rule for long words would hide
+# a longer one when its own rule is gone.
+test_sanitize_replaces_known_shapes() {
+  local body="${(l:36::Zx9Kq4:)}" short="${(l:16::QW7:)}" input result
+  local -a inputs results
+  for input result in \
+    "a sk-ant-abc b" "a <REDACTED_TOKEN> b" \
+    "a sk-$short b" "a <REDACTED_TOKEN> b" \
+    "a ghp_$body b" "a <REDACTED_TOKEN> b" \
+    "a github_pat_$body b" "a <REDACTED_TOKEN> b" \
+    "a glpat-$short b" "a <REDACTED_TOKEN> b" \
+    "a npm_$body b" "a <REDACTED_TOKEN> b" \
+    "a AIza${body[1,32]} b" "a <REDACTED_TOKEN> b" \
+    "a eyJ$short.$short.x b" "a <REDACTED_TOKEN> b" \
+    "a AKIA$short b" "a <REDACTED_TOKEN> b" \
+    "a xoxb-12-ab b" "a <REDACTED_TOKEN> b" \
+    "a sk_live_ab12 b" "a <REDACTED_TOKEN> b" \
+    "a $body$body b" "a <REDACTED_TOKEN> b" \
+    "a Bearer ab12 b" "a Bearer <REDACTED> b" \
+    "a ssh://bob:ab12@db/x b" "a ssh://<REDACTED>@db/x b" \
+    "a https://hooks.slack.com/services/T1/B2/ab12 b" "a https://<REDACTED> b" \
+    '{"url":"https://db/webhooks/1/ab12","id":1}' '{"url":"https://<REDACTED>","id":1}' \
+    "a 203.0.113.9 b" "a <IP_ADDRESS> b" \
+    "a bob@example.org b" "a <EMAIL> b" \
+    "a git@example.org:bob/x.git b" "a <EMAIL>:<GITHUB_USER>/x.git b" \
+    "a MACHINE_TYPE=ab12 b" "a MACHINE_TYPE=<REDACTED> b"; do
+    inputs+=("$input") results+=("$result")
   done
-  assert_greater_than "${#words}" 8 "Should find the words in the script" || return
+  local -a outputs=("${(@f)$(sanitize_each "${inputs[@]}")}")
+  assert_equals "${#outputs}" "${#inputs}" "Should print one line per input" || return
+  local -i i
+  for (( i = 1; i <= ${#inputs}; i++ )); do
+    assert_equals "${outputs[i]}" "${results[i]}" "Should replace: ${inputs[i]}"
+  done
+}
 
-  for word in "${words[@]}"; do
-    assert_not_contains "$(sanitize_each "a $word $word b")" "$word" "Should redact both"
+# The names in the other rules are not repeated here: make a sample from the
+# pattern of each one. A rule that is gone leaves no sample, so their number counts
+# too. Change it when you add or remove a rule.
+test_sanitize_redacts_internal_names() {
+  setopt local_options extended_glob
+  # Each rule reads -e 's/<pattern>/<result>/g', and a slash inside is escaped
+  local escaped='\/' slash=$'\1' rule pattern result word
+  local shapes='Bearer|<(REDACTED_TOKEN|IP_ADDRESS|IPV6_ADDRESS|EMAIL|GITHUB_USER)>'
+  local -i rules=0
+  local -a samples results
+  for rule in "${(@f)$(sed -nE "s/^ +-e 's\/(.*)\/g' .*/\1/p" "$SCRIPT_PATH")}"; do
+    rule="${rule//"$escaped"/$slash}"
+    pattern="${rule%%/*}" result="${${rule#*/}//$slash//}"
+    [[ "$result" == *\\* || "$result" =~ "$shapes" ]] && continue
+    rules+=1
+    pattern="${${pattern//$slash//}//\\./.}"
+    # A hyphen matches every set of characters in these rules
+    pattern="${${pattern//\[:space:\]/ }//\[[^]]##\][*+]#/-}"
+    for word in "${(@s:|:)${pattern//[()]/}}"; do samples+=("$word") results+=("$result"); done
+  done
+  assert_equals "$rules" 23 "Should find the rules in the script" || return
+
+  local -a outputs=("${(@f)$(sanitize_each "${samples[@]}" "${(@)samples/(#m)*/$MATCH $MATCH}")}")
+  local -i i
+  for (( i = 1; i <= ${#samples}; i++ )); do
+    assert_equals "${outputs[i]}" "${results[i]}"
+    assert_not_contains "${outputs[i + ${#samples}]}" "${samples[i]}" "Should redact both"
   done
 }
 
@@ -365,6 +419,8 @@ test_environment_report_hides_secrets() {
     env -i HOME="$HOME" PATH="$PATH" TERM=dumb SHELL=/bin/sh DOTFILES="$DOTFILES_DIR"
     PGPASS="$value" DATABASE_URL="db-$value" SENTRY_DSN="$value" GH_PAT="$value"
     SSH_PRIVATE_KEY=$'-----BEGIN\n'"$value" NEUTRAL_NAME=$'first\nsecond'
+    AWS_SESSION="$value" OP_SESSION_me="$value" SLACK_WEBHOOK="$value" WEBHOOK_URL="$value"
+    ALERT_URL="https://discord.com/api/webhooks/1/$value" NEUTRAL_VALUE=x_session_y
   )
   run_copy environment '
       mkdir -p "$REPORT_DIR/system"
@@ -375,6 +431,8 @@ test_environment_report_hides_secrets() {
   assert_not_contains "$report" "Qw7"
   assert_contains "$report" "PATH=" "Should keep PATH"
   assert_contains "$report" 'NEUTRAL_NAME=first\nsecond' "Should keep a value on one line"
+  assert_contains "$report" "NEUTRAL_VALUE=x_session_y" "Should look for this word in the name"
+  assert_contains "$report" $'\nALERT_URL=https://<REDACTED>\n'
   assert_not_contains "$(<"$COPY/system_info.txt")" "Serial"
 }
 
@@ -444,7 +502,12 @@ test_interrupt_stops_the_run() {
 
 test_checkhealth_is_complete() {
   (( $+commands[nvim] )) || { skip "nvim is not installed"; return; }
-  has_timeout || { skip "timeout is not installed"; return; }
+  local RUN_HOME
+  local -a RUN_WITH
+  # With git and curl it would ask GitHub and PyPI for the latest versions
+  private_home health
+  only_fake_commands health
+  real_command health nvim
   run_copy health '
     setup_report_dir
     collect_checkhealth
@@ -493,10 +556,7 @@ private_home() {
   local bin="$SANDBOX/$1_bin" name
   shift
   mkdir -p "$RUN_HOME" "$bin"
-  for name in "$@"; do
-    print -r -- $'#!/bin/sh\nexit 0' > "$bin/$name"
-    chmod +x "$bin/$name"
-  done
+  for name in "$@"; do stand_in "$bin/$name" <<<'exit 0'; done
   RUN_WITH=(
     env -u ZDOTDIR -u ZINIT_HOME HOME="$RUN_HOME" PATH="$bin:$PATH"
     XDG_CONFIG_HOME="$RUN_HOME/.config" XDG_STATE_HOME="$RUN_HOME/.local/state"
@@ -505,12 +565,15 @@ private_home() {
 }
 
 # Put a fake command first in PATH for the private_home named.
-# Usage: fake_command <name> <command> <sh code>
+# Usage: fake_command <name> <command> <shell code>
 fake_command() {
-  # It can be a link to the real command: write a new file, not through the link
-  rm -f "$SANDBOX/$1_bin/$2"
-  print -r -- $'#!/bin/sh\n'"$3" > "$SANDBOX/$1_bin/$2"
-  chmod +x "$SANDBOX/$1_bin/$2"
+  stand_in "$SANDBOX/$1_bin/$2" <<<"$3"
+}
+
+# Put a command of this machine there, where only_fake_commands hides the rest.
+# Usage: real_command <name> <command>
+real_command() {
+  fake_command "$1" "$2" "exec ${(q)commands[$2]} \"\$@\""
 }
 
 # Leave nothing in PATH for the private_home named but its fake commands, a
@@ -639,6 +702,43 @@ test_versions_name_only_missing_tools_as_not_found() {
   assert_contains "$report" $'\nrbenv: not found\nfnm: fnm 1.39.0\nrustup: '
   assert_contains "$report" $'\nyq: not found\n'
   assert_contains "$report" $'\nneovide: not found\n'
+}
+
+# In a home without a toolchain, rustup and the commands it stands in for first
+# download one, unless this variable is 0.
+test_report_does_not_install_a_rust_toolchain() {
+  local RUN_HOME name record="$SANDBOX/rust_calls"
+  local -a RUN_WITH
+  private_home rust
+  only_fake_commands rust
+  for name in rustup rustc cargo; do
+    fake_command rust "$name" \
+      "echo \"$name \$1 \${RUSTUP_AUTO_INSTALL-unset}\" >>${(q)record}"
+  done
+  RUN_WITH=(env -u RUSTUP_AUTO_INSTALL "${RUN_WITH[@]}")
+  run_copy rust 'setup_report_dir
+    collect_software_versions || log WARN "collector failed"
+    collect_terminal_info || log WARN "collector failed"' \
+    collect_software_versions collect_terminal_info > "$SANDBOX/rust.log" 2>&1
+  assert_file_exists "$record" || return
+  assert_equals "$(sort -u "$record")" \
+    $'cargo --version 0\nrustc --version 0\nrustup --version 0\nrustup show 0'
+}
+
+# Arch Linux has no hostname command.
+test_raw_report_names_the_host_without_a_hostname_command() {
+  local RUN_HOME
+  local -a RUN_WITH
+  private_home host
+  only_fake_commands host
+  fake_command host uname '[[ "$1" == -n ]] && echo box.example.org || echo Linux'
+  run_copy host 'SANITIZE_OUTPUT=0
+    setup_report_dir
+    collect_system_info || log WARN "collector failed"
+    cp "$REPORT_DIR/metadata.json" "$REPORT_DIR/system/system_info.txt" "$REPORT_DIR/../"' \
+    collect_system_info > "$SANDBOX/host.log" 2>&1
+  assert_contains "$(<"$COPY/metadata.json")" '"hostname": "box",'
+  assert_contains "$(<"$COPY/system_info.txt")" $'\nHostname: box.example.org\n'
 }
 
 test_reports_have_no_false_failures() {
@@ -839,11 +939,11 @@ test_theme_report_tells_a_held_lock_from_its_file() {
 
 test_lsp_report_lists_configured_servers() {
   (( $+commands[nvim] )) || { skip "nvim is not installed"; return; }
-  has_timeout || { skip "timeout is not installed"; return; }
   local RUN_HOME
   local -a RUN_WITH
-  # These would report on this machine, or take long
-  private_home lsp tmux brew npm cortex brain cargo starship wezterm kitty python3
+  private_home lsp
+  only_fake_commands lsp
+  real_command lsp nvim
   mkdir -p "$RUN_HOME/.config/nvim/lua"
   print -r -- '
     vim.lsp.config("fake_ls", { cmd = { "fake_ls" }, filetypes = { "fake" } })
@@ -906,13 +1006,13 @@ test_logs_are_sanitized_in_one_go_and_complete() {
 test_directory_lists_are_sanitized_in_one_go() {
   local RUN_HOME i
   local -a RUN_WITH dirs
-  private_home lists system_profiler nvim tmux brew npm cortex brain cargo starship \
-    wezterm kitty python3
+  private_home lists
   count_sed lists
+  only_fake_commands lists
   for (( i = 1; i <= 60; i++ )); do dirs+=("$RUN_HOME/d$i"); done
   mkdir -p "${dirs[@]}"
   : > "$dirs[1]/tool"
-  RUN_WITH+=(PATH="$SANDBOX/lists_bin:$PATH:${(j.:.)dirs}" FPATH="${(j.:.)dirs}")
+  RUN_WITH+=(PATH="$SANDBOX/lists_bin:${(j.:.)dirs}" FPATH="${(j.:.)dirs}")
   run_copy lists 'setup_report_dir
     collect_system_info || log WARN "collector failed"
     collect_terminal_info || log WARN "collector failed"

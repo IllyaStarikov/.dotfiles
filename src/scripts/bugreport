@@ -36,6 +36,10 @@ readonly CUT_OFF="(incomplete: stopped at the time limit)"
 readonly CURRENT_USER="$(whoami 2>/dev/null)"
 readonly MAX_LOG_LINES=2000
 
+# A report must not change the machine. rustup and its proxies (cargo, rustc)
+# download a whole toolchain when none is installed, even for --version.
+export RUSTUP_AUTO_INSTALL=0
+
 # Configuration
 DEBUG_MODE=0
 TEST_MODE=0
@@ -210,7 +214,7 @@ setup_report_dir() {
     "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
     "version": "1.0.0",
     "dotfiles_dir": "$(sanitize "$DOTFILES_DIR")",
-    "hostname": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<HOSTNAME>" || hostname -s)",
+    "hostname": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<HOSTNAME>" || uname -n | cut -d. -f1)",
     "user": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<USER>" || whoami)",
     "report_id": "${TIMESTAMP}",
     "options": {
@@ -264,9 +268,10 @@ sanitize() {
     # Private keys first, as they span lines. The BEGIN and END lines stay, so
     # that the sweep still finds a key that a collector sanitized line by line.
     # Then vendor-specific key formats (hyphen/underscore-delimited keys
-    # escape the generic 40-char rule below), then credentials embedded in
-    # URLs (git remotes with PATs) and HTTP auth headers (scheme + credential,
-    # e.g. "Authorization: Bearer x" / "token x"), then the generic patterns.
+    # escape the generic 40-char rule below), then webhook URLs, which work for
+    # everyone who knows them, then credentials embedded in URLs (git remotes
+    # with PATs) and HTTP auth headers (scheme + credential, e.g.
+    # "Authorization: Bearer x" / "token x"), then the generic patterns.
     # Secret-named keys are redacted as key=value / "key": "value", as flags
     # and netrc entries ("--token x", "password x"), and as line-leading
     # space-separated config (kitty/tmux: "remote_control_password x").
@@ -288,6 +293,7 @@ sanitize() {
         -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
         -e 's/xox[baprs]-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
         -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
+        -e "s#(https?://)[^[:space:]\"']*hooks?[./][^[:space:]\"'\\\\]*#\1<REDACTED>#gI" \
         -e 's/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/"[:space:]]+@/\1<REDACTED>@/g' \
         -e "s/(Authorization\\\\*[\"']?\]?[[:space:]]*[=:]+[[:space:]]*)($quoted|[^[:space:]\"']+([[:space:]]+[^[:space:]\"']+)?)/\1<REDACTED>/gI" \
         -e 's/Bearer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer <REDACTED>/g' \
@@ -299,7 +305,6 @@ sanitize() {
         -e "s/((^|[[:space:]])(-[A-Za-z0-9-]*($secret)|[A-Za-z0-9-]*(password|passwd|passphrase))[[:space:]]+)($quoted|[^[:space:]=:\"'][^[:space:]]*)/\1<REDACTED>/gI" \
         -e "s/^([[:space:]]*[A-Za-z0-9_.@-]*($secret)([_.@-][A-Za-z0-9_.@-]*)?[[:space:]]+)[^[:space:]=:].*$/\1<REDACTED>/gI" \
         -e 's/\/Users\/[^\/]+/\/Users\/<USER>/g' \
-        -e 's/\/usr\/local\/google\/home\/[^\/]+/\/usr\/local\/google\/home\/<USER>/g' \
         -e 's/\/usr\/local\/google\/[^[:space:]]*/~<REDACTED_PATH>/g' \
         -e 's/\/home\/[^\/]+/\/home\/<USER>/g' \
         -e 's/[a-zA-Z0-9_-]+\.c\.googlers\.com/<HOSTNAME>/g' \
@@ -328,7 +333,6 @@ sanitize() {
         -e 's/\/\/depot\/[^[:space:]]*/<DEPOT_PATH>/g' \
         -e 's/(Glug|googlespell|googlepaths|googlestyle|csimporter)/<REDACTED_PLUGIN>/g' \
         -e 's/<EMAIL>:[a-zA-Z0-9_-]+/<EMAIL>:<GITHUB_USER>/g' \
-        -e 's/git@github\.com:[a-zA-Z0-9_-]*[a-zA-Z0-9_-]+/<GITHUB_USER>/g' \
         "${user_rule[@]}"
 }
 
@@ -399,7 +403,7 @@ collect_system_info() {
             echo "Hostname: <HOSTNAME>"
             echo "User: <USER>"
         else
-            echo "Hostname: $(hostname)"
+            echo "Hostname: $(uname -n)"
             echo "User: $(whoami)"
         fi
         sanitize "Home: $HOME"
@@ -460,14 +464,15 @@ collect_system_info() {
         echo "=== Environment Variables (Sanitized) ==="
         # NUL-separated, so that a value with newlines stays one record: sorting
         # its lines on their own would print the inside of a private key.
-        # The first two patterns look at the name only; PAT has to be a whole
-        # word, because PATH is not a secret.
+        # The first three patterns look at the name only; PAT, SESSION and
+        # WEBHOOK have to be whole words, because PATH is not a secret.
         # The library exports its color codes, and printed in a terminal an
         # escape character would color the lines after it: leave these out.
         env -0 | while IFS= read -r -d '' entry; do
             [[ "$entry" == *$'\e'* ]] || print -r -- "${entry//$'\n'/\\n}"
         done | sort | grep -v -iE \
             -e '^[^=]*(PASS|DSN|DATABASE_URL)' -e '^([^=]*_)?PAT=' \
+            -e '^([^=]*_)?(SESSION|WEBHOOK)(_[^=]*)?=' \
             -e "TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|COOKIE|AUTH|ANTIGRAVITY|INVOKER|STREAMZ|CLOUDSDK|GOOGLE_|P4MERGE|P4CONFIG|X20_|SSH_AUTH" \
             | sanitize
     } > "$REPORT_DIR/system/environment.txt"
