@@ -55,11 +55,11 @@ printed when it ends, in the same order as with one job. Performance and stress
 tests always run alone. With `-v` and one job, a terminal shows the output while a
 test runs.
 
-**Time limits.** A test file is stopped after 120 seconds. The limit is for files that hang:
-the slowest ones need 20 seconds, and three times as much with several jobs on a busy machine.
-The few that need more are listed in `time_limit` in `runner.zsh`. `TEST_TIMEOUT` sets one
-limit for all. The summary names the files that took more than half of their limit, so that
-one that gets slower is seen before it is stopped.
+**Time limits.** A test file is stopped after 120 seconds. The limit is for files that hang,
+and leaves room for a busy machine, which can make a file three times slower. The few that
+need more are listed in `time_limit` in `runner.zsh`. `TEST_TIMEOUT` sets one limit for all.
+The summary names the files that took more than half of their limit, so that one that gets
+slower is seen before it is stopped.
 
 **Output.** Colors and the progress bar appear only on a terminal, and not with
 `--no-color`, `NO_COLOR=1` or in CI mode. `--junit` also writes the results to
@@ -67,9 +67,11 @@ one that gets slower is seen before it is stopped.
 
 **Failures.** For a failed test the runner prints every failed check with the
 name of its test case, the last 20 lines of output, the path of the full output
-and the command to run the test again. The directory of a failed test is kept,
-everything else is removed at the end. `TEST_TMP_DIR` chooses where the runner
-creates its directory (default `/tmp`); nothing else in there is touched.
+and the command to run the test again. It keeps the directory of that run,
+`dotfiles_test.*`, with the files of each failed test and the plugins that its home
+links to. Delete it when you no longer need it. Without a failure nothing is left.
+`TEST_TMP_DIR` chooses where the runner creates its directory (default `/tmp`);
+nothing else in there is touched.
 
 **Interrupting.** Ctrl-C stops the running tests, prints the results so far and
 exits with 130.
@@ -105,6 +107,7 @@ mistake. It also gets a home of its own, so that it cannot reach the real one wh
 | `PATH` | Starts with `lib/guard`, whose `tmux` refuses the live server |
 | `TMUX_TMPDIR` | Private, so the default tmux server is not the live one |
 | `TMUX_GUARD_LIVE` | Socket of the tmux server the run was started in, if any |
+| `TEST_STAND_IN` | The program behind every `stand_in`, one copy for all tests of a run |
 | `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | A test identity |
 | `VERBOSE`, `DEBUG` | `1` with `-v` or `-d`, otherwise `0` |
 | `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE` | As in your shell |
@@ -114,12 +117,18 @@ mistake. It also gets a home of its own, so that it cannot reach the real one wh
 `lazy-lock.json`, because lazy.nvim rewrites the lock file when it installs
 something. The installed Neovim plugins, Mason packages, treesitter parsers and
 zinit plugins are linked into `XDG_DATA_HOME`, which means that tests need no
-network and that anything new is installed into the private directory only.
+network and that nothing new is added to the installed ones. These links are made
+once for each run: a plugin that one test installs or removes is there or gone for
+the tests that follow. Everything else in the home is private to one test file.
 
 Nothing else from the shell where you start the runner reaches a test: no running program
 (`TMUX`, `KITTY_LISTEN_ON`), no access token, no setting (`FZF_DEFAULT_OPTS`, `NO_COLOR`), and
 no `TERM`. A test would otherwise pass here and fail in CI, where these are not set. One that
-needs such a variable sets it. Tmux servers that a test leaves behind are stopped.
+needs such a variable sets it.
+
+When a test file ends, the runner stops what it has left running, tmux servers included. A
+warning names the programs that were still in its process group. The test should stop these
+itself, because nothing else does when it is started without the runner.
 
 A test file that is started directly with `zsh` gets only a part of this, from
 `lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, and a `TEST_TMP_DIR`

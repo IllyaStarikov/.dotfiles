@@ -8,21 +8,15 @@
 #     - Everything in test_helpers.zsh: assertions, pass/fail/skip,
 #       run_test_functions
 #     - log() function with TRACE/DEBUG/INFO/SUCCESS/WARN/ERROR levels
-#     - TEST_SNAPSHOTS / TEST_WORKSPACE default paths
 #
-#   New tests should source test_helpers.zsh directly. This file exists
-#   to keep older tests in test/smoke/, test/integration/,
-#   test/performance/, test/e2e/, test/stress/, and test/security_test.zsh
-#   working without rewriting them all at once.
+#   New tests should source test_helpers.zsh directly. This file exists for
+#   the older tests that call log(): test/security_test.zsh,
+#   test/smoke/quick_check.zsh, test/smoke/basic_functionality.zsh and
+#   test/integration/scripts_functionality.zsh.
 
 # Source the canonical test helpers (provides assertions, pass/fail/skip,
 # describe, test_case, test_suite, etc.).
 source "${0:A:h}/test_helpers.zsh"
-
-# Default workspace and snapshot directories used by older tests.
-: "${TEST_WORKSPACE:=$TEST_TMP_DIR/workspace}"
-: "${TEST_SNAPSHOTS:=$TEST_TMP_DIR/snapshots}"
-mkdir -p "$TEST_WORKSPACE" "$TEST_SNAPSHOTS" 2>/dev/null
 
 # Logging compatibility shim. Older tests call log "TRACE"/"WARNING" which
 # the runner's log() doesn't recognize; map them to DEBUG/WARN.

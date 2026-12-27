@@ -166,6 +166,24 @@ test_a_test_file_remembers_the_server_it_was_started_in() {
   assert_equals "$remembered" /run/owner/default "from the outer test"
 }
 
+# Many tests build a PATH from the few programs that they need. The live socket has the user id
+# in its path, so without `id` the guard cannot tell it from others.
+test_refuses_every_server_when_the_user_id_is_unknown() {
+  local tool GUARD_PATH="$GUARD_DIR:$WORK/bin:$WORK/no_id"
+  mkdir "$WORK/no_id"
+  for tool in basename dirname mkdir; do
+    ln -s "$WORK/tools/$tool" "$WORK/no_id/$tool"
+  done
+  guard -- -S "$LIVE_SOCKET" kill-server
+  assert_refused "-S with the live socket"
+  guard TMUX="$LIVE_SOCKET,1,0" -- kill-server
+  assert_refused "TMUX of the live server"
+  guard TMUX_TMPDIR="$WORK/sockets" -- kill-server
+  assert_refused "a server that may be the test's own"
+  guard -- -V
+  assert_equals "$(recorded)" "-V" "-V needs no server"
+}
+
 # "$socket" of a cleanup that runs before the socket was chosen.
 test_refuses_an_empty_socket() {
   guard TMUX_TMPDIR="$WORK/sockets" -- -S "" kill-server

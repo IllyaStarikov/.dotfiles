@@ -9,15 +9,7 @@
 # It only clones. A full start of the configuration in an empty home would compile plugins
 # with cargo and install every Mason tool through npm, for several minutes on all cores.
 
-export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h}}"
-if [[ -z "${TEST_TMP_DIR:-}" ]]; then
-  # Without the runner, nothing else removes the clones, which are large.
-  export TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nvim-plugins.XXXXXX")"
-  trap 'rm -rf "$TEST_TMP_DIR"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-fi
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 describe "Installing the Neovim plugins"
 

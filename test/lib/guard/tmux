@@ -101,6 +101,12 @@ for arg in "$@"; do
   done
 done
 
+# Without it, the path of the live socket is unknown.
+if [ -z "$uid" ]; then
+  echo "tmux (test guard): refused, the user id is unknown. Is there an \`id\` in PATH?" >&2
+  exit 1
+fi
+
 if [ -n "$socket" ]; then
   is_live "$socket" && refuse "$socket is the live server"
   exec "$real" "$@"

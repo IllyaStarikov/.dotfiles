@@ -1,9 +1,10 @@
 #!/bin/bash
 # Stands in for any program that a test replaces: `stand_in` in test_helpers.zsh makes links to
-# this file. It runs the shell file "<name>.sh" next to the link that it was started through.
+# a copy of this file. It runs the shell file "<name>.sh" next to the link that it was started
+# through.
 #
 # macOS checks every new executable file when it is started for the first time, which takes a
-# second or more on a busy machine. A link to this file is not a new one, and the shell file is
+# second or more on a busy machine. A link to an old one is not a new one, and the shell file is
 # only read.
 
 # The code under test may have made a link to that link.

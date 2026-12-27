@@ -7,8 +7,8 @@
 set -uo pipefail
 
 zmodload zsh/datetime zsh/zselect
-# Built-in ln and mkdir: preparing the plugin data makes about a thousand links.
-zmodload -F zsh/files b:zf_ln b:zf_mkdir
+# Built-in ln, mkdir and rm: preparing the plugin data makes about a thousand links.
+zmodload -F zsh/files b:zf_ln b:zf_mkdir b:zf_rm
 
 # ============================================================================
 # CONFIGURATION
@@ -90,6 +90,7 @@ typeset -A TEST_STARTED   # Start time
 typeset -A TEST_LIMIT     # Time limit in seconds
 typeset -A TEST_STATUS    # Exit status of a finished test
 typeset -A TEST_DURATION  # Run time in seconds
+typeset -A TEST_LEFT      # Names of the programs that a finished test left running
 INTERRUPTED=0
 
 # Checks skipped inside test files, as "test name: reason"
@@ -433,8 +434,11 @@ time_limit() {
   # Clones every Neovim plugin, if it is asked to.
   [[ "${file:t}" == optional_plugin_test.zsh ]] && limit=600
 
-  # Starts bugreport or parts of it about fifty times, which takes 70 s alone.
+  # Starts bugreport or parts of it about fifty times.
   [[ "$file" == unit/scripts/bugreport_test.zsh ]] && limit=300
+
+  # Starts this runner about a hundred times.
+  [[ "$file" == unit/framework/runner_test.zsh ]] && limit=300
 
   print "${TEST_TIMEOUT:-$limit}"
 }
@@ -473,6 +477,7 @@ test_environment() {
     XDG_STATE_HOME="$home/.local/state"
     XDG_DATA_HOME="$home/.local/share"
     TEST_TMP_DIR="$dir/tmp"
+    TEST_STAND_IN="$RUN_ROOT/stand_in"
     TMUX_TMPDIR="$dir"
     GIT_CONFIG_GLOBAL="$RUN_ROOT/gitconfig"
     GIT_AUTHOR_NAME="Test User"
@@ -500,7 +505,14 @@ start_test() {
   TEST_ID[$file]=$((${#TEST_ID} + 1))
   dir="$RUN_ROOT/$TEST_ID[$file]"
   zf_mkdir -p "$dir/tmp" "$dir/home"/{.config,.cache/nvim,.local/state,.local/share}
-  zf_ln -s "$RUN_ROOT/nvim" "$dir/home/.config/nvim"
+  if [[ -d "$DOTFILES_DIR/src/neovim" ]]; then
+    link_tree "$DOTFILES_DIR/src/neovim" "$dir/home/.config/nvim" 0
+    # lazy.nvim writes to the lock file when it installs something.
+    if [[ -f "$dir/home/.config/nvim/lazy-lock.json" ]]; then
+      zf_rm -f "$dir/home/.config/nvim/lazy-lock.json"
+      cp "$DOTFILES_DIR/src/neovim/lazy-lock.json" "$dir/home/.config/nvim/"
+    fi
+  fi
   for entry in "$RUN_ROOT"/data/*(N/); do
     [[ "${entry:t}" == nvim ]] || zf_ln -s "$entry" "$dir/home/.local/share/${entry:t}"
   done
@@ -545,6 +557,7 @@ collect_finished() {
     TEST_STATUS[$file]=$rc
     duration=$((EPOCHREALTIME - TEST_STARTED[$file]))
     TEST_DURATION[$file]=$duration
+    stop_test_processes "$file"
     unset "TEST_PID[$file]"
     found=0
   done
@@ -560,32 +573,50 @@ stop_running_tests() {
   done
   for file in "${(@k)TEST_PID}"; do
     wait "$TEST_PID[$file]" 2>/dev/null
-    stop_escaped_processes "$file"
+    stop_test_processes "$file"
     remove_test_dir "$file"
   done
   TEST_PID=()
 }
 
-# Stop processes that survive the end of an aborted test because they have a
-# terminal of their own. They are found by the unique directory of the test in
-# their command line.
-stop_escaped_processes() {
-  # An empty part would turn the pattern into "/", which matches nearly every process.
+# Stop what a test has left running, whatever its result is. Its own process has ended, and
+# TEST_PID still has the id of that.
+# Usage: stop_test_processes <path below test/>
+stop_test_processes() {
+  # An empty part would turn the pattern below into "/", which matches nearly every process.
   [[ -n "${RUN_ROOT:-}" && -n "${TEST_ID[$1]:-}" ]] || return 0
-  pkill -KILL -f -- "$RUN_ROOT/$TEST_ID[$1]/" 2>/dev/null
-  return 0
-}
+  local dir="$RUN_ROOT/$TEST_ID[$1]" group="${TEST_PID[$1]:-}" socket
+  local -aU names
 
-# Remove what a test left behind, including tmux servers it did not stop.
-remove_test_dir() {
-  [[ -n "${TEST_ID[$1]:-}" ]] || return 0
-  local dir="$RUN_ROOT/$TEST_ID[$1]" socket
   for socket in "$dir"/**/tmux-<->/*(N=); do
     # A link can lead to the socket of a server that is not the test's own.
     [[ "${socket:A}" == "${dir:A}"/* ]] || continue
     "$GUARD_DIR/tmux" -S "$socket" kill-server 2>/dev/null
   done
-  rm -rf "$dir"
+
+  # `timeout` puts a test into a process group, which has the id of `timeout`. What the test has
+  # only just stopped gets up to a second to end.
+  [[ "$group" == <2-> ]] || group=""
+  repeat 50; do
+    [[ -n "$group" ]] && kill -0 -- "-$group" 2>/dev/null || { group=""; break; }
+    zselect -t 2
+  done
+  if [[ -n "$group" ]]; then
+    names=(${${(f)"$(pgrep -l -g "$group" 2>/dev/null)"}#* })
+    kill -KILL -- "-$group" 2>/dev/null
+    TEST_LEFT[$1]="${(j:, :)names}"
+  fi
+
+  # Tmux servers with a socket elsewhere, and programs with a terminal of their own, are in no such
+  # group. They have the unique directory of the test in their command line.
+  pkill -KILL -f -- "$dir/" 2>/dev/null
+  return 0
+}
+
+# Usage: remove_test_dir <path below test/>
+remove_test_dir() {
+  [[ -n "${RUN_ROOT:-}" && -n "${TEST_ID[$1]:-}" ]] || return 0
+  rm -rf "$RUN_ROOT/$TEST_ID[$1]"
 }
 
 # Print the part of a failed test's output that explains the failure: each
@@ -647,6 +678,9 @@ report_test() {
   fi
   clear_progress
   (( VERBOSE )) && (( ${#output} )) && print -rl -- "${output[@]}"
+  if (( ${+TEST_LEFT[$file]} && ! timed_out )); then
+    log WARN "$name left processes running${TEST_LEFT[$file]:+: $TEST_LEFT[$file]} (now stopped)"
+  fi
 
   if (( rc == 0 )); then
     (( ${#skip_reasons} )) && duration+="s, ${#skip_reasons} skipped" || duration+="s"
@@ -674,7 +708,6 @@ report_test() {
     title="TIMEOUT (killed after ${limit}s; TEST_TIMEOUT sets another limit)"
     message="TIMEOUT after ${limit}s"
     again="TEST_TIMEOUT=$((limit * 2)) "
-    stop_escaped_processes "$file"
   else
     title="EXIT $rc"
     # A range that starts before the first line would be empty.
@@ -765,11 +798,11 @@ link_tree() {
   return 0
 }
 
-# Prepare the installed plugins and the Neovim configuration for the tests.
+# Prepare the installed plugins for the tests.
 #
 # Tests use what is installed so that they need no network, but must not change
-# it: lazy.nvim installs what it misses and then rewrites lazy-lock.json next to
-# the configuration, and Mason downloads its registry once a day.
+# it: lazy.nvim installs what it misses, and Mason downloads its registry once a
+# day. All tests share the result, because it takes too long to make for each.
 prepare_plugins() {
   local data="${XDG_DATA_HOME:-$REAL_HOME/.local/share}"
   local state="${XDG_CACHE_HOME:-$REAL_HOME/.cache}/nvim/mason-registry-update"
@@ -791,14 +824,6 @@ prepare_plugins() {
       print -rn -- "$state_lines[1]"$'\n'"$EPOCHSECONDS" >"$RUN_ROOT/mason-registry-update"
     fi
   fi
-
-  if [[ -d "$DOTFILES_DIR/src/neovim" ]]; then
-    link_tree "$DOTFILES_DIR/src/neovim" "$RUN_ROOT/nvim" 0
-    if [[ -f "$RUN_ROOT/nvim/lazy-lock.json" ]]; then
-      rm "$RUN_ROOT/nvim/lazy-lock.json"
-      cp "$DOTFILES_DIR/src/neovim/lazy-lock.json" "$RUN_ROOT/nvim/"
-    fi
-  fi
 }
 
 setup_test_environment() {
@@ -813,6 +838,8 @@ setup_test_environment() {
 	directory = *
 EOT
   write_wrapper >"$RUN_ROOT/wrapper.zsh"
+  # Read only, so that a test which writes to a stand-in by mistake gets an error.
+  install -m 555 "$TEST_DIR/lib/stand_in.sh" "$RUN_ROOT/stand_in"
   log DEBUG "Test environment ready: $RUN_ROOT"
 }
 

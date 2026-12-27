@@ -5,7 +5,7 @@ Shared test framework and helpers for all test suites.
 ## Files
 
 - `test_helpers.zsh` - Test cases, assertions and helpers. Every test file sources it
-- `framework.zsh` - `test_helpers.zsh` plus `log` and default paths, for older tests
+- `framework.zsh` - `test_helpers.zsh` plus `log`, for older tests
 - `guard/tmux` - Stands in front of the real tmux and refuses the live server
 - `stand_in.sh` - Runs the commands of every program that `stand_in` makes
 - `check_shell_syntax.zsh` - Script that checks every shell script in the repository
@@ -25,8 +25,17 @@ each file explains its functions.
   (`nvim_embed_setup`, `nvim_embed_run`); `nvim_embed.lua` is its Lua side
 - `nvim_full.zsh` - Type keys into the complete Neovim configuration
   (`nvim_full_setup`, `nvim_full_run`); `nvim_full.lua` is its Lua side
+- `nvim_offline.lua` - Keep that configuration from downloading or installing anything
 - `workflow_sandbox.zsh` - Run the steps of a GitHub workflow with fake commands
   (`new_runner`, `run_job`, `run_step`)
+
+These do one thing for the tests of several files:
+
+- `child_zsh.zsh` - Run code in a clean zsh and keep its output (`run_child`)
+- `markdown.zsh` - Read sections, code blocks and tables of a Markdown page
+  (`section`, `code_in`, `table_rows`, `commands_in`)
+- `nvim_probe.zsh` - Run each case in a new `nvim --clean` that quits after it (`probe`)
+- `press_tab.zsh` - Press Tab after a command line and read what zsh offers (`press_tab`)
 
 ## Usage
 
@@ -45,7 +54,8 @@ fi
 
 This sets `TEST_DIR`, `DOTFILES_DIR` and `TEST_TMP_DIR`, unless the runner has done so, and
 changes to `TEST_TMP_DIR`. A `TEST_TMP_DIR` that it made is removed when the file ends, after
-an EXIT trap of the file. It stays when there is a tmux socket in it.
+an EXIT trap of the file, also with Ctrl-C or SIGTERM. A file that sets its own traps for
+these signals has to call `exit` in them. The directory stays when there is a tmux socket in it.
 
 ## Core Functions
 
@@ -89,7 +99,6 @@ assert_file_contains "/path" "text"  # Basic regular expression
 assert_file_executable "/path"       # Also called assert_executable
 assert_directory_exists "/path"
 assert_symlink_exists "/path"
-assert_command_exists "git"
 ```
 
 Every assertion takes an optional message as its last argument. A failure prints
@@ -122,13 +131,14 @@ cleanup_test                         # The same, at the end
 stand_in "$dir/git" <<<'echo "$*"'   # Make a program that runs these shell commands
 sandbox_theme                        # Call before running `theme` or switch-theme.sh
 nvim_plugins_synced                  # True when the Neovim plugins are installed
-nvim_test "name" "lua code" "text"   # Run Lua in Neovim and look for the text
 ```
 
-`nvim_test` starts the whole configuration. A file that uses it calls `skip_file`
-when `nvim_plugins_synced` is false, because CI does not install the plugins in every
-job. In a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` fail the
-file when they are missing.
+A file that starts the whole Neovim configuration calls `skip_file` when
+`nvim_plugins_synced` is false, because CI does not install the plugins in every job. In
+a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` fail the file when
+they are missing.
+
+A helper that no test calls is dead code: `unit/framework/helpers_test.zsh` fails for it.
 
 ### Replacing Commands
 
@@ -143,9 +153,10 @@ path=("$TEST_TMP_DIR/bin" $path)
 
 The scripts under test run in a process of their own, where a shell function of the
 test does not exist, so a command is replaced by a program that comes first in `PATH`.
-`stand_in` writes its shell commands (bash) to `<path>.sh` and makes `<path>` a link to
-`stand_in.sh`, which runs them. Do not write to `<path>` itself: that would overwrite
-`stand_in.sh`.
+`stand_in` writes its shell commands (bash) to `<path>.sh` and makes `<path>` a link to a
+copy of `stand_in.sh`, which runs them. All stand-ins share that copy, so do not write to
+`<path>` itself. Call `stand_in` again to change the commands, and remove `<path>` first to
+put something else there.
 
 A new script with `chmod +x` works too, but macOS checks every new executable file when
 it is started for the first time. That takes a second or more on a busy machine.
@@ -160,6 +171,7 @@ then on `tmux` is a wrapper that
   or the one the tests were started in (`TMUX_GUARD_LIVE`, set from `$TMUX`);
 - refuses plain `tmux` when neither `TMUX` nor `TMUX_TMPDIR` names a server, or
   when the directory in `TMUX_TMPDIR` is gone;
+- refuses every server when `id` is not in `PATH`, because the live one is then unknown;
 - passes everything else on, with the socket named by `-S`.
 
 A refusal prints `tmux (test guard): refused` with the reason and exits with 1.

@@ -68,7 +68,6 @@ assertions=(
   "assert_symlink_exists|$WORK/link|$WORK/plain"
   "assert_file_executable|$WORK/runnable|$WORK/plain"
   "assert_executable|$WORK/runnable|$WORK/plain"
-  "assert_command_exists|zsh|no-such-command"
   "assert_file_contains|$WORK/text wor|$WORK/text absent"
   "assert_equals|a a|a b"
   "assert_not_equals|a b|a a"
@@ -148,10 +147,9 @@ check "assert_equals shows both values and the message" \
 
 for call in "assert_file_exists $WORK/none" "assert_directory_exists $WORK/none" \
   "assert_symlink_exists $WORK/none" "assert_file_executable $WORK/none" \
-  "assert_command_exists no-such-command" "assert_file_contains $WORK/text absent" \
-  "assert_executable $WORK/none" "assert_not_equals a a" "assert_match a b" \
-  "assert_not_empty ''" "assert_empty a" "assert_greater_than 1 2" "assert_less_than 2 1" \
-  "assert_success 1" "assert_failure 0"; do
+  "assert_file_contains $WORK/text absent" "assert_executable $WORK/none" \
+  "assert_not_equals a a" "assert_match a b" "assert_not_empty ''" "assert_empty a" \
+  "assert_greater_than 1 2" "assert_less_than 2 1" "assert_success 1" "assert_failure 0"; do
   probe test_helpers "$call 'custom message'"
   check "${call%% *} shows the caller's message" says "custom message"
 done
@@ -231,6 +229,10 @@ done
 probe framework 'source "$TEST_DIR/lib/test_helpers.zsh"' 'fail boom; exit 0'
 check "the same when the helpers are loaded twice" test "$PROBE_RC" -eq 1
 
+rm -rf "$WORK/tmp"
+probe framework 'assert_empty "$(print -r -- "$TEST_TMP_DIR"/*(ND))"'
+check "framework.zsh puts nothing into the directory of the test either" accepted
+
 # A subshell inherits the counters of the file, but its own exit status is about
 # something else.
 probe test_helpers 'fail boom; (exit 0) && print "the subshell succeeded"'
@@ -292,6 +294,13 @@ for ending in 'trap "[[ -d \$TEST_TMP_DIR ]] || print too early" EXIT; exit 0|0'
     eval '(( PROBE_RC == ${ending##*|} )) && ! says "too early" && [[ ! -e "$USED_TMP_DIR" ]]'
 done
 
+# zsh runs no exit hooks when a signal ends it.
+for signal in INT:130 TERM:143; do
+  start_directly -- "kill -${signal%:*} \$\$" 'print "still running"'
+  check "SIG${signal%:*} ends the file with status ${signal#*:}, and it is removed as well" \
+    eval '(( PROBE_RC == ${signal#*:} )) && ! says "still running" && [[ ! -e "$USED_TMP_DIR" ]]'
+done
+
 # tmux falls back to /tmp, the live server, when the directory of its socket is gone.
 start_directly -- 'zmodload zsh/net/socket; mkdir tmux-1; cd tmux-1; zsocket -l default'
 check "it stays when there is a socket in it, which a program may still use" \
@@ -347,8 +356,15 @@ check "without a new executable file for each of them" accepted
 check "and without a change to the one that they share" \
   test "$(cat "$TEST_DIR/lib/stand_in.sh")" = "$shared"
 
+# A test that forgets that a stand-in is a link, or code under test that writes to it. In a
+# checkout of its own, because this one would lose the file.
+start_directly -- 'stand_in ./gadget <<<"echo found"' './gadget && print broken >./gadget'
+check "a write to a stand-in does not reach the checkout" eval \
+  'says found && cmp -s "$CHECKOUT/test/lib/stand_in.sh" "$TEST_DIR/lib/stand_in.sh"'
+
 # The test would go on with the real program.
-for problem in "mkdir gone; cd gone; rmdir ../gone" "__STAND_IN=/none"; do
+for problem in "mkdir gone; cd gone; rmdir ../gone" \
+  "TEST_TMP_DIR=${(q)WORK}/home; __STAND_IN=/none"; do
   probe test_helpers "cd ${(q)WORK}/bin; $problem" "stand_in ./gadget <<<'echo one'" \
     'print "still running"'
   check "ends the file when it cannot make the program, after $problem" \
@@ -399,51 +415,6 @@ for required in "" 0 1; do
   check "and true with them" eval 'accepted && [[ "$PROBE_OUT" == yes ]]'
 done
 
-describe "nvim_test"
-
-mkdir -p "$WORK/stubs"
-# Usage: stub <command> <line of shell code>
-stub() { stand_in "$WORK/stubs/$1" <<<"$2"; }
-use_stubs="path=(${(q)WORK}/stubs)"
-
-probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)"'
-check "fails when nvim or timeout is missing" rejected
-check "and says so, with the name of the test" \
-  eval 'says "greeting: " && says "nvim or timeout not found"'
-probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)" hello'
-check "also when a text is expected" eval 'rejected && says "nvim or timeout not found"'
-
-stub timeout 'echo "$2" >'"${(q)WORK}/limit; echo half; exit 124"
-probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)"'
-check "fails when nvim hangs" eval 'rejected && says "greeting: timed out"'
-check "after less time than the runner gives the whole file" \
-  eval '[[ "$(<$WORK/limit)" == <1-29> ]]'
-
-stub timeout 'shift 2; exec "$@"'
-stub nvim 'echo half; exit 3'
-for expected in '' half; do
-  probe test_helpers "$use_stubs" "nvim_test greeting 'print(1)' $expected"
-  check "fails when nvim fails${expected:+ after the expected text}" \
-    eval 'rejected && says "greeting: " && says "status 3" && says half'
-done
-
-if command -v nvim >/dev/null && command -v timeout >/dev/null; then
-  probe test_helpers "nvim_test greeting \"error('boom')\""
-  check "fails on a Lua error" eval 'rejected && says "greeting: " && says boom'
-  probe test_helpers "nvim_test greeting \"print('hello')\" goodbye"
-  check "fails without the expected text" eval 'rejected && says hello && says goodbye'
-  probe test_helpers "nvim_test greeting \"print('hello')\" hello"
-  check "passes with the expected text" counts 1 0 0
-  probe test_helpers "nvim_test greeting \"print('hello')\""
-  check "passes when nothing is expected" counts 1 0 0
-  probe test_helpers "nvim_test greeting \"vim.defer_fn(function()
-    print('later') vim.cmd('qa!') end, 50)\" later"
-  check "waits for code that quits by itself" counts 1 0 0
-else
-  test_case "with a real nvim"
-  skip "nvim or timeout is not installed"
-fi
-
 describe "The helpers stay away from other processes"
 
 # A test may run next to other tests and to the programs of the user.
@@ -489,6 +460,26 @@ found="$(chained_assertions "$TEST_DIR"/**/*_test.zsh(N.))"
 if [[ -n "$found" || -z "$(chained_assertions "$WORK/chain")" ]]; then
   (( BROKEN += 1 ))
   fail "use assert_match with alternatives instead: $found"
+else
+  pass
+fi
+
+describe "Every helper is used"
+
+# The other test files and helpers, without comments. This file calls each helper to test it.
+callers=("$TEST_DIR"/**/*.zsh(N.))
+callers=("${(@)callers:#*/(test_helpers|helpers_test).zsh}")
+sed '/^[[:space:]]*#/d' "${callers[@]}" >"$WORK/callers"
+unused=()
+for name in ${(ok)functions[(I)[a-z]*]}; do
+  [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
+  grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "$WORK/callers" \
+    || unused+=("$name")
+done
+test_case "test_helpers.zsh has no function that no test calls"
+if (( ${#unused} )); then
+  (( BROKEN += 1 ))
+  fail "not called: $unused"
 else
   pass
 fi

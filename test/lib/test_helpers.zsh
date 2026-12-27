@@ -14,6 +14,10 @@ if [[ -z "${TEST_TMP_DIR:-}" ]]; then
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-test.XXXXXX")" || exit 1
   TEST_TMP_DIR="${TEST_TMP_DIR:A}"
   typeset -gr __OWN_TMP_DIR="$TEST_TMP_DIR" __TMP_DIR_OWNER="$sysparams[pid]"
+  # zsh runs its exit hooks, one of which removes the directory, only when it exits by itself.
+  # timeout(1) sends TERM twice, and the second one must not end the hooks.
+  trap 'trap "" INT TERM; exit 130' INT
+  trap 'trap "" INT TERM; exit 143' TERM
 fi
 export TEST_TMP_DIR="${TEST_TMP_DIR:a}"
 
@@ -177,11 +181,18 @@ setup_test() {
 }
 
 # Replace a program: make an executable that runs the shell commands (bash) from standard input.
-# Put its directory in front of PATH. The commands are in <path>.sh. Never write to <path>
-# itself, which is a link to a file of this repository.
+# Put its directory in front of PATH. The commands are in <path>.sh. To change them, write to that
+# file or call this again: <path> itself is a link to a program that all stand-ins share.
 # Usage: stand_in <path> <<<'echo "git $*" >>"$RECORD"'
 stand_in() {
-  { cat >|"$1.sh" && ln -sfn "$__STAND_IN" "$1" && [[ -x "$1" ]] } && return
+  # A copy of stand_in.sh, so that no write through a link can reach the checkout. The runner
+  # makes one for all tests of a run, because macOS checks each new program at its first start.
+  local program="${TEST_STAND_IN:-}"
+  if [[ ! -x "$program" ]]; then
+    program="$TEST_TMP_DIR/.stand_in"
+    [[ -x "$program" ]] || command -p install -m 555 "$__STAND_IN" "$program"
+  fi
+  { cat >|"$1.sh" && ln -sfn "$program" "$1" && [[ -x "$1" ]] } && return
   # The test must not go on and start the real program.
   fail "Cannot create the stand-in $1"
   exit 1
@@ -242,10 +253,6 @@ assert_symlink_exists() {
 
 assert_directory_exists() {
   [[ -d "$1" ]] || _assertion_failed "${2:-}" "Directory does not exist: $1"
-}
-
-assert_command_exists() {
-  command -v "$1" &>/dev/null || _assertion_failed "${2:-}" "Command not found: $1"
 }
 
 assert_empty() {
@@ -380,40 +387,6 @@ test_suite() {
       fail "Test function not defined: $func"
     fi
   done
-}
-
-# Run Lua code in a headless Neovim and check what it prints.
-# Usage: nvim_test <test name> <Lua code> [expected text]
-# Without an expected text, the output must not mention an error.
-nvim_test() {
-  local test_name="$1" lua_code="$2" expected="${3:-}" output rc
-
-  # Async tests schedule work via vim.defer_fn and call vim.cmd('qa!')
-  # themselves when done; appending -c "qa!" here used to kill nvim before
-  # any callback ran, so their output was ALWAYS empty. Only append the
-  # quit for synchronous snippets that never quit on their own.
-  local -a quit_cmd=(-c "qa!")
-  [[ "$lua_code" == *"qa!"* ]] && quit_cmd=()
-
-  # Well below the time that the runner gives a whole file, so that this can still
-  # tell which test hangs.
-  output="$(timeout --kill-after=2 15 nvim --headless -c "lua $lua_code" "${quit_cmd[@]}" 2>&1)"
-  rc=$?
-
-  # The exit status does not show an error in the Lua code, only the output does.
-  if (( rc == 124 || rc == 137 )); then
-    fail "$test_name: timed out, output: $output"
-  elif (( rc == 127 )); then
-    fail "$test_name: nvim or timeout not found"
-  elif (( rc != 0 )); then
-    fail "$test_name: nvim ended with status $rc, output: $output"
-  elif [[ -n "$expected" && "$output" != *"$expected"* ]]; then
-    fail "$test_name: Expected: $expected, Got: $output"
-  elif [[ -z "$expected" && "$output" == *[Ee]rror* ]]; then
-    fail "$test_name: Neovim error: $output"
-  else
-    pass
-  fi
 }
 
 # Run every test_* function that the test file defined, in alphabetical order.

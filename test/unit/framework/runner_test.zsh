@@ -88,6 +88,15 @@ exits() { (( RUN_RC == $1 )); }
 says() { [[ "$RUN_OUT" == *"$1"* ]]; }
 silent_about() { [[ "$RUN_OUT" != *"$1"* ]]; }
 colored() { says $'\e['; }
+# Usage: stopped <file with a process id>. True when that process ends within 5 s. It is waited
+# for because the id is in use until the system has removed the process.
+stopped() {
+  local pid="$(<"$1")"
+  [[ "$pid" == <2-> ]] || return 1
+  repeat 50; do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done
+  kill -KILL "$pid" # the check has failed, so this file has to stop it
+  return 1
+}
 plain() { silent_about $'\e'; }
 
 # True when exactly the named test files ran, each of them once.
@@ -277,10 +286,11 @@ mv "$WORK/helpers.zsh" "$FIXTURE/test/lib/test_helpers.zsh"
 
 describe "Time limits"
 
-# A process on a terminal of its own is not in the process group of the test.
+# A process on a terminal of its own is not in the process group of the test. It ends after some
+# minutes, for the case that this file is killed or the runner does not stop it.
 escaping=('print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"'
   'print "print \$\$ >$REAL_HOME/child" >>"$TEST_TMP_DIR/child.zsh"'
-  'print "while :; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"'
+  'print "repeat 900; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"'
   'zmodload zsh/zpty zsh/zselect' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'zselect -t 6000')
 if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   rm -rf "$FIXTURE/test/unit"
@@ -297,7 +307,7 @@ if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   check "it is in the JUnit report" \
     grep -q ">TIMEOUT after 7s</failure>" "$FIXTURE/test/test-results.xml"
   check "a process that left its process group is stopped as well" \
-    eval '[[ -s "$WORK/home/child" ]] && ! kill -0 "$(<$WORK/home/child)" 2>/dev/null'
+    eval '[[ -s "$WORK/home/child" ]] && stopped "$WORK/home/child"'
   check "a slow test that ends in time passes" eval '[[ "$RUN_OUT" == *"slow_test ("<4-6>s\)* ]]'
   slow="${${RUN_OUT#*Slow Tests}%%$'\n\n'*}"
   check "the summary names it, with its time and limit" \
@@ -305,6 +315,20 @@ if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   check "but no quick test and none that was killed" \
     eval '[[ "$slow" != *(quick|hang|terminal)_test* ]]'
   rm -f "$FIXTURE/test/test-results.xml"
+
+  add_test unit/left_test.zsh 'sleep 300 &' 'print -r -- "$!" >"$REAL_HOME/left"' pass
+  run_runner -- unit/left
+  check "a program that a test leaves running is stopped" \
+    eval 'exits 0 && stopped "$WORK/home/left"'
+  check "with a warning that names both" \
+    eval '[[ "$RUN_OUT" == *"left_test left processes running: "*sleep* ]]'
+  add_test unit/left_test.zsh 'sleep 300 &' 'print -r -- "$!" >"$REAL_HOME/left"' 'fail "boom"'
+  run_runner -- unit/left
+  check "also after a failure" eval 'exits 1 && stopped "$WORK/home/left"'
+  add_test unit/left_test.zsh 'sleep 300 &' 'kill "$!"' pass
+  run_runner -- unit/left
+  check "one that the test has stopped itself is not mentioned" \
+    eval 'exits 0 && silent_about "left processes"'
 else
   test_case "a test over its time limit"
   skip "neither timeout nor gtimeout is installed"
@@ -329,7 +353,7 @@ run_runner "PATH=$WORK/continued:$PATH" TEST_TIMEOUT=1 -- unit/terminal
 check "a test that was killed is reported so when its status is the one of SIGCONT" \
   says "terminal_test - TIMEOUT (killed after 1s;"
 check "and what it left behind is stopped" \
-  eval '[[ -s "$WORK/home/child" ]] && ! kill -0 "$(<$WORK/home/child)" 2>/dev/null'
+  eval '[[ -s "$WORK/home/child" ]] && stopped "$WORK/home/child"'
 
 # As a test file does that ends with the status of a `timeout` of its own
 add_test unit/inner_test.zsh 'exit 124'
@@ -466,6 +490,26 @@ check "new plugins and parsers are not added to the installed ones" test "${#add
 check "removing the test's home keeps the installed plugins" \
   test -f "$real_data/nvim/lazy/one.nvim/lua/one.lua"
 
+add_test unit/a_test.zsh 'cd "$XDG_CONFIG_HOME/nvim"' 'rm init.lua' 'touch new.lua' \
+  'print changed >lazy-lock.json' pass
+add_test unit/b_test.zsh 'cd "$XDG_CONFIG_HOME/nvim"' \
+  'assert_equals "$(print *) $(<lazy-lock.json)" "init.lua lazy-lock.json locked"' true
+run_runner -- -j 1 unit/a_test unit/b_test
+check "a test that changes its Neovim configuration does not change that of the next one" exits 0
+rm "$FIXTURE/test/unit/b_test.zsh"
+
+# macOS checks a new program when it is started for the first time, which takes a while.
+for name in a b; do
+  add_test unit/${name}_test.zsh 'program="$TEST_TMP_DIR/gadget"' \
+    'stand_in "$program" <<<"echo x"; assert_equals "$("$program")" x' \
+    'print -r -- "${program:A}" >>"$REAL_HOME/programs"'
+done
+run_runner -- unit/a_test unit/b_test
+programs=("${(@f)$(cat "$WORK/home/programs")}")
+check "all stand-ins of a run share one program, which is not in the checkout" eval \
+  'exits 0 && [[ "$programs[1]" == "${WORK:A}/nested/"* && "$programs[1]" == "$programs[2]" ]]'
+rm "$FIXTURE/test/unit/b_test.zsh"
+
 # Whoever starts the runner, and wherever, a test gets the same environment. Otherwise it passes
 # on one machine and fails on another, and it can reach the accounts and programs of the user.
 outside=(TMUX=/x,1,0 KITTY_LISTEN_ON=unix:/x NVIM=/x ZDOTDIR=/x GIT_DIR=/x TERM=xterm NO_COLOR=1
@@ -580,11 +624,14 @@ if ! command -v tmux >/dev/null; then
 elif (( ${#socket} > 103 )); then
   skip "the temporary directory has too long a path for a socket"
 else
-  add_test unit/a_test.zsh 'tmux -f /dev/null new-session -d "sleep 60"' \
-    "tmux display-message -p '#{pid}' >${(q)WORK}/tmux_pid" pass
-  run_runner -- unit/a_test.zsh
-  check "a real server left by a test is stopped" \
-    eval '[[ -s "$WORK/tmux_pid" ]] && ! kill -0 "$(<$WORK/tmux_pid)" 2>/dev/null'
+  for entry in "tmux|pass" "tmux|fail boom" 'tmux -S "$TEST_TMP_DIR/s"|pass'; do
+    rm -f "$WORK/tmux_pid"
+    add_test unit/a_test.zsh "${entry%|*} -f /dev/null new-session -d 'sleep 60'" \
+      "${entry%|*} display-message -p '#{pid}' >${(q)WORK}/tmux_pid" "${entry#*|}"
+    run_runner -- unit/a_test.zsh
+    check "a real server left by a test is stopped, with ${entry%|*} and then ${entry#*|}" \
+      eval '[[ -s "$WORK/tmux_pid" ]] && stopped "$WORK/tmux_pid"'
+  done
 fi
 
 describe "Variables and options"
@@ -612,16 +659,17 @@ check "CI=false is not CI mode" silent_about "[PASS]"
 # The limit only has to stop a file that hangs, so it is the same everywhere.
 add_test stress/a_test.zsh pass
 add_test unit/scripts/bugreport_test.zsh pass
-for entry in "CI=|120 120 300" "CI=1|120 120 300" "TEST_TIMEOUT=20|20 20 20"; do
+add_test unit/framework/runner_test.zsh pass
+for entry in "CI=|120 120 300 300" "CI=1|120 120 300 300" "TEST_TIMEOUT=20|20 20 20 20"; do
   limits=(${=entry#*|})
   run_runner "${entry%%|*}" -- -d --unit --stress
-  for name in unit/a stress/a unit/scripts/bugreport; do
+  for name in unit/a stress/a unit/scripts/bugreport unit/framework/runner; do
     check "${entry%%|*} gives ${name}_test $limits[1] s" \
       says "${name}_test.zsh (limit: $limits[1] s)"
     shift limits
   done
 done
-rm -rf "$FIXTURE/test/unit/scripts"
+rm -rf "$FIXTURE"/test/unit/{scripts,framework}
 
 # A CI job that has installed the plugins sets the variable.
 add_test unit/needs_plugins_test.zsh 'nvim_plugins_synced || skip_file "no plugins"' pass
