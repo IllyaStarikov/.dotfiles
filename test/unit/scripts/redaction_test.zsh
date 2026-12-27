@@ -73,9 +73,14 @@ test_both_hide_the_tokens_of_vendors() {
     "eyJ$KEY.$KEY.x-_y"
     "AKIA$KEY${KEY[1,4]}"
     "xoxb-12-ab"
+    "xoxc-12-ab"
+    "xoxd-ab%2Bcd%2Fe-12"
     "xapp-1-A0-12-$KEY"
     "sk_live_ab12"
     "tskey-auth-k1-ab"
+    "hvs.$KEY${KEY[1,8]}"
+    "hvb.$KEY${KEY[1,8]}"
+    "dckr_pat_$KEY${KEY[1,8]}"
   )
   check_both is_token_hidden "a "${^tokens}" b"
 }
@@ -95,6 +100,14 @@ test_both_hide_what_a_name_marks_as_secret() {
     "x encryption_key: $KEY" \
     "run -e OPENAI_KEY=$KEY" \
     "{\"OPENAI_KEY\":\"$KEY\"}" \
+    "run -e OPENAI_KEY_2=$KEY" \
+    "run -e OPENAI_KEY2=$KEY" \
+    "run -e AWS_SESSION=$KEY" \
+    "run -e OP_SESSION_my_db=$KEY" \
+    "{\"SESSION\":\"$KEY\"}" \
+    "x session_id=$KEY" \
+    "{\"session_id\":\"$KEY\"}" \
+    "https://db/webhook?id=$KEY" \
     "https://db/v1?key=$KEY" \
     "https://db/v1?a=b&key=$KEY" \
     "//db/:_auth=$KEY" \
@@ -116,6 +129,9 @@ test_both_hide_what_follows_a_flag() {
     "sh -c '--token $KEY'" \
     "[\"--token\",\"$KEY\"]" \
     "{ \"run\", \"--token\", \"$KEY\" }" \
+    "curl --cookie sid=$KEY" \
+    "curl --cookie a=b; sid=$KEY http://db" \
+    "[\"--cookie\",\"sid=$KEY\"]" \
     "run -u bob:$KEY" \
     "x=-u bob:$KEY" \
     "run --user=bob:$KEY"
@@ -147,8 +163,13 @@ test_both_keep_ordinary_text() {
     "run --max-tokens 100" \
     "run -u bob --keys 3" \
     "KEY_BACKSPACE=2" \
+    "KEY_2=x" \
+    "session_start=12" \
+    "OBSESSION=12" \
     "hotkey: x" \
     "cookies are on" \
+    "curl --cookie-jar file" \
+    "https://db/hookup?id=1" \
     "xapp-gtk3-module loaded" \
     "r8_unorm"
 }

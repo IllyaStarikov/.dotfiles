@@ -37,9 +37,18 @@ readonly CURRENT_USER="$(whoami 2>/dev/null)"
 readonly CURRENT_HOST="${$(uname -n 2>/dev/null)%%.*}"
 readonly MAX_LOG_LINES=2000
 
-# A report must not change the machine. rustup and its proxies (cargo, rustc)
-# download a whole toolchain when none is installed, even for --version.
-export RUSTUP_AUTO_INSTALL=0
+# A report must not change the machine, but some of the programs it starts download
+# what they miss. The collectors that start them pass on the settings below. These
+# are not exported for the whole script: the report lists the environment, where
+# they would look like settings of the user.
+#
+# rustup and its proxies (cargo, rustc) install a whole toolchain, even for --version.
+readonly -a RUST_WITHOUT_DOWNLOADS=(RUSTUP_AUTO_INSTALL=0)
+# The Neovim configuration installs missing plugins and tree-sitter parsers unless CI
+# is true. It clones lazy.nvim itself in any case, which only git can refuse. git on
+# its own is not enough: lazy.nvim would try each plugin again and again, and then
+# write a lock file without them.
+readonly -a NVIM_WITHOUT_DOWNLOADS=(CI=true GIT_ALLOW_PROTOCOL=file)
 
 # Configuration
 DEBUG_MODE=0
@@ -287,8 +296,9 @@ sanitize() {
     # Secret-named keys are redacted as key=value / "key": "value", as flags,
     # also in a list ("--token x", "--token", "x"), as netrc entries
     # ("password x"), and as line-leading space-separated config (kitty/tmux:
-    # "remote_control_password x"). FOO_KEY has to be in capitals, because
-    # primary_key and the like are no secrets.
+    # "remote_control_password x"). FOO_KEY and SESSION have to be in capitals,
+    # because primary_key, "session: 3" and the like are no secrets. The value of
+    # --cookie can be a list, and ps shows it without quotes: --cookie a=b; c=d
     # test/unit/scripts/redaction_test.zsh has what censor-env hides as well.
     print -r -- "$input" | LC_ALL=C sed -E \
         -e "s/-----BEGIN $pem.*-----END $pem( BLOCK)?-----/<REDACTED_KEY>/g" \
@@ -308,20 +318,21 @@ sanitize() {
         -e 's/ya29\.[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
         -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
         -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
-        -e 's/(xox[baprs]|xapp-[0-9])-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+        -e 's/(xox[a-eprs]|xapp-[0-9])-[A-Za-z0-9%+\/=-]+/<REDACTED_TOKEN>/g' \
+        -e 's/(hv[bs]\.|dckr_pat_)[A-Za-z0-9_-]{20,}/<REDACTED_TOKEN>/g' \
         -e 's/tskey-[a-z]+-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
         -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
-        -e "s#(https?://)[^[:space:]\"']*hooks?[./][^[:space:]\"'\\\\]*#\1<REDACTED>#gI" \
+        -e "s#(https?://)[^[:space:]\"']*hooks?[./?][^[:space:]\"'\\\\]*#\1<REDACTED>#gI" \
         -e 's/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/"[:space:]]+@/\1<REDACTED>@/g' \
         -e "s/(Authorization\\\\*[\"']?\]?[[:space:]]*[=:]+[[:space:]]*)($quoted|[^[:space:]\"']+([[:space:]]+[^[:space:]\"']+)?)/\1<REDACTED>/gI" \
         -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1<REDACTED>/gI' \
         -e 's/[A-Za-z0-9+\/]{40,}/<REDACTED_TOKEN>/g' \
         -e 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP_ADDRESS>/g' \
         -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g' \
-        -e "s/(_KEY\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/g" \
+        -e "s/((_KEY(_?[0-9]+)?|(^|[^A-Za-z0-9])([A-Z0-9]+_)*SESSION(_[A-Za-z0-9_]+)?|session_id)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/g" \
         -e "s/((($secret)[A-Za-z0-9_-]*|pass|pwd|auth[0-9]*|credentials?|[?&]key)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/gI" \
         -e "s/((^|[[:space:]=\"'])(-u|--user)([[:space:]]+|=))(\"[^\":]*:[^\"]*(\"|$)|'[^':]*:[^']*('|$)|[^[:space:]:\"']+:[^[:space:]]+)/\1<REDACTED>/g" \
-        -e "s/((^|[[:space:]=\"'])-[A-Za-z0-9_-]*($secret)([[:space:]]+|\\\\*[\"'],[[:space:]]*))($quoted|<[^[:space:]>]*>?|[^[:space:]=:\"'<][^[:space:]]*)/\1<REDACTED>/gI" \
+        -e "s/((^|[[:space:]=\"'])-[A-Za-z0-9_-]*($secret|cookie)([[:space:]]+|\\\\*[\"'],[[:space:]]*))($quoted|<[^[:space:]>]*>?|[^[:space:]=:\"'<][^[:space:]]*(;[[:space:]]+[^[:space:]=\"'<]+=[^[:space:]]*)*)/\1<REDACTED>/gI" \
         -e "s/((^|[[:space:]])[A-Za-z0-9-]*(password|passwd|passphrase)[[:space:]]+)($quoted|[^[:space:]=:\"'][^[:space:]]*)/\1<REDACTED>/gI" \
         -e "s/^([[:space:]]*[A-Za-z0-9_.@-]*($secret)([_.@-][A-Za-z0-9_.@-]*)?[[:space:]]+)[^[:space:]=:].*$/\1<REDACTED>/gI" \
         -e 's/\/Users\/[^\/]+/\/Users\/<USER>/g' \
@@ -521,7 +532,8 @@ collect_system_info() {
 #######################################
 collect_software_versions() {
     log PROGRESS "Collecting software versions"
-    
+
+    local -x "${RUST_WITHOUT_DOWNLOADS[@]}"
     local ver_file="$REPORT_DIR/system/versions.txt"
     local python=python3 pip=pip3
     command -v python3 >/dev/null 2>&1 || python=python
@@ -820,10 +832,13 @@ collect_checkhealth() {
     # The checks run asynchronously, and Neovim sets the filetype after the
     # last one. cquit makes a wait that expires count as a failure.
     # --foreground keeps nvim in our process group, so that Ctrl-C reaches it.
+    # Once the configuration is loaded, git may use the network again: one of the
+    # checks asks GitHub for the latest version of Neovim.
+    local allow_git="lua vim.env.GIT_ALLOW_PROTOCOL = nil"
     local wait_done="if not vim.wait(25000, function()"
     wait_done+=" return vim.bo.filetype == 'checkhealth' end, 50) then vim.cmd('cquit') end"
-    $timeout_cmd --foreground 30 nvim --headless "+checkhealth" "+lua $wait_done" \
-        "+w! $health_file" "+qa!" >/dev/null 2>&1 || {
+    $timeout_cmd --foreground 30 nvim --headless "+$allow_git" "+checkhealth" \
+        "+lua $wait_done" "+w! $health_file" "+qa!" >/dev/null 2>&1 || {
         echo "$CHECKHEALTH_FAILED" > "$health_file"
         echo "This is expected on some systems with many plugins." >> "$health_file"
     }
@@ -843,7 +858,9 @@ collect_nvim_diagnostics() {
         log WARN "Neovim not found, skipping"
         return
     fi
-    
+
+    local -x "${NVIM_WITHOUT_DOWNLOADS[@]}"
+
     # Basic info
     nvim --version > "$REPORT_DIR/config/nvim_version.txt" 2>&1
 
@@ -992,9 +1009,7 @@ time_command() {
 collect_shell_diagnostics() {
     log PROGRESS "Collecting shell diagnostics"
 
-    # Keep zshrc from downloading zinit in the shells started here. This is not
-    # exported for the whole script: the report lists the environment, where it
-    # would look like a setting of the user.
+    # Keep zshrc from downloading zinit in the shells started here
     local -x DOTFILES_SKIP_ZINIT_INSTALL=1
 
     # Zsh configuration
@@ -1111,6 +1126,8 @@ collect_shell_diagnostics() {
 #######################################
 collect_terminal_info() {
     log PROGRESS "Collecting terminal information"
+
+    local -x "${RUST_WITHOUT_DOWNLOADS[@]}"
 
     # tput fails without TERM. Its errors stay on stderr, because that is where
     # it looks for the terminal when its output is captured.
@@ -1344,7 +1361,8 @@ collect_terminal_info() {
                 local ok, mason = pcall(require, "mason-registry")
                 list("Mason Installed Packages",
                   ok and mason.get_installed_package_names() or { "Mason not available" })'
-            timeout 5 nvim --headless -c "lua ${lsp_probe//$'\n'/ }" -c "qa!" 2>&1 | sanitize \
+            timeout 5 env "${NVIM_WITHOUT_DOWNLOADS[@]}" \
+                nvim --headless -c "lua ${lsp_probe//$'\n'/ }" -c "qa!" 2>&1 | sanitize \
                 || echo "Unable to get LSP info (timed out or failed)"
         } > "$REPORT_DIR/config/lsp_health.txt"
     fi

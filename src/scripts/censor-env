@@ -51,10 +51,10 @@ censor() {
     -e 's/((Authorization|Cookies?)\\*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
     -e 's/((Bearer|Basic)[[:space:]]+)[^[:space:]"'\'']+/\1<REDACTED>/gI' \
     -e "s/(($secret|credentials?)[A-Za-z0-9_-]*\\\\*[\"']?[[:space:]]*[=:]).*/\1<REDACTED>/I" \
-    -e "s/((^|[[:space:]=\"'])--?[A-Za-z0-9_-]*($secret)([[:space:]]+|\\\\*[\"'],[[:space:]]*)).*/\1<REDACTED>/I" \
+    -e "s/((^|[[:space:]=\"'])--?[A-Za-z0-9_-]*($secret|cookie)([[:space:]]+|\\\\*[\"'],[[:space:]]*)).*/\1<REDACTED>/I" \
     -e "s/((^|[[:space:]=\"'])(-u|--user)([[:space:]]+|=))[^[:space:]:]+:.*/\1<REDACTED>/" \
     -e 's/([^A-Za-z](pass|pwd|[A-Za-z0-9]*auth[0-9]*)\\*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
-    -e 's/(_KEY\\*["'\'']?[[:space:]]*[=:]|[?&]key=).*/\1<REDACTED>/' \
+    -e 's/((_KEY(_?[0-9]+)?|(^|[^A-Za-z0-9])([A-Z0-9]+_)*SESSION(_[A-Za-z0-9_]+)?|session_id)\\*["'\'']?[[:space:]]*[=:]|[?&]key=).*/\1<REDACTED>/' \
     -e 's/(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}/\1<REDACTED_TOKEN>/g' \
     -e 's/gh[pousr]_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
     -e 's/github_pat_[A-Za-z0-9_]+/<REDACTED_TOKEN>/g' \
@@ -64,10 +64,11 @@ censor() {
     -e 's/ya29\.[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
     -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
     -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
-    -e 's/(xox[baprs]|xapp-[0-9])-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+    -e 's/(xox[a-eprs]|xapp-[0-9])-[A-Za-z0-9%+\/=-]+/<REDACTED_TOKEN>/g' \
+    -e 's/(hv[bs]\.|dckr_pat_)[A-Za-z0-9_-]{20,}/<REDACTED_TOKEN>/g' \
     -e 's/tskey-[a-z]+-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
     -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
-    -e 's#(https?://)[^[:space:]]*hooks?[./][^[:space:]]*#\1<REDACTED>#gI' \
+    -e 's#(https?://)[^[:space:]]*hooks?[./?][^[:space:]]*#\1<REDACTED>#gI' \
     -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]+@#\1<REDACTED>@#g' \
     -e "s|/Users/[^/: ]+|/Users/<USER>|g" \
     -e "s|/home/[^/: ]+|/home/<USER>|g" \

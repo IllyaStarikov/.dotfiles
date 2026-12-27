@@ -227,6 +227,7 @@ test_sanitize_twice_changes_nothing_more() {
   local text=$'{"token":"abc","name":"lua_ls"}\ncurl -u me:pw http://a:b@db/x end\n'
   text+=$'password = "two words" # note\ndeploy --token abc now\nlogin me password pw end\n'
   text+=$'see "https://hooks.slack.com/services/T1/B2/ab" end\n'
+  text+=$'run --cookie a=b; c=abc http://db/x end\nAWS_SESSION=abc session_id=abc end\n'
   text+=$'Cookie: a=b; c=d\n{"Cookie":"a=b; c=d","id":1}\n'
   text+=$'{\\"Cookie\\":\\"a=b; c=d\\",\\"id\\":1}\n'
   text+=$'X_KEY=abc end\n["X_KEY"] = "a b", id = 1\n_auth=abc end\nget http://db/x?key=abc end\n'
@@ -292,6 +293,8 @@ test_sanitize_replaces_known_shapes() {
     '{"Set-Cookie":"a=b; c=ab12","id":1}' '{"Set-Cookie":<REDACTED>,"id":1}' \
     '["X_KEY"] = "ab12", id = 1' '["X_KEY"] = <REDACTED>, id = 1' \
     '{ "--token", "ab12", "--port" }' '{ "--token", <REDACTED>, "--port" }' \
+    "a --cookie a=b; c=ab12 http://db/x b" "a --cookie <REDACTED> http://db/x b" \
+    "a OP_SESSION_x=ab12 b" "a OP_SESSION_x=<REDACTED> b" \
     "a ssh://bob:ab12@db/x b" "a ssh://<REDACTED>@db/x b" \
     "a https://hooks.slack.com/services/T1/B2/ab12 b" "a https://<REDACTED> b" \
     '{"url":"https://db/webhooks/1/ab12","id":1}' '{"url":"https://<REDACTED>","id":1}' \
@@ -460,6 +463,9 @@ test_environment_report_hides_secrets() {
   assert_contains "$report" 'NEUTRAL_NAME=first\nsecond' "Should keep a value on one line"
   assert_contains "$report" "NEUTRAL_VALUE=x_session_y" "Should look for this word in the name"
   assert_contains "$report" $'\nALERT_URL=https://<REDACTED>\n'
+  # What the script sets for the programs that it starts is no setting of the user
+  local -a own=("${(@M)${(@f)report}:#(RUSTUP|GIT_|CI=|DOTFILES_SKIP)*}")
+  assert_empty "${(F)own}" "Should not list its own settings"
   assert_not_contains "$(<"$COPY/system_info.txt")" "Serial"
 }
 
@@ -765,6 +771,35 @@ test_report_does_not_install_zinit() {
   shell_report zinit
   assert_file_exists "$seen" || return
   assert_equals "$(<"$seen")" $'1\n1\n1\n1'
+}
+
+# On a machine without lazy.nvim or one of the plugins, the configuration of this
+# repository downloads them, unless CI is true or git refuses to use the network. Only
+# the health checks get the network back: one of Neovim's asks for the latest version.
+test_report_does_not_install_neovim_plugins() {
+  (( $+commands[nvim] )) || { skip "nvim is not installed"; return; }
+  local RUN_HOME record="$SANDBOX/plugin_calls"
+  local -a RUN_WITH
+  private_home plugins
+  only_fake_commands plugins
+  real_command plugins nvim
+  fake_command plugins git "case \"\$1 \$2\" in
+    *planted) echo \"\$COLLECTOR \$1 \${CI-unset} \${GIT_ALLOW_PROTOCOL-unset}\" >>${(q)record} ;;
+  esac"
+  mkdir -p "$RUN_HOME/.config/nvim/lua/planted"
+  print -r -- 'vim.fn.system({ "git", "clone", "planted" })' > "$RUN_HOME/.config/nvim/init.lua"
+  print -r -- 'return { check = function() vim.fn.system({ "git", "ls-remote", "planted" }) end }' \
+    > "$RUN_HOME/.config/nvim/lua/planted/health.lua"
+  RUN_WITH=(env -u CI -u GIT_ALLOW_PROTOCOL "${RUN_WITH[@]}")
+  run_copy plugins 'setup_report_dir
+    export COLLECTOR=diagnostics
+    collect_nvim_diagnostics || log WARN "collector failed"
+    COLLECTOR=terminal
+    collect_terminal_info || log WARN "collector failed"' \
+    collect_nvim_diagnostics collect_terminal_info > "$SANDBOX/plugins.log" 2>&1
+  assert_file_exists "$record" || return
+  assert_equals "$(LC_ALL=C sort -u "$record")" \
+    $'diagnostics clone true file\ndiagnostics ls-remote true unset\nterminal clone true file'
 }
 
 # The report has the user section of the git configuration.
