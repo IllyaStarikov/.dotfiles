@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
 # Test: the pages in doc/setup tell the reader to run commands that exist and that do what the
 # page says. The commands run in a sandbox, see test/lib/install_sandbox.zsh.
+# unit/nvim/setup_pages_test.zsh checks the commands and keys of Neovim, which need its plugins.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 source "$TEST_DIR/lib/install_sandbox.zsh"
@@ -55,15 +56,34 @@ repository_links() {
 
 # ---- Links ----
 
+# Print the anchor of each heading of a page, as GitHub makes it.
+anchors() {
+  awk '
+    /^```/ { fenced = !fenced }
+    !fenced && sub(/^#+ /, "") {
+      $0 = tolower($0)
+      gsub(/[^[:alnum:] _-]/, "")
+      gsub(/ /, "-")
+      print
+    }
+  ' "$1"
+}
+
 test_links_resolve() {
-  local page target
+  local page link target
   local -i count=0
   for page in "$PAGES"/*.md; do
-    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//; s/#.*//' \
-      | while IFS= read -r target; do
-        [[ -z "$target" || "$target" == (http|https):* ]] && continue
+    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//' \
+      | while IFS= read -r link; do
+        [[ "$link" == (http|https):* ]] && continue
         count+=1
-        [[ -e "${page:h}/$target" ]] || fail "${page:t} links to $target"
+        target="$page"
+        [[ "$link" == \#* ]] || target="${page:h}/${link%%\#*}"
+        if [[ ! -e "$target" ]]; then
+          fail "${page:t} links to $link"
+        elif [[ "$link" == *\#* ]]; then
+          grep -qxF -- "${link#*\#}" <(anchors "$target") || fail "${page:t} links to $link"
+        fi
       done
   done
   assert_greater_than $count 5 "the pages should have links"
@@ -235,21 +255,106 @@ test_deleting_commands_keep_notes_sessions_and_undo_history() {
   [[ ! -e "$SB_HOME/.cache/nvim" ]] || fail "the cache should be deleted"
 }
 
-# The features on the page about VS Code, and a word of what doc/usage/keybindings/neovim.md says
-# about their key. docs_keybindings_test.zsh compares that page with the configuration.
-typeset -A FEATURES=(
-  "File explorer" explorer
-)
-
-test_neovim_keys_open_the_feature() {
-  local feature key row
-  for feature in ${(k)FEATURES}; do
-    key="$(section migration.md "Equivalent Features" \
-      | sed -nE "s/^\*\*$feature\*\* \`([^\`]+)\`.*/\1/p")"
-    assert_not_empty "$key" "$feature" || continue
-    row="$(grep -F "| \`$key\` " "$DOTFILES_DIR/doc/usage/keybindings/neovim.md")"
-    assert_match "${row:l}" "\| ${FEATURES[$feature]} *\|" "$feature is not on $key"
+# Each plugin that the page about other editors names is one that this repository installs. The
+# first column of its tables has the names of the others.
+test_plugins_are_installed() {
+  local plugin name='[[:alnum:]-]+[.](nvim|cmp|vim)|vim-[[:alnum:]-]+'
+  # Without the paths, which have the same endings.
+  local -a named=(${(uf)"$(sed -E 's/^[|][^|]*[|]//' "$PAGES/migration.md" \
+    | tr -s ' |,()`:' '\n' | sed 's/[.]$//' | grep -xE "$name")"})
+  assert_greater_than $#named 5 "the page should name plugins"
+  for plugin in $named; do
+    jq -e --arg name "$plugin" 'has($name)' "$DOTFILES_DIR/src/neovim/lazy-lock.json" >/dev/null \
+      || fail "$plugin is not in lazy-lock.json"
   done
+}
+
+# ---- Commands of the shell ----
+
+# Print the names of the packages that install.sh installs.
+package_names() {
+  jq -r '.. | strings' "$DOTFILES_DIR/config/packages.json"
+}
+
+test_migration_commands_are_there() {
+  local line name
+  local -a names=() packages=(${(f)"$(package_names)"})
+  shell_code <"$PAGES/migration.md" | grep -vE '^ *(#|$)' | while IFS= read -r line; do
+    names+=("${line%%[[:space:]]*}")
+  done
+  assert_greater_than $#names 2 "the page should show commands"
+  new_sandbox
+  for name in ${(u)names}; do
+    [[ "$name" == \~/.dotfiles/* && -x "$DOTFILES_DIR/${name#\~/.dotfiles/}" ]] && continue
+    (( ${packages[(Ie)$name]} )) && continue
+    in_sandbox zsh -f -c 'source "$1/src/zsh/aliases.zsh"; path+=("$1/src/scripts"); whence "$2"' \
+      whence "$SB_REPO" "$name"
+    assert_equals "$RC" 0 "nothing here installs or defines $name"
+  done
+}
+
+# ---- Fixes ----
+
+# Fail when one of the recorded calls ends tmux sessions.
+assert_sessions_survive() {
+  assert_empty "$(calls | grep -E '^tmux .*kill|^(kill|pkill|killall) ')" "$1 ends tmux sessions"
+}
+
+test_tmux_fixes_keep_the_sessions() {
+  local code
+  code="$(section troubleshooting.md "tmux Problems" | shell_code)"
+  assert_contains "$code" tmux "the commands should be found" || return
+  new_sandbox
+  fake tmux
+  run_code "$code" zsh -f -e
+  assert_sessions_survive "the page"
+}
+
+# Damage the file of one application and run the commands of the page.
+test_theme_fixes_repair_every_application() {
+  local code file
+  local -a files=(alacritty/theme.toml tmux/theme.conf theme/current-theme.sh)
+  code="$(section troubleshooting.md "Theme Switching Problems" | shell_code)"
+  assert_contains "$code" theme "the commands should be found" || return
+  new_sandbox
+  fake tmux
+  fake pgrep 'exit 1'
+  ln -s "$SB_REPO/src/scripts/theme" "$SANDBOX/bin/theme"
+  # Without THEME_TTY, a switch changes the colors of the terminal that runs this test.
+  in_sandbox env THEME_TTY=/dev/null theme storm
+  assert_equals "$RC" 0 "$OUT_END"
+  for file in $files; do
+    assert_file_exists "$SB_HOME/.config/$file" || return
+    print "damaged" >"$SB_HOME/.config/$file"
+  done
+  : >"$SB_CALLS"
+
+  run_code "export THEME_TTY=/dev/null; $code" zsh -f -e
+  for file in $files; do
+    assert_not_contains "$(<"$SB_HOME/.config/$file")" damaged "$file"
+  done
+  assert_contains "$(calls)" "tmux source-file $SB_HOME/.config/tmux/theme.conf"
+  assert_sessions_survive "the page"
+}
+
+test_partial_reset_repairs_the_links() {
+  local code
+  code="$(section troubleshooting.md "Partial Reset" | shell_code)"
+  assert_not_empty "$code" "the commands should be found" || return
+  new_sandbox
+  fake tmux
+  in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
+  assert_equals "$RC" 0 "$OUT_END"
+  rm "$SB_HOME/.zshrc" "$SB_HOME/.tmux.conf" "$SB_HOME/.config/nvim"
+  write_file "$SB_HOME/.zshrc" "my own zshrc"
+
+  # eval: the aliases exist only when the code is read after them.
+  in_sandbox zsh -f -c 'source "$1"; set -e; eval "$2"' reset "$SB_REPO/src/zsh/aliases.zsh" "$code"
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_symlink_exists "$SB_HOME/.zshrc"
+  assert_symlink_exists "$SB_HOME/.tmux.conf"
+  assert_symlink_exists "$SB_HOME/.config/nvim"
+  assert_equals "$(cat "$SB_HOME"/.dotfiles.backups/*/.zshrc(N) </dev/null)" "my own zshrc"
 }
 
 # ---- Local settings ----

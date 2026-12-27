@@ -93,15 +93,13 @@ too, so do not delete that whole directory.
 
 #### Issue: LSP servers not working
 
-```bash
-# In Neovim
-:LspInfo
-:Mason
-:MasonInstallAll
-
-# Manual installation
-:MasonInstall pyright lua-language-server
+```vim
+:checkhealth vim.lsp    " Which servers run, and which are not installed
+:Mason                  " What Mason has installed: i installs a server, g? lists the keys
+:lsp restart            " Restart the servers of this buffer
 ```
+
+Mason installs most servers by itself after Neovim has started.
 
 #### Issue: Treesitter errors
 
@@ -113,13 +111,11 @@ too, so do not delete that whole directory.
 
 ### tmux Problems
 
-#### Issue: "server not found" error
+#### Issue: "no server running" or "error connecting"
+
+There is no session yet, or the last one has ended. Start one:
 
 ```bash
-# Kill all tmux sessions
-tmux kill-server
-
-# Start fresh
 tmux new -s main
 ```
 
@@ -167,16 +163,12 @@ zinit times
 
 ### Neovim Startup Time
 
-```vim
-" Profile startup
-:StartupTime
-
-" Disable plugins temporarily
-:Lazy profile
-
-" Check specific plugin
-:Lazy load <plugin-name>
+```bash
+# The time of each step
+nvim --startuptime startup.log +qa
 ```
+
+`:Lazy profile` shows how long each plugin took to load.
 
 ### High CPU Usage
 
@@ -216,30 +208,23 @@ brew reinstall git-delta
 
 ## Theme Switching Problems
 
-### Issue: Theme not changing
+### Issue: Theme does not follow the system
+
+Nothing runs in the background. Run `theme auto` after each change between light and dark.
+
+### Issue: Some applications have the old colors
+
+Switch to the same theme again. That replaces the files of all applications and reloads them. tmux
+keeps its sessions:
 
 ```bash
-# Manual theme switch
-~/.dotfiles/src/theme/switch-theme.sh
-
-# Check theme files
-ls -la ~/.config/alacritty/theme.toml
-ls -la ~/.config/tmux/theme.conf
-
-# Reset theme cache
-rm -rf ~/.cache/theme
+theme storm                                   # The name of your theme
+tmux source-file ~/.config/tmux/theme.conf    # Only tmux
+tail ~/.cache/theme/theme-switch.log          # What the last switches did
 ```
 
-### Issue: Partial theme application
-
-```bash
-# Force reload all components
-killall tmux
-theme
-
-# In Neovim
-:source $MYVIMRC
-```
+If only Neovim has the wrong colors, `:ReloadTheme` applies the theme there again. The
+[theme guide](../guides/terminal/theme-system.md#troubleshooting) has more.
 
 ## Network-Related Issues
 
@@ -284,19 +269,19 @@ cd ~/.dotfiles
 ### Partial Reset
 
 ```bash
-# Reset Neovim: undo history, scratch notes and sessions stay
+# Neovim: undo history, scratch notes and sessions stay
 nvim-clean
+
+# Zsh: a new shell installs Zinit and its plugins again
+rm -rf ~/.local/share/zinit ~/.cache/zsh
+
+# Links: a file that is in the place of one moves to ~/.dotfiles.backups/
 ~/.dotfiles/src/setup/symlinks.sh
-
-# Reset tmux
-rm -rf ~/.tmux/plugins
-tmux kill-server
-cd ~/.dotfiles && ./src/setup/symlinks.sh
-
-# Reset shell
-rm ~/.zshrc ~/.oh-my-zsh
-cd ~/.dotfiles && ./src/setup/install.sh
+exec zsh
 ```
+
+A running tmux takes over a changed configuration with `C-a r`. To start it anew, end all programs
+in it and run `tmux kill-server`, which closes every session.
 
 ## Debug Mode
 

@@ -1,215 +1,119 @@
 # Migration Guide
 
-> **Transitioning from other development environments**
+> **What replaces what, when you come from another terminal or editor**
 
-## Coming from Default macOS Terminal
+## Coming from the macOS Terminal
 
-### What's Different
+| Before       | Now                                                                   |
+| ------------ | --------------------------------------------------------------------- |
+| Terminal     | [WezTerm](../usage/tools/wezterm.md), which the setup installs        |
+| Plain Zsh    | Zsh with completions, suggestions and colors, and the Starship prompt |
+| `nano`, `vi` | [Neovim](../usage/tools/neovim.md), which `vi` opens too              |
 
-**Terminal** `Terminal.app` → [Alacritty](https://alacritty.org/)
-GPU-accelerated, TOML configuration, better performance
-
-**Shell** `bash` → [Zsh](https://www.zsh.org/) with [Zinit](https://github.com/zdharma-continuum/zinit)
-Better completion, fast plugin loading, turbo mode
-
-**Editor** `nano/vi` → [Neovim](https://neovim.io/)
-Modern Lua config, LSP support, plugins
-
-### Key Adjustments
-
-1. **Copy/Paste** Still `Cmd+C/V` in Alacritty
-2. **New tabs** `Cmd+N` for new window (not tabs)
-3. **Settings** Edit config files, not preferences GUI
+- [kitty](../usage/tools/kitty.md) and [Alacritty](../usage/tools/alacritty.md) are configured as
+  well, if you install them.
+- `Cmd+C`, `Cmd+V`, `Cmd+N` and `Cmd+T` work as before. Alacritty has no tabs: there, `Cmd+T` opens
+  a window.
+- Settings are files and not a window. `weztermconfig`, `zshconfig` and `tmuxconfig` open them.
+- The setup moved your old `~/.zshrc` to `~/.dotfiles.backups/<timestamp>/`. Copy the settings that
+  you want to keep from there to `~/.zshrc.local`.
+- Zsh does not read `~/.bash_profile`. Variables and aliases from it work in `~/.zshrc.local`, but
+  not everything else does, so do not copy the whole file.
 
 ## Coming from iTerm2
 
-### Feature Mapping
+| iTerm2                      | Here                                                      |
+| --------------------------- | --------------------------------------------------------- |
+| Color presets               | `theme`, which shows a list of all themes                 |
+| `Cmd+D` and `Cmd+Shift+D`   | The same keys split a pane in WezTerm and kitty           |
+| Panes that survive a window | tmux: `C-a \|` and `C-a -` split, `tmux attach` goes back |
 
-| iTerm2 Feature    | Our Equivalent              |
-| ----------------- | --------------------------- |
-| Profiles          | Alacritty + theme switcher  |
-| Split panes       | tmux (`C-a \|` and `C-a -`) |
-| Hotkey window     | tmux sessions               |
-| Shell integration | Starship prompt             |
-| Triggers          | Shell functions/aliases     |
-
-### Migration Steps
-
-```bash
-# Export iTerm2 colors (if custom)
-# Then adapt to Alacritty TOML format
-
-# Move shell configs
-cat ~/.bash_profile >> ~/.zshrc.local
-```
+To keep colors of your own,
+[make a theme from them](../guides/terminal/theme-system.md#adding-a-theme).
 
 ## Coming from VS Code
 
-### Equivalent Features
+`<leader>` is the space bar.
 
-**File explorer** `<leader>oe`, or `<leader>ff` to find a file
-**Command palette** `<leader>fc` or `:`
-**Terminal** `<leader>tt` (floating)
-**Git integration** `<leader>gg` (LazyGit)
-**Extensions** Lazy.nvim plugins
+| For                         | VS Code        | Neovim                          |
+| --------------------------- | -------------- | ------------------------------- |
+| File explorer               | `Cmd+Shift+E`  | `<leader>oe` or `-`             |
+| Find a file                 | `Cmd+P`        | `<leader>ff`                    |
+| Search in all files (grep)  | `Cmd+Shift+F`  | `<leader>fg`                    |
+| Command palette             | `Cmd+Shift+P`  | `<leader>fc`                    |
+| Go to the definition        | `F12`          | `gd`                            |
+| Find references             | `Shift+F12`    | `gr`                            |
+| Rename a symbol             | `F2`           | `F2`                            |
+| Comment                     | `Cmd+/`        | `gcc`, or `gc` with a selection |
+| Terminal                    | `` Ctrl+` ``   | `<leader>ot`                    |
+| Git                         | `Ctrl+Shift+G` | `<leader>gg` (Lazygit)          |
+| Breakpoint                  | `F9`           | `<leader>db`                    |
+| Start or continue debugging | `F5`           | `<leader>dc`                    |
 
-### Muscle Memory Transitions
+[Neovim Keybindings](../usage/keybindings/neovim.md) has all keys, and `<leader>fk` searches them.
 
-| VS Code       | Neovim       |
-| ------------- | ------------ |
-| `Cmd+P`       | `<leader>ff` |
-| `Cmd+Shift+P` | `<leader>fc` |
-| `F12`         | `gd`         |
-| `Shift+F12`   | `gr`         |
-| `Cmd+/`       | `<leader>/`  |
-| `Ctrl+\``     | `<leader>tt` |
+Extensions are plugins. `:Lazy` shows the installed ones, and a new one goes into
+`src/neovim/plugins.lua`, as [Adding a Plugin](../guides/editor/neovim-config.md#a-plugin) shows.
 
-### Installing VS Code Features
+## Coming from Vim or MacVim
+
+| Vim                | Here                                                    |
+| ------------------ | ------------------------------------------------------- |
+| Vundle, Pathogen   | lazy.nvim                                               |
+| NERDTree           | The explorer of snacks.nvim                             |
+| CtrlP              | telescope.nvim                                          |
+| Airline            | lualine.nvim and bufferline.nvim                        |
+| Fugitive           | vim-fugitive, and gitsigns.nvim for single hunks        |
+| CoC, YouCompleteMe | Neovim's own client for language servers, and blink.cmp |
+
+Neovim does not read `~/.vimrc`. Its configuration is Lua code in `src/neovim`, and
+[this list](../guides/editor/neovim-config.md#files) says what belongs in which file:
 
 ```lua
--- Add to lua/config/plugins.lua for VS Code-like features:
--- File tree: neo-tree.nvim (already included)
--- Minimap: minimap.vim
--- Breadcrumbs: barbecue.nvim
--- Inline hints: lsp-inlayhints.nvim
+vim.opt.number = true -- set number
+vim.cmd("set number") -- A line of Vimscript works too
 ```
-
-## Coming from Vim/MacVim
-
-### What's Upgraded
-
-**Config** `.vimrc` → `~/.config/nvim/init.lua`
-**Plugins** Vundle/Pathogen → Lazy.nvim
-**Completion** YouCompleteMe → Built-in LSP + Blink.cmp
-**Fuzzy find** CtrlP → Telescope
-
-### Config Migration
-
-```bash
-# Your .vimrc settings mostly work
-# But consider converting to Lua:
-
-# Vimscript
-set number
-set relativenumber
-
-# Lua equivalent
-vim.opt.number = true
-vim.opt.relativenumber = true
-```
-
-### Plugin Equivalents
-
-| Vim Plugin | Neovim Equivalent   |
-| ---------- | ------------------- |
-| NERDTree   | neo-tree.nvim       |
-| CtrlP      | telescope.nvim      |
-| Airline    | lualine.nvim        |
-| Fugitive   | fugitive + gitsigns |
-| CoC.nvim   | Native LSP + Blink  |
 
 ## Coming from Emacs
 
-### Conceptual Mapping
+| Emacs     | Here                                                    |
+| --------- | ------------------------------------------------------- |
+| MELPA     | lazy.nvim                                               |
+| `init.el` | `src/neovim/init.lua`, which loads the files next to it |
+| Magit     | Lazygit (`<leader>gg`) or vim-fugitive (`:Git`)         |
+| which-key | which-key.nvim                                          |
 
-**Packages** MELPA → Lazy.nvim
-**Config** `.emacs.d/init.el` → `.config/nvim/init.lua`
-**Org mode** → VimWiki or Neorg
-**Magit** → LazyGit or Fugitive
-**Which-key** → which-key.nvim
+There is no replacement for Org mode.
 
-### Evil Mode Users
-
-Most keybindings will feel familiar. Additional options:
-
-```lua
--- Add Emacs-style keybindings where needed
-vim.keymap.set('i', '<C-a>', '<Home>')
-vim.keymap.set('i', '<C-e>', '<End>')
-vim.keymap.set('i', '<C-k>', '<C-o>D')
-```
+In Insert mode, `Ctrl+N`, `Ctrl+P`, `Ctrl+F`, `Ctrl+B`, `Ctrl+E` and `Ctrl+K` do not move the cursor
+as in Emacs. They belong to
+[the completion menu](../usage/keybindings/neovim.md#completion-insert-mode).
 
 ## Common Workflows
 
-### Project Management
-
-**Old way** Open folder in IDE
-**New way**
-
 ```bash
-z project       # Jump to project
-tmux new -s project  # Named session
-v .             # Open Neovim
+tmux-auto ~/Projects/name    # Go to the tmux session of a project, or start one
+vi .                         # Open Neovim with the file explorer
+fd name                      # Find a file by its name
 ```
 
-### File Search
+Open files are buffers. With two or more, a line at the top shows them like tabs:
 
-**Old way** Cmd+P or Ctrl+P
-**New way** `<leader>ff` in Neovim or `fd` in shell
+| Keys            | Action                    |
+| --------------- | ------------------------- |
+| `Tab` / `S-Tab` | Next and previous buffer  |
+| `<leader>fb`    | Pick a buffer from a list |
+| `<leader>w\|`   | Split the window          |
+| `Ctrl+h/j/k/l`  | Move between the splits   |
 
-### Multi-file Editing
-
-**Old way** Tabs
-**New way** Buffers + splits
-
-```vim
-<leader>fb      # Buffer list
-:vsp file       # Vertical split
-<C-w>w          # Switch splits
-```
-
-### Debugging
-
-**Old way** IDE debugger
-**New way**
-DAP (Debug Adapter Protocol) in Neovim
-Or terminal debugging:
-
-```bash
-# Python
-python -m pdb script.py
-
-# Node.js
-node --inspect-brk app.js
-
-# In Neovim
-<leader>db      # Toggle breakpoint
-<leader>dc      # Continue
-```
-
-## Performance Tips
-
-### Startup Speed
-
-Our setup prioritizes fast startup:
-Neovim: ~150ms
-Shell: <200ms
-tmux: instant
-
-Compare with:
-VS Code: 2-5 seconds
-IntelliJ: 10-30 seconds
-
-### Resource Usage
-
-Typical usage:
-RAM: ~200MB total
-CPU: <5% idle
-GPU: Accelerated rendering
+[Debugging](../usage/workflows/debugging.md) shows how to debug in Neovim and in the shell.
 
 ## Getting Help
 
-### Built-in Documentation
-
-`:help` in Neovim
-`man command` in shell
-`<leader>fh` search help
-
-### Community Resources
-
-[r/neovim](https://reddit.com/r/neovim)
-[Neovim Discourse](https://neovim.discourse.group/)
-[Our GitHub Issues](https://github.com/IllyaStarikov/.dotfiles/issues)
+- `:help` or `<leader>fh` in Neovim, `man` in the shell
+- [r/neovim](https://www.reddit.com/r/neovim/)
+- [Neovim discussions](https://github.com/neovim/neovim/discussions)
+- [Issues of this repository](https://github.com/IllyaStarikov/.dotfiles/issues)
 
 ## Rollback Plan
 
