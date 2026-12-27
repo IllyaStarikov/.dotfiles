@@ -18,7 +18,8 @@ theme switch across all programs, key bindings from several files.
   included), tmux (per key table) or zsh (per keymap)
 - `scripts_functionality.zsh` - The scripts in `src/scripts` are executable, have no syntax
   errors and print their help
-- `setup_scripts_test.zsh` - `install.sh` can be executed, and a dry run of `symlinks.sh` succeeds
+- `setup_scripts_test.zsh` - Every script in `src/setup` can be started, a dry run of
+  `symlinks.sh` changes nothing, and git finds its settings through the links
 - `setup_workflow_test.zsh` - Whole runs of `install.sh` for a new machine, and what a second run
   changes
 - `theme_cleanup_test.zsh` - A theme test that is stopped halfway leaves no tmux server and no

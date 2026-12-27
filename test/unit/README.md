@@ -21,7 +21,7 @@ skipped.
 
 | Directory | What its tests cover |
 | --- | --- |
-| `config` | Files that programs read: terminals, tmux, zsh, themes, formatters, CI workflows |
+| `config` | Files that programs read (terminals, tmux, zsh, themes, CI), and the pages in `doc` |
 | `framework` | The test suite itself: the runner, the helpers, and the README files below `test/` |
 | `lib` | The zsh library in `src/lib` |
 | `nvim` | The Neovim configuration: options, mappings, commands, plugin specs, snippets |

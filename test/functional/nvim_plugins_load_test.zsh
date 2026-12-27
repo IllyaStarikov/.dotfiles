@@ -5,7 +5,7 @@
 #
 # The check also runs on a small configuration with broken plugins, to show that it finds them.
 # Nothing is installed or downloaded: CI=true turns that off in lazy.nvim, Mason is a stand-in,
-# and curl and wget always fail.
+# blink.cmp uses the matcher that it does not have to download, and curl and wget reach nothing.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -20,9 +20,23 @@ readonly PLUGIN_DATA="${${XDG_DATA_HOME:-$HOME/.local/share}:A}/nvim"
 mkdir -p "$SANDBOX"/{bin,dotfiles}
 # The dotfiles without the private clone, which adds plugins on a work machine.
 ln -s "$DOTFILES_DIR/src" "$SANDBOX/dotfiles/src"
-for name in curl wget; do
-  print -r -- $'#!/bin/sh\nexit 1' >"$SANDBOX/bin/$name"
-  chmod +x "$SANDBOX/bin/$name"
+print -r -- $'#!/bin/sh\nexit 1' >"$SANDBOX/bin/wget"
+# Ollama runs, because plugins/minuet.lua warns when it does not.
+print -r -- $'#!/bin/sh\ncase "$*" in *:11434/api/version) exit 0 ;; esac\nexit 1' \
+  >"$SANDBOX/bin/curl"
+chmod +x "$SANDBOX/bin"/{curl,wget}
+
+# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
+# would download the right one into its directory, and note in the file version that it did.
+readonly MATCHER="$SANDBOX/plugins/blink.cmp/target/release"
+mkdir -p "$MATCHER"
+print -n v1.0.0 >"$MATCHER/version"
+# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
+for plugin in "$PLUGIN_DATA/lazy"/*(-/); do
+  mkdir -p "$SANDBOX/plugins/${plugin:t}"
+  links=("$plugin"/*(DN))
+  links=("${(@)links:#*/blink.cmp/target}")
+  (( ${#links} )) && ln -s "${links[@]}" "$SANDBOX/plugins/${plugin:t}/"
 done
 
 # Runs before the configuration.
@@ -50,6 +64,25 @@ meta.__newindex = function(self, key, value)
   end
 end
 
+-- The programs that plugins have started and that have not ended yet, by the ID of the process.
+_G.running = {}
+local system = vim.system
+vim.system = function(cmd, opts, on_exit)
+  if type(opts) == "function" then
+    opts, on_exit = nil, opts
+  end
+  if not on_exit then
+    return system(cmd, opts)
+  end
+  local process
+  process = system(cmd, opts, function(result)
+    _G.running[process.pid] = nil
+    on_exit(result)
+  end)
+  _G.running[process.pid] = table.concat(cmd, " ")
+  return process
+end
+
 local function nothing() end
 vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
@@ -73,10 +106,32 @@ for name, module in pairs({
     return module
   end
 end
+-- blink.cmp has a matcher in Lua as well. For the other one it writes into the directory of the
+-- plugin, whenever the installed one is missing or belongs to another release.
+package.preload["plugins.completion"] = function()
+  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
+  options.fuzzy.implementation = "lua"
+  return options
+end
 LUA
 
 # Runs after the configuration. Writes the names of the plugins and the problems to files.
 cat >"$SANDBOX/after.lua" <<'LUA'
+-- Wait for errors that come later: lazy.nvim reports them in the next turn of the event loop, and
+-- a plugin when a program that it started has ended.
+local function wait_for_reports()
+  repeat
+    local ended = vim.wait(10000, function()
+      return next(_G.running) == nil
+    end, 5)
+    vim.wait(20)
+  until not ended or next(_G.running) == nil
+  for pid, command in pairs(_G.running) do
+    table.insert(_G.problems, _G.loading .. ": still running: " .. command)
+    _G.running[pid] = nil
+  end
+end
+
 local function load_all()
   local plugins = require("lazy.core.config").plugins
   local names = vim.fn.sort(vim.tbl_keys(plugins))
@@ -84,11 +139,11 @@ local function load_all()
     return plugins[name]._.installed
   end, names)
   vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
-  vim.wait(20) -- lazy.nvim reports errors in the next turn of the event loop
+  wait_for_reports()
   for _, name in ipairs(installed) do
     _G.loading = name
     require("lazy").load({ plugins = { name } })
-    vim.wait(20)
+    wait_for_reports()
     if not plugins[name]._.loaded then
       table.insert(_G.problems, name .. ": not loaded")
     end
@@ -115,7 +170,7 @@ load_plugins() {
   rm -rf "$home" "$report"{,.installed,.missing}
   mkdir -p "$home"/{.config,.cache} "$home/.local/share/nvim" "$home/.local/state/nvim/lazy"
   ln -s "$1" "$home/.config/nvim"
-  ln -s "$PLUGIN_DATA/lazy" "$home/.local/share/nvim/lazy"
+  ln -s "$SANDBOX/plugins" "$home/.local/share/nvim/lazy"
   [[ -d "$PLUGIN_DATA/site" ]] && ln -s "$PLUGIN_DATA/site" "$home/.local/share/nvim/site"
   # A fresh time of the last check keeps lazy.nvim from fetching updates.
   print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$home/.local/state/nvim/lazy/state.json"
@@ -139,7 +194,7 @@ load_plugins() {
 
 test_the_check_finds_plugins_that_break() {
   local config="$SANDBOX/fixture"
-  mkdir -p "$config"/plugin-{good,config,module,later}/lua
+  mkdir -p "$config"/plugin-{good,config,module,later,program}/lua
   print 'return { setup = function() end }' >"$config/plugin-good/lua/good.lua"
   cat >"$config/init.lua" <<'LUA'
 vim.opt.runtimepath:prepend(vim.fn.stdpath("data") .. "/lazy/lazy.nvim")
@@ -159,14 +214,22 @@ require("lazy").setup({
       vim.schedule(function() vim.notify("too old", vim.log.levels.WARN) end)
     end,
   }),
+  plugin("program", {
+    config = function()
+      vim.system({ "sh", "-c", "sleep 0.3; exit 3" }, vim.schedule_wrap(function(result)
+        vim.notify("ended with " .. result.code, vim.log.levels.WARN)
+      end))
+    end,
+  }),
 }, { lockfile = vim.fn.stdpath("state") .. "/lock.json" })
 LUA
   load_plugins "$config"
-  assert_equals "$INSTALLED" "config good later lazy.nvim module"
+  assert_equals "$INSTALLED" "config good later lazy.nvim module program"
   assert_contains "$PROBLEMS" "startup: too old"
   assert_match "$PROBLEMS" "config: Failed to run .config. for config"
   assert_contains "$PROBLEMS" "bad option"
   assert_match "$PROBLEMS" "module: Failed to run .config. for module"
+  assert_contains "$PROBLEMS" "program: ended with 3"
   assert_not_contains "$PROBLEMS" "good: "
 }
 
@@ -177,6 +240,7 @@ test_every_plugin_of_the_configuration_loads() {
     return
   fi
   assert_equals "$PROBLEMS" "done"
+  assert_equals "$(<"$MATCHER/version")" v1.0.0 "blink.cmp wrote into the installed plugin"
   # A few that load late, to know that the real configuration was read.
   assert_greater_than "${INSTALLED[(I)telescope.nvim]}" 0
   assert_greater_than "${INSTALLED[(I)vimtex]}" 0
