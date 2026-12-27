@@ -362,7 +362,7 @@ The filetype picker sorts by most-used filetypes.
 | `[q` / `]q`        | Next/prev quickfix         |
 | `[l` / `]l`        | Next/prev location         |
 | `[w` / `]w`        | Next/prev diagnostic       |
-| `[d` / `]d`        | Next/prev diagnostic (LSP) |
+| `[d` / `]d`        | Next/prev diagnostic       |
 | `[W` / `]W`        | Next/prev error            |
 
 ### File Navigation
