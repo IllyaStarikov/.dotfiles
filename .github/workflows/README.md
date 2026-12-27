@@ -25,7 +25,8 @@ only prints a warning on a green run is read by nobody.
 
 ## Action Pinning
 
-Every action is pinned to a full commit SHA with its release tag in a trailing comment:
+Every action is pinned to a full commit SHA with its release tag in a trailing comment.
+`test/unit/config/workflows_test.zsh` rejects anything else, and versions too old for Node 24:
 
 ```yaml
 uses: actions/checkout@<40-char sha> # v7.0.1
@@ -96,6 +97,7 @@ One job for each kind of file, and every job is blocking:
 - the syntax of the Lua files, and their formatting with StyLua
 - ruff for Python, and the tests of cortex
 - taplo for TOML, markdownlint for Markdown, and a parser for YAML and JSON
+- actionlint for the workflows, which also runs ShellCheck on the scripts inside them
 - trailing whitespace, tabs and Windows line endings
 
 ### Security (`security.yml`)
@@ -138,7 +140,8 @@ Prevents redundant runs.
 
 ## Lessons Learned
 
-**Always set timeouts** - Hung jobs consumed 1000+ minutes.
+**Always set timeouts** - Hung jobs consumed 1000+ minutes. `workflows_test.zsh` fails for a job
+without one.
 
 ```yaml
 timeout-minutes: 20

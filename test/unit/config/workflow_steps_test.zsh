@@ -102,13 +102,19 @@ test_docker_images_have_a_cache_each() {
 # ── Versions ────────────────────────────────────────────────────────────────
 
 test_downloaded_tools_are_pinned_and_verified() {
-  local workflow job tool checksum
-  for workflow job tool in security scan gitleaks lint lua stylua lint toml taplo; do
+  local workflow job tool program checksum
+  # The last column is the path of the program in the archive.
+  for workflow job tool program in \
+    security scan gitleaks gitleaks \
+    lint lua stylua stylua \
+    lint toml taplo taplo \
+    lint workflows actionlint actionlint \
+    lint workflows shellcheck shellcheck-v98.7.6/shellcheck; do
     for checksum in right wrong; do
       new_runner
       fake sudo
       fake unzip
-      fake_download $tool
+      fake_download $program
       [[ $checksum == wrong ]] && SHA256="${(l:64::0:)}"
       run_step $workflow $job "install $tool" \
         ${(U)tool}_SHA256="$SHA256" ${(U)tool}_VERSION=98.7.6

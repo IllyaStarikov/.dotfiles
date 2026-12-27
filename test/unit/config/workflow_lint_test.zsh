@@ -26,8 +26,8 @@ create_lint_runner() {
   print '#  Broken  ' >"$WORKSPACE/test/fixtures/sample.md"
   print 'return {}' >"$WORKSPACE/src/neovim/init.lua"
   commit
-  for command in sudo pip npm curl sha256sum unzip gzip python luac stylua ruff taplo \
-    markdownlint; do
+  for command in sudo pip npm curl sha256sum unzip gzip tar python luac stylua ruff taplo \
+    markdownlint actionlint; do
     fake $command
   done
   real zsh
@@ -52,6 +52,7 @@ test_every_lint_job_fails_on_a_defect() {
     python "a failed test" 'fake python "exit 1"'
     toml "a badly formatted file" 'fake taplo "exit 1"'
     markdown "a broken rule" 'fake markdownlint "exit 1"'
+    workflows "a finding" 'fake actionlint "exit 1"'
     yaml "a syntax error" '[[ "$YAML_READER" == python3 ]] || fake python3 "exit 1"
       print "a: [" >"$WORKSPACE/src/x.yml"'
     json "a syntax error" 'print "{" >"$WORKSPACE/config/x.json"'

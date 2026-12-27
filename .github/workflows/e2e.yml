@@ -188,6 +188,7 @@ jobs:
   test-summary:
     name: test result summary
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: [e2e-tests, bootstrap, nightly-tests]
     if: always()
     # Scope writes narrowly to what the PR-comment step needs. Default
