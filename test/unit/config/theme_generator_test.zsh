@@ -84,6 +84,23 @@ test_generates_every_config_without_placeholders() {
   done
 }
 
+# Without these tables Alacritty draws both in reverse video instead of in the theme's colors.
+test_alacritty_gets_cursor_and_selection_colors() {
+  copy_theme_tree
+  local theme="$THEME_COPY/nord/default" config name
+  local -A color
+  for name in bg fg cursor selection_bg; do
+    color[$name]="$(jq -r ".$name | ascii_downcase" "$theme/colors.json")"
+  done
+  config="$("$THEME_COPY/generate-theme.sh" nord default alacritty)"
+  assert_contains "$config" "[colors.cursor]
+text = '$color[bg]'
+cursor = '$color[cursor]'"
+  assert_contains "$config" "[colors.selection]
+text = '$color[fg]'
+background = '$color[selection_bg]'"
+}
+
 # A cached colorscheme is newer than its sources even when it is empty, so
 # Neovim would never replace a file that a failed run had truncated.
 test_failed_run_keeps_the_previous_files() {

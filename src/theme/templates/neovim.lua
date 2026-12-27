@@ -75,6 +75,12 @@ local function readable_muted(c)
   return c.fg
 end
 
+-- The background of the selected row in a list. c.surface marks it well enough where it
+-- differs from c.bg. In some palettes, such as tokyonight_storm, the two are nearly the same.
+local function selected_row(c)
+  return contrast(c.surface, c.bg) >= 1.15 and c.surface or c.selection
+end
+
 -- One level of rendered markdown headings: a band tinted with the accent of the
 -- level, and text in that accent unless it is too weak to be read on the band.
 local function heading(c, accent)
@@ -99,6 +105,12 @@ function M.setup()
     vim.cmd("syntax reset")
   end
 
+  -- `:colorscheme` alone does not set the background, and everything that is not colored
+  -- here depends on it. This has to come before colors_name: with that set, a change of the
+  -- background loads the colorscheme again.
+  if vim.o.background ~= "{{mode}}" then
+    vim.o.background = "{{mode}}"
+  end
   vim.g.colors_name = "{{COLORSCHEME_NAME}}"
 
   -- Editor highlights
@@ -106,9 +118,10 @@ function M.setup()
     -- UI
     Normal = { fg = c.fg, bg = c.bg },
     NormalNC = { fg = c.fg, bg = c.bg },
-    NormalSB = { fg = c.fg, bg = c.surface },
     NormalFloat = { fg = c.fg, bg = c.surface },
-    FloatBorder = { fg = c.border, bg = c.surface },
+    -- c.border is for lines between things on the same background. Around a float it
+    -- would not be visible.
+    FloatBorder = { fg = c.blue, bg = c.surface },
     FloatTitle = { fg = c.accent, bg = c.surface },
     Cursor = { fg = c.bg, bg = c.cursor },
     lCursor = { fg = c.bg, bg = c.cursor },
@@ -121,7 +134,6 @@ function M.setup()
     LineNrBelow = { fg = c.muted },
     CursorLineNr = { fg = c.accent, bold = true },
     SignColumn = { fg = c.muted, bg = c.bg },
-    SignColumnSB = { fg = c.muted, bg = c.surface },
     VertSplit = { fg = c.border },
     WinSeparator = { fg = c.border, bold = true },
     Folded = { fg = c.blue, bg = c.surface },
@@ -409,7 +421,6 @@ function M.setup()
     LspSignatureActiveParameter = { fg = c.accent },
     LspCodeLens = { fg = subtle },
     LspInlayHint = { fg = subtle, bg = c.surface },
-    LspInfoBorder = { fg = c.border, bg = c.surface },
 
     -- Git signs
     GitSignsAdd = { fg = c.green },
@@ -418,13 +429,13 @@ function M.setup()
 
     -- Telescope
     TelescopeNormal = { fg = c.fg, bg = c.bg },
-    TelescopeBorder = { fg = c.border },
+    TelescopeBorder = { fg = c.blue },
     TelescopePromptNormal = { fg = c.fg, bg = c.surface },
-    TelescopePromptBorder = { fg = c.border, bg = c.surface },
+    TelescopePromptBorder = { fg = c.blue, bg = c.surface },
     TelescopePromptTitle = { fg = c.bg, bg = c.accent },
     TelescopePreviewTitle = { fg = c.bg, bg = c.green },
     TelescopeResultsTitle = { fg = c.bg, bg = c.blue },
-    TelescopeSelection = { fg = c.fg, bg = c.surface },
+    TelescopeSelection = { fg = c.fg, bg = selected_row(c) },
     TelescopeMatching = { fg = c.accent, bold = true },
 
     -- Which-key
@@ -435,12 +446,6 @@ function M.setup()
     WhichKeyFloat = { bg = c.surface },
     WhichKeyNormal = { fg = c.fg, bg = c.surface },
     WhichKeyValue = { fg = subtle },
-
-    -- Indent guides
-    IndentBlanklineChar = { fg = c.border },
-    IndentBlanklineContextChar = { fg = c.accent },
-    IblIndent = { fg = c.border },
-    IblScope = { fg = c.accent },
 
     -- Bufferline (clean, minimal style - use fg for readability)
     BufferLineFill = { bg = c.surface },
@@ -594,51 +599,11 @@ function M.setup()
     BufferLineDevIconTxtSelected = { fg = c.fg, bg = c.bg },
     BufferLineDevIconTxtInactive = { fg = c.fg, bg = c.surface },
 
-    -- Nvim-tree
-    NvimTreeNormal = { fg = c.fg, bg = c.bg },
-    NvimTreeFolderIcon = { fg = c.blue },
-    NvimTreeFolderName = { fg = c.fg },
-    NvimTreeOpenedFolderName = { fg = c.accent },
-    NvimTreeRootFolder = { fg = c.accent, bold = true },
-    NvimTreeGitDirty = { fg = c.yellow },
-    NvimTreeGitNew = { fg = c.green },
-    NvimTreeGitDeleted = { fg = c.red },
-    NvimTreeSpecialFile = { fg = c.cyan },
-    NvimTreeIndentMarker = { fg = c.border },
-    NvimTreeNormalNC = { fg = c.fg, bg = c.bg },
-    NvimTreeImageFile = { fg = c.magenta },
-    NvimTreeOpenedFile = { fg = c.accent },
-    NvimTreeSymlink = { fg = c.cyan },
-    NvimTreeWinSeparator = { fg = c.border },
-
-    -- Notify
-    NotifyERRORBorder = { fg = c.red },
-    NotifyERRORIcon = { fg = c.red },
-    NotifyERRORTitle = { fg = c.red },
-    NotifyWARNBorder = { fg = c.yellow },
-    NotifyWARNIcon = { fg = c.yellow },
-    NotifyWARNTitle = { fg = c.yellow },
-    NotifyINFOBorder = { fg = c.blue },
-    NotifyINFOIcon = { fg = c.blue },
-    NotifyINFOTitle = { fg = c.blue },
-
     -- Lazy
     LazyButton = { fg = c.fg, bg = c.surface },
     LazyButtonActive = { fg = c.bg, bg = c.accent },
     LazyH1 = { fg = c.bg, bg = c.accent, bold = true },
     LazySpecial = { fg = c.cyan },
-
-    -- Mini.statusline (statusline plugin)
-    MiniStatuslineModeNormal = { fg = c.bg, bg = c.blue, bold = true },
-    MiniStatuslineModeInsert = { fg = c.bg, bg = c.green, bold = true },
-    MiniStatuslineModeVisual = { fg = c.bg, bg = c.magenta, bold = true },
-    MiniStatuslineModeReplace = { fg = c.bg, bg = c.red, bold = true },
-    MiniStatuslineModeCommand = { fg = c.bg, bg = c.yellow, bold = true },
-    MiniStatuslineModeOther = { fg = c.bg, bg = c.cyan, bold = true },
-    MiniStatuslineDevinfo = { fg = c.fg, bg = c.surface },
-    MiniStatuslineFilename = { fg = c.fg, bg = c.surface },
-    MiniStatuslineFileinfo = { fg = c.fg, bg = c.surface },
-    MiniStatuslineInactive = { fg = c.muted, bg = c.surface },
 
     -- Aerial (code outline)
     AerialLine = { bg = c.surface },
@@ -680,62 +645,8 @@ function M.setup()
     AerialVariable = { fg = c.fg },
     AerialVariableIcon = { fg = c.fg },
 
-    -- Mini.indentscope
-    MiniIndentscopeSymbol = { fg = c.accent },
-    MiniIndentscopePrefix = { nocombine = true },
-
-    -- Mini.pick
-    MiniPickBorder = { fg = c.border, bg = c.surface },
-    MiniPickBorderBusy = { fg = c.yellow, bg = c.surface },
-    MiniPickBorderText = { fg = c.accent, bg = c.surface },
-    MiniPickIconDirectory = { fg = c.blue },
-    MiniPickIconFile = { fg = c.fg },
-    MiniPickHeader = { fg = c.accent },
-    MiniPickMatchCurrent = { bg = c.selection },
-    MiniPickMatchMarked = { bg = c.surface, bold = true },
-    MiniPickMatchRanges = { fg = c.accent, bold = true },
-    MiniPickNormal = { fg = c.fg, bg = c.surface },
-    MiniPickPreviewLine = { bg = c.surface },
-    MiniPickPreviewRegion = { bg = c.selection },
-    MiniPickPrompt = { fg = c.accent, bg = c.surface },
-
     -- Mini.surround
     MiniSurround = { fg = c.bg, bg = c.yellow },
-
-    -- Mini.cursorword
-    MiniCursorword = { bg = c.surface },
-    MiniCursorwordCurrent = { bg = c.surface },
-
-    -- Mini.jump
-    MiniJump = { fg = c.bg, bg = c.accent, bold = true },
-    MiniJump2dSpot = { fg = c.accent, bold = true, nocombine = true },
-    MiniJump2dSpotAhead = { fg = c.accent, bg = c.surface, nocombine = true },
-    MiniJump2dSpotUnique = { fg = c.yellow, bold = true, nocombine = true },
-
-    -- Mini.files
-    MiniFilesFile = { fg = c.fg },
-    MiniFilesDirectory = { fg = c.blue },
-    MiniFilesCursorLine = { bg = c.surface },
-    MiniFilesNormal = { fg = c.fg, bg = c.bg },
-    MiniFilesBorder = { fg = c.border },
-    MiniFilesBorderModified = { fg = c.yellow },
-    MiniFilesTitle = { fg = c.accent, bold = true },
-    MiniFilesTitleFocused = { fg = c.accent, bold = true },
-
-    -- Mini.diff
-    MiniDiffSignAdd = { fg = c.green },
-    MiniDiffSignChange = { fg = c.yellow },
-    MiniDiffSignDelete = { fg = c.red },
-    MiniDiffOverAdd = { bg = c.green },
-    MiniDiffOverChange = { bg = c.yellow },
-    MiniDiffOverContext = { bg = c.surface },
-    MiniDiffOverDelete = { bg = c.red },
-
-    -- Mini.hipatterns
-    MiniHipatternsFixme = { fg = c.bg, bg = c.red, bold = true },
-    MiniHipatternsHack = { fg = c.bg, bg = c.yellow, bold = true },
-    MiniHipatternsNote = { fg = c.bg, bg = c.cyan, bold = true },
-    MiniHipatternsTodo = { fg = c.bg, bg = c.accent, bold = true },
 
     -- Mini.icons
     MiniIconsAzure = { fg = c.blue },
@@ -794,21 +705,21 @@ function M.setup()
     SnacksPickerSelected = { fg = c.accent, bold = true },
     SnacksPickerMatch = { fg = c.accent, bold = true },
     SnacksPickerPrompt = { fg = c.accent },
-    SnacksPickerCursorLine = { bg = c.surface },
+    SnacksPickerCursorLine = { bg = selected_row(c) },
     SnacksPickerNormal = { fg = c.fg, bg = c.bg },
     SnacksPickerNormalFloat = { fg = c.fg, bg = c.surface },
-    SnacksPickerBorder = { fg = c.border, bg = c.bg },
-    SnacksPickerFloatBorder = { fg = c.border, bg = c.surface },
+    SnacksPickerBorder = { fg = c.blue, bg = c.bg },
+    SnacksPickerFloatBorder = { fg = c.blue, bg = c.surface },
     SnacksPickerFloatTitle = { fg = c.accent, bg = c.surface, bold = true },
     SnacksPickerFloatFooter = { fg = c.muted, bg = c.surface },
     SnacksPickerPreview = { fg = c.fg, bg = c.bg },
-    SnacksPickerPreviewBorder = { fg = c.border, bg = c.bg },
+    SnacksPickerPreviewBorder = { fg = c.blue, bg = c.bg },
     SnacksPickerPreviewTitle = { fg = c.accent, bg = c.bg, bold = true },
     SnacksPickerInput = { fg = c.fg, bg = c.surface },
     SnacksPickerInputBorder = { fg = c.accent, bg = c.surface },
     SnacksPickerInputTitle = { fg = c.accent, bg = c.surface, bold = true },
     SnacksPickerList = { fg = c.fg, bg = c.bg },
-    SnacksPickerListBorder = { fg = c.border, bg = c.bg },
+    SnacksPickerListBorder = { fg = c.blue, bg = c.bg },
     SnacksPickerListTitle = { fg = c.accent, bg = c.bg, bold = true },
     SnacksPickerRow = { fg = c.muted },
     SnacksPickerVirtText = { fg = c.muted },
@@ -820,10 +731,13 @@ function M.setup()
 
     -- Blink.cmp (completion)
     BlinkCmpMenu = { fg = c.fg, bg = c.surface },
-    BlinkCmpMenuBorder = { fg = c.border, bg = c.surface },
+    BlinkCmpMenuBorder = { fg = c.blue, bg = c.surface },
     BlinkCmpMenuSelection = { bg = c.selection },
     BlinkCmpLabel = { fg = c.fg },
     BlinkCmpLabelDeprecated = { fg = subtle, strikethrough = true },
+    BlinkCmpLabelDetail = { fg = subtle },
+    BlinkCmpLabelDescription = { fg = subtle },
+    BlinkCmpSource = { fg = subtle },
     BlinkCmpLabelMatch = { fg = c.accent, bold = true },
     BlinkCmpKind = { fg = c.accent },
     BlinkCmpKindClass = { fg = c.yellow },
@@ -852,43 +766,11 @@ function M.setup()
     BlinkCmpKindValue = { fg = c.cyan },
     BlinkCmpKindVariable = { fg = c.fg },
     BlinkCmpDoc = { fg = c.fg, bg = c.surface },
-    BlinkCmpDocBorder = { fg = c.border, bg = c.surface },
+    BlinkCmpDocBorder = { fg = c.blue, bg = c.surface },
     BlinkCmpDocSeparator = { fg = c.border },
     BlinkCmpSignatureHelp = { fg = c.fg, bg = c.surface },
-    BlinkCmpSignatureHelpBorder = { fg = c.border, bg = c.surface },
+    BlinkCmpSignatureHelpBorder = { fg = c.blue, bg = c.surface },
     BlinkCmpGhostText = { fg = c.muted },
-
-    -- Flash.nvim
-    FlashBackdrop = { fg = c.muted },
-    FlashMatch = { fg = c.fg, bg = c.selection },
-    FlashCurrent = { fg = c.bg, bg = c.accent },
-    FlashLabel = { fg = c.bg, bg = c.magenta, bold = true },
-    FlashPrompt = { fg = c.fg, bg = c.surface },
-    FlashPromptIcon = { fg = c.accent },
-    FlashCursor = { reverse = true },
-
-    -- Noice.nvim
-    NoiceCmdline = { fg = c.fg },
-    NoiceCmdlineIcon = { fg = c.accent },
-    NoiceCmdlineIconSearch = { fg = c.yellow },
-    NoiceCmdlinePopup = { fg = c.fg, bg = c.surface },
-    NoiceCmdlinePopupBorder = { fg = c.border },
-    NoiceCmdlinePopupTitle = { fg = c.accent },
-    NoiceConfirm = { fg = c.fg, bg = c.surface },
-    NoiceConfirmBorder = { fg = c.border },
-    NoiceCursor = { fg = c.bg, bg = c.fg },
-    NoiceMini = { fg = c.fg, bg = c.surface },
-    NoicePopup = { fg = c.fg, bg = c.surface },
-    NoicePopupBorder = { fg = c.border },
-    NoicePopupmenu = { fg = c.fg, bg = c.surface },
-    NoicePopupmenuBorder = { fg = c.border },
-    NoicePopupmenuMatch = { fg = c.accent, bold = true },
-    NoicePopupmenuSelected = { bg = c.selection },
-    NoiceScrollbar = { fg = c.muted, bg = c.surface },
-    NoiceScrollbarThumb = { bg = c.muted },
-    NoiceSplit = { fg = c.fg, bg = c.bg },
-    NoiceSplitBorder = { fg = c.border },
-    NoiceVirtualText = { fg = c.muted },
 
     -- Mason.nvim
     MasonHeader = { fg = c.bg, bg = c.accent, bold = true },
@@ -918,7 +800,7 @@ function M.setup()
     DapUIBreakpointsPath = { fg = c.cyan },
     DapUICurrentFrameName = { fg = c.accent, bold = true },
     DapUIDecoration = { fg = c.accent },
-    DapUIFloatBorder = { fg = c.border },
+    DapUIFloatBorder = { fg = c.blue },
     DapUILineNumber = { fg = c.accent },
     DapUIModifiedValue = { fg = c.yellow, bold = true },
     DapUINormal = { fg = c.fg, bg = c.bg },
@@ -962,11 +844,6 @@ function M.setup()
     GitSignsAddPreview = { fg = c.fg, bg = blend(c.green, c.bg, 0.15) },
     GitSignsDeletePreview = { fg = c.fg, bg = blend(c.red, c.bg, 0.15) },
 
-    -- vim-gitgutter (older git plugin, still popular)
-    GitGutterAdd = { fg = c.green },
-    GitGutterChange = { fg = c.yellow },
-    GitGutterDelete = { fg = c.red },
-
     -- Trouble.nvim
     TroubleCount = { fg = c.magenta, bg = c.surface },
     TroubleNormal = { fg = c.fg, bg = c.bg },
@@ -982,30 +859,6 @@ function M.setup()
     TroubleIndentMiddle = { fg = c.border },
     TroubleIndentTop = { fg = c.border },
     TroubleIndentWs = { fg = c.border },
-
-    -- Neo-tree
-    NeoTreeNormal = { fg = c.fg, bg = c.bg },
-    NeoTreeNormalNC = { fg = c.fg, bg = c.bg },
-    NeoTreeDimText = { fg = c.muted },
-    NeoTreeFileName = { fg = c.fg },
-    NeoTreeGitAdded = { fg = c.green },
-    NeoTreeGitConflict = { fg = c.red, bold = true },
-    NeoTreeGitDeleted = { fg = c.red },
-    NeoTreeGitIgnored = { fg = c.muted },
-    NeoTreeGitModified = { fg = c.yellow },
-    NeoTreeGitUnstaged = { fg = c.yellow },
-    NeoTreeGitUntracked = { fg = c.cyan },
-    NeoTreeGitStaged = { fg = c.green },
-    NeoTreeIndentMarker = { fg = c.border },
-    NeoTreeRootName = { fg = c.accent, bold = true },
-    NeoTreeTitleBar = { fg = c.bg, bg = c.accent },
-    NeoTreeFloatBorder = { fg = c.border },
-    NeoTreeFloatTitle = { fg = c.accent },
-    NeoTreeTabActive = { fg = c.fg, bg = c.bg, bold = true },
-    NeoTreeTabInactive = { fg = c.muted, bg = c.surface },
-    NeoTreeTabSeparatorActive = { fg = c.accent, bg = c.bg },
-    NeoTreeTabSeparatorInactive = { fg = c.border, bg = c.surface },
-    NeoTreeWinSeparator = { fg = c.border },
 
     -- LSP Semantic tokens
     ["@lsp.type.boolean"] = { link = "@boolean" },
@@ -1060,127 +913,6 @@ function M.setup()
     ["@lsp.typemod.variable.injected"] = { link = "@variable" },
     ["@lsp.typemod.variable.static"] = { link = "@constant" },
 
-    -- Avante (AI)
-    AvanteTitle = { fg = c.bg, bg = c.accent, bold = true },
-    AvanteReversedTitle = { fg = c.accent },
-    AvanteSubtitle = { fg = c.bg, bg = c.blue },
-    AvanteReversedSubtitle = { fg = c.blue },
-    AvanteThirdTitle = { fg = c.bg, bg = c.yellow },
-    AvanteReversedThirdTitle = { fg = c.yellow },
-    AvanteConflictCurrent = { bg = c.green },
-    AvanteConflictIncoming = { bg = c.blue },
-    AvanteConflictCurrentLabel = { fg = c.bg, bg = c.green },
-    AvanteConflictIncomingLabel = { fg = c.bg, bg = c.blue },
-    AvantePopupHint = { fg = c.muted },
-    AvanteInlineHint = { fg = c.muted },
-
-    -- vim-illuminate
-    IlluminatedWordText = { bg = c.surface },
-    IlluminatedWordRead = { bg = c.surface },
-    IlluminatedWordWrite = { bg = c.surface },
-    illuminatedWord = { bg = c.surface },
-    illuminatedCurWord = { bg = c.surface },
-
-    -- fzf-lua
-    FzfLuaNormal = { fg = c.fg, bg = c.surface },
-    FzfLuaBorder = { fg = c.border, bg = c.surface },
-    FzfLuaTitle = { fg = c.accent, bg = c.surface },
-    FzfLuaPreviewTitle = { fg = c.accent, bg = c.surface },
-    FzfLuaCursor = { link = "IncSearch" },
-    FzfLuaDirPart = { fg = c.muted },
-    FzfLuaFilePart = { link = "FzfLuaFzfNormal" },
-    FzfLuaFzfCursorLine = { link = "Visual" },
-    FzfLuaFzfNormal = { fg = c.fg },
-    FzfLuaFzfPointer = { fg = c.magenta },
-    FzfLuaFzfSeparator = { fg = c.yellow, bg = c.surface },
-    FzfLuaHeaderBind = { link = "@punctuation.special" },
-    FzfLuaHeaderText = { link = "Title" },
-    FzfLuaPath = { link = "Directory" },
-
-    -- Neogit
-    NeogitBranch = { fg = c.magenta },
-    NeogitRemote = { fg = c.magenta },
-    NeogitHunkHeader = { fg = c.fg, bg = c.surface },
-    NeogitHunkHeaderHighlight = { fg = c.blue, bg = c.surface },
-    NeogitDiffContextHighlight = { fg = c.fg, bg = c.surface },
-    NeogitDiffDeleteHighlight = { fg = c.red },
-    NeogitDiffAddHighlight = { fg = c.green },
-
-    -- Copilot
-    CopilotAnnotation = { fg = c.muted },
-    CopilotSuggestion = { fg = c.muted },
-
-    -- Leap
-    LeapMatch = { fg = c.fg, bg = c.magenta, bold = true },
-    LeapLabel = { fg = c.magenta, bold = true },
-    LeapBackdrop = { fg = c.muted },
-
-    -- nvim-navic
-    NavicSeparator = { fg = c.fg },
-    NavicText = { fg = c.fg },
-    NavicIconsFile = { fg = c.fg },
-    NavicIconsModule = { fg = c.blue },
-    NavicIconsNamespace = { fg = c.blue },
-    NavicIconsPackage = { fg = c.blue },
-    NavicIconsClass = { fg = c.yellow },
-    NavicIconsMethod = { fg = c.blue },
-    NavicIconsProperty = { fg = c.green },
-    NavicIconsField = { fg = c.green },
-    NavicIconsConstructor = { fg = c.magenta },
-    NavicIconsEnum = { fg = c.yellow },
-    NavicIconsInterface = { fg = c.cyan },
-    NavicIconsFunction = { fg = c.blue },
-    NavicIconsVariable = { fg = c.fg },
-    NavicIconsConstant = { fg = c.cyan },
-    NavicIconsString = { fg = c.green },
-    NavicIconsNumber = { fg = c.yellow },
-    NavicIconsBoolean = { fg = c.yellow },
-    NavicIconsArray = { fg = c.fg },
-    NavicIconsObject = { fg = c.cyan },
-    NavicIconsKey = { fg = c.green },
-    NavicIconsNull = { fg = c.cyan },
-    NavicIconsEnumMember = { fg = c.cyan },
-    NavicIconsStruct = { fg = c.yellow },
-    NavicIconsEvent = { fg = c.magenta },
-    NavicIconsOperator = { fg = c.cyan },
-    NavicIconsTypeParameter = { fg = c.yellow },
-
-    -- LspKind (completion icons)
-    LspKindArray = { link = "@punctuation.bracket" },
-    LspKindBoolean = { link = "@boolean" },
-    LspKindClass = { link = "@type" },
-    LspKindColor = { link = "Special" },
-    LspKindConstant = { link = "@constant" },
-    LspKindConstructor = { link = "@constructor" },
-    LspKindEnum = { link = "@lsp.type.enum" },
-    LspKindEnumMember = { link = "@lsp.type.enumMember" },
-    LspKindEvent = { link = "Special" },
-    LspKindField = { link = "@variable.member" },
-    LspKindFile = { link = "Normal" },
-    LspKindFolder = { link = "Directory" },
-    LspKindFunction = { link = "@function" },
-    LspKindInterface = { link = "@lsp.type.interface" },
-    LspKindKey = { link = "@variable.member" },
-    LspKindKeyword = { link = "@lsp.type.keyword" },
-    LspKindMethod = { link = "@function.method" },
-    LspKindModule = { link = "@module" },
-    LspKindNamespace = { link = "@module" },
-    LspKindNull = { link = "@constant.builtin" },
-    LspKindNumber = { link = "@number" },
-    LspKindObject = { link = "@constant" },
-    LspKindOperator = { link = "@operator" },
-    LspKindPackage = { link = "@module" },
-    LspKindProperty = { link = "@property" },
-    LspKindReference = { link = "@markup.link" },
-    LspKindSnippet = { link = "Conceal" },
-    LspKindString = { link = "@string" },
-    LspKindStruct = { link = "@lsp.type.struct" },
-    LspKindUnit = { link = "@lsp.type.struct" },
-    LspKindText = { link = "@markup" },
-    LspKindTypeParameter = { link = "@lsp.type.typeParameter" },
-    LspKindVariable = { link = "@variable" },
-    LspKindValue = { link = "@string" },
-
     -- render-markdown
     RenderMarkdownBullet = { fg = c.yellow },
     RenderMarkdownCode = { bg = c.surface },
@@ -1203,43 +935,6 @@ function M.setup()
     RenderMarkdownH6 = { fg = c.blue, bold = true },
     RenderMarkdownH6Bg = h6_band,
 
-    -- headlines.nvim
-    CodeBlock = { bg = c.surface },
-    Headline = { link = "Headline1" },
-    Headline1 = { bg = c.surface },
-    Headline2 = { bg = c.surface },
-    Headline3 = { bg = c.surface },
-    Headline4 = { bg = c.surface },
-    Headline5 = { bg = c.surface },
-    Headline6 = { bg = c.surface },
-
-    -- yanky.nvim
-    YankyPut = { link = "Search" },
-    YankyYanked = { link = "IncSearch" },
-
-    -- treesitter-context
-    TreesitterContext = { bg = c.surface },
-    TreesitterContextLineNumber = { fg = c.muted, bg = c.surface },
-    TreesitterContextBottom = { underline = true, sp = c.border },
-
-    -- Neotest
-    NeotestAdapterName = { fg = c.magenta, bold = true },
-    NeotestBorder = { fg = c.blue },
-    NeotestDir = { fg = c.blue },
-    NeotestExpandMarker = { fg = c.muted },
-    NeotestFailed = { fg = c.red },
-    NeotestFile = { fg = c.cyan },
-    NeotestFocused = { fg = c.yellow },
-    NeotestIndent = { fg = c.muted },
-    NeotestMarked = { fg = c.blue },
-    NeotestNamespace = { fg = c.green },
-    NeotestPassed = { fg = c.green },
-    NeotestRunning = { fg = c.yellow },
-    NeotestSkipped = { fg = c.blue },
-    NeotestTarget = { fg = c.blue },
-    NeotestTest = { fg = c.fg },
-    NeotestWinSelect = { fg = c.blue },
-
     -- Rainbow Delimiters
     RainbowDelimiterRed = { fg = c.red },
     RainbowDelimiterOrange = { fg = c.yellow },
@@ -1249,36 +944,9 @@ function M.setup()
     RainbowDelimiterViolet = { fg = c.magenta },
     RainbowDelimiterCyan = { fg = c.cyan },
 
-    -- Hop.nvim
-    HopNextKey = { fg = c.magenta, bold = true },
-    HopNextKey1 = { fg = c.blue, bold = true },
-    HopNextKey2 = { fg = c.blue },
-    HopUnmatched = { fg = c.muted },
-
-    -- Alpha.nvim
-    AlphaShortcut = { fg = c.yellow },
-    AlphaHeader = { fg = c.blue },
-    AlphaHeaderLabel = { fg = c.yellow },
-    AlphaFooter = { fg = c.accent },
-    AlphaButtons = { fg = c.cyan },
-
     -- Lazy.nvim extended
     LazyProgressDone = { fg = c.magenta, bold = true },
     LazyProgressTodo = { fg = c.muted, bold = true },
-
-    -- Notify extended
-    NotifyBackground = { fg = c.fg, bg = c.bg },
-    NotifyDEBUGBody = { fg = c.fg },
-    NotifyDEBUGBorder = { fg = c.muted },
-    NotifyDEBUGIcon = { fg = c.muted },
-    NotifyDEBUGTitle = { fg = c.muted },
-    NotifyTRACEBody = { fg = c.fg },
-    NotifyTRACEBorder = { fg = c.magenta },
-    NotifyTRACEIcon = { fg = c.magenta },
-    NotifyTRACETitle = { fg = c.magenta },
-    NotifyERRORBody = { fg = c.fg },
-    NotifyWARNBody = { fg = c.fg },
-    NotifyINFOBody = { fg = c.fg },
 
     -- Snacks extended
     SnacksNotifierBorderDebug = { fg = c.muted },
@@ -1291,155 +959,6 @@ function M.setup()
     SnacksNotifierTitleInfo = { fg = c.blue },
     SnacksNotifierTitleTrace = { fg = c.magenta },
     SnacksNotifierTitleWarn = { fg = c.yellow },
-
-    -- Mini.jump extended
-    MiniJump2dDim = { link = "Comment" },
-
-    -- Mini.starter
-    MiniStarterCurrent = { nocombine = true },
-    MiniStarterFooter = { fg = c.yellow, italic = true },
-    MiniStarterHeader = { fg = c.blue },
-    MiniStarterInactive = { fg = c.muted },
-    MiniStarterItem = { fg = c.fg },
-    MiniStarterItemBullet = { fg = c.border },
-    MiniStarterItemPrefix = { fg = c.yellow },
-    MiniStarterQuery = { fg = c.accent },
-    MiniStarterSection = { fg = c.accent },
-
-    -- Mini.tabline
-    MiniTablineCurrent = { fg = c.fg, bg = c.surface },
-    MiniTablineFill = { bg = c.bg },
-    MiniTablineHidden = { fg = c.muted, bg = c.surface },
-    MiniTablineModifiedCurrent = { fg = c.yellow, bg = c.surface },
-    MiniTablineModifiedHidden = { fg = c.yellow, bg = c.surface },
-    MiniTablineModifiedVisible = { fg = c.yellow, bg = c.surface },
-    MiniTablineTabpagesection = { bg = c.surface },
-    MiniTablineVisible = { fg = c.fg, bg = c.surface },
-
-    -- Mini.test
-    MiniTestEmphasis = { bold = true },
-    MiniTestFail = { fg = c.red, bold = true },
-    MiniTestPass = { fg = c.green, bold = true },
-
-    -- Mini.trailspace
-    MiniTrailspace = { bg = c.red },
-
-    -- Mini.animate
-    MiniAnimateCursor = { reverse = true, nocombine = true },
-    MiniAnimateNormalFloat = { link = "NormalFloat" },
-
-    -- Mini.clue
-    MiniClueBorder = { link = "FloatBorder" },
-    MiniClueDescGroup = { fg = c.yellow },
-    MiniClueDescSingle = { link = "NormalFloat" },
-    MiniClueNextKey = { fg = c.cyan },
-    MiniClueNextKeyWithPostkeys = { fg = c.red },
-    MiniClueSeparator = { fg = c.blue },
-    MiniClueTitle = { link = "FloatTitle" },
-
-    -- Mini.completion
-    MiniCompletionActiveParameter = { underline = true },
-
-    -- Mini.deps
-    MiniDepsChangeAdded = { link = "diffAdded" },
-    MiniDepsChangeRemoved = { link = "diffRemoved" },
-    MiniDepsHint = { link = "DiagnosticHint" },
-    MiniDepsInfo = { link = "DiagnosticInfo" },
-    MiniDepsMsgBreaking = { link = "DiagnosticWarn" },
-    MiniDepsPlaceholder = { link = "Comment" },
-    MiniDepsTitle = { link = "Title" },
-    MiniDepsTitleError = { fg = c.bg, bg = c.red },
-    MiniDepsTitleSame = { link = "Comment" },
-    MiniDepsTitleUpdate = { fg = c.bg, bg = c.green },
-
-    -- Mini.map
-    MiniMapNormal = { link = "NormalFloat" },
-    MiniMapSymbolCount = { link = "Special" },
-    MiniMapSymbolLine = { link = "Title" },
-    MiniMapSymbolView = { link = "Delimiter" },
-
-    -- Mini.notify
-    MiniNotifyBorder = { link = "FloatBorder" },
-    MiniNotifyNormal = { link = "NormalFloat" },
-    MiniNotifyTitle = { link = "FloatTitle" },
-
-    -- Mini.operators
-    MiniOperatorsExchangeFrom = { link = "IncSearch" },
-
-    -- Scrollbar.nvim
-    ScrollbarHandle = { bg = c.surface },
-    ScrollbarError = { fg = c.red },
-    ScrollbarErrorHandle = { fg = c.red, bg = c.surface },
-    ScrollbarWarn = { fg = c.yellow },
-    ScrollbarWarnHandle = { fg = c.yellow, bg = c.surface },
-    ScrollbarInfo = { fg = c.blue },
-    ScrollbarInfoHandle = { fg = c.blue, bg = c.surface },
-    ScrollbarHint = { fg = c.cyan },
-    ScrollbarHintHandle = { fg = c.cyan, bg = c.surface },
-    ScrollbarSearch = { fg = c.yellow },
-    ScrollbarSearchHandle = { fg = c.yellow, bg = c.surface },
-    ScrollbarMisc = { fg = c.magenta },
-    ScrollbarMiscHandle = { fg = c.magenta, bg = c.surface },
-
-    -- ALE
-    ALEErrorSign = { fg = c.red },
-    ALEWarningSign = { fg = c.yellow },
-
-    -- Vim-sneak
-    Sneak = { fg = c.surface, bg = c.magenta },
-    SneakScope = { bg = c.selection },
-
-    -- AI completions extended
-    CodeiumSuggestion = { fg = c.muted },
-    SupermavenSuggestion = { fg = c.muted },
-
-    -- IndentMini.nvim
-    IndentLine = { fg = c.border, nocombine = true },
-    IndentLineCurrent = { fg = c.accent, nocombine = true },
-
-    -- nvim-cmp (popular completion plugin)
-    CmpDocumentation = { fg = c.fg, bg = c.surface },
-    CmpDocumentationBorder = { fg = c.border, bg = c.surface },
-    CmpGhostText = { fg = c.muted },
-    CmpItemAbbr = { fg = c.fg },
-    CmpItemAbbrDeprecated = { fg = subtle, strikethrough = true },
-    CmpItemAbbrMatch = { fg = c.accent, bold = true },
-    CmpItemAbbrMatchFuzzy = { fg = c.accent, bold = true },
-    CmpItemKindDefault = { fg = c.muted },
-    CmpItemMenu = { fg = subtle },
-    CmpItemKindText = { fg = c.fg },
-    CmpItemKindMethod = { fg = c.blue },
-    CmpItemKindFunction = { fg = c.blue },
-    CmpItemKindConstructor = { fg = c.magenta },
-    CmpItemKindField = { fg = c.cyan },
-    CmpItemKindVariable = { fg = c.fg },
-    CmpItemKindClass = { fg = c.yellow },
-    CmpItemKindInterface = { fg = c.yellow },
-    CmpItemKindModule = { fg = c.blue },
-    CmpItemKindProperty = { fg = c.cyan },
-    CmpItemKindUnit = { fg = c.yellow },
-    CmpItemKindValue = { fg = c.cyan },
-    CmpItemKindEnum = { fg = c.yellow },
-    CmpItemKindKeyword = { fg = c.magenta },
-    CmpItemKindSnippet = { fg = c.green },
-    CmpItemKindColor = { fg = c.green },
-    CmpItemKindFile = { fg = c.fg },
-    CmpItemKindReference = { fg = c.cyan },
-    CmpItemKindFolder = { fg = c.blue },
-    CmpItemKindEnumMember = { fg = c.cyan },
-    CmpItemKindConstant = { fg = c.cyan },
-    CmpItemKindStruct = { fg = c.yellow },
-    CmpItemKindEvent = { fg = c.magenta },
-    CmpItemKindOperator = { fg = c.cyan },
-    CmpItemKindTypeParameter = { fg = c.yellow },
-
-    -- Noice extended
-    NoiceCmdlineIconInput = { fg = c.yellow },
-    NoiceCmdlineIconLua = { fg = c.blue },
-    NoiceCmdlinePopupBorderInput = { fg = c.yellow },
-    NoiceCmdlinePopupBorderLua = { fg = c.blue },
-    NoiceCmdlinePopupTitleInput = { fg = c.yellow },
-    NoiceCmdlinePopupTitleLua = { fg = c.blue },
 
     -- Snacks extended
     SnacksProfilerIconInfo = { fg = c.blue },
@@ -1466,67 +985,6 @@ function M.setup()
     SnacksFooterKey = { fg = c.yellow },
     SnacksFooterDesc = { fg = c.fg },
 
-    -- GlyphPalette (icon colors)
-    GlyphPalette1 = { fg = c.red },
-    GlyphPalette2 = { fg = c.green },
-    GlyphPalette3 = { fg = c.yellow },
-    GlyphPalette4 = { fg = c.blue },
-    GlyphPalette6 = { fg = c.cyan },
-    GlyphPalette7 = { fg = c.fg },
-    GlyphPalette9 = { fg = c.red },
-
-    -- GrugFar (search/replace)
-    GrugFarHelpHeader = { fg = c.muted },
-    GrugFarHelpHeaderKey = { fg = c.cyan },
-    GrugFarInputLabel = { fg = c.accent },
-    GrugFarInputPlaceholder = { fg = c.muted },
-    GrugFarResultsChangeIndicator = { fg = c.cyan },
-    GrugFarResultsHeader = { fg = c.accent },
-    GrugFarResultsLineColumn = { fg = c.muted },
-    GrugFarResultsLineNo = { fg = c.muted },
-    GrugFarResultsMatch = { fg = c.bg, bg = c.red },
-    GrugFarResultsStats = { fg = c.blue },
-
-    -- Octo.nvim (GitHub integration)
-    OctoDetailsLabel = { fg = c.cyan, bold = true },
-    OctoDetailsValue = { link = "@variable.member" },
-    OctoDirty = { fg = c.yellow, bold = true },
-    OctoIssueTitle = { fg = c.magenta, bold = true },
-    OctoStateChangesRequested = { fg = c.yellow },
-    OctoStateClosed = { fg = c.red },
-    OctoStateMerged = { fg = c.magenta },
-    OctoStateOpen = { fg = c.green },
-    OctoStatePending = { fg = c.yellow },
-    OctoStatusColumn = { fg = c.cyan },
-
-    -- Dashboard.nvim
-    DashboardHeader = { fg = c.blue },
-    DashboardFooter = { fg = c.muted },
-    DashboardProjectTitle = { fg = c.cyan },
-    DashboardProjectTitleIcon = { fg = c.cyan },
-    DashboardProjectIcon = { fg = c.yellow },
-    DashboardMruTitle = { fg = c.cyan },
-    DashboardMruIcon = { fg = c.magenta },
-    DashboardFiles = { fg = c.fg },
-    DashboardShortCutIcon = { fg = c.magenta },
-    DashboardDesc = { fg = c.cyan },
-    DashboardKey = { fg = c.yellow },
-    DashboardIcon = { fg = c.cyan },
-    DashboardShortCut = { fg = c.cyan },
-
-    -- VimWiki
-    VimwikiLink = { fg = c.blue, underline = true },
-    VimwikiHeaderChar = { fg = c.muted },
-    VimwikiHR = { fg = c.yellow },
-    VimwikiList = { fg = c.yellow },
-    VimwikiTag = { fg = c.yellow },
-    VimwikiMarkers = { fg = c.muted },
-    VimwikiHeader1 = { fg = c.magenta, bold = true },
-    VimwikiHeader2 = { fg = c.blue, bold = true },
-    VimwikiHeader3 = { fg = c.green, bold = true },
-    VimwikiHeader4 = { fg = c.yellow, bold = true },
-    VimwikiHeader5 = { fg = c.cyan, bold = true },
-    VimwikiHeader6 = { fg = c.red, bold = true },
     -- SnipRun virtual text (inline code output)
     SniprunVirtualTextOk = { fg = c.bg, bg = c.green, bold = true },
     SniprunVirtualTextErr = { fg = c.bg, bg = c.red, bold = true },

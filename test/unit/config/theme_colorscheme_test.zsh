@@ -85,11 +85,66 @@ local function different(check, a, b)
   end
 end
 
+local function read_json(path)
+  return vim.json.decode(table.concat(vim.fn.readfile(vim.env.DOTFILES_DIR .. path), "\n"))
+end
+local families = read_json("/config/themes.json").families
+
+-- Plugins that the template has groups for, by the start of their names
+local PLUGINS = {
+  Aerial = "aerial.nvim",
+  BlinkCmp = "blink.cmp",
+  BufferLine = "bufferline.nvim",
+  Dap = "nvim-dap",
+  DapUI = "nvim-dap-ui",
+  GitSigns = "gitsigns.nvim",
+  Lazy = "lazy.nvim",
+  Mason = "mason.nvim",
+  MiniIcons = "mini.nvim", -- which-key takes its colors from them
+  MiniSurround = "mini.nvim",
+  RainbowDelimiter = "rainbow-delimiters.nvim",
+  RenderMarkdown = "render-markdown.nvim",
+  Snacks = "snacks.nvim",
+  Sniprun = "sniprun",
+  Telescope = "telescope.nvim",
+  Trouble = "trouble.nvim",
+  WhichKey = "which-key.nvim",
+}
+local installed = read_json("/src/neovim/lazy-lock.json")
+
+-- True for a group that something in this configuration uses: a treesitter capture or LSP
+-- token, a group of Neovim's own syntax files, or one of an installed plugin.
+local function has_user(group)
+  local syntax = { "debug", "diff", "health", "help", "html", "qf" }
+  if group:find("^@") or vim.list_contains(syntax, group:match("^(%l+)%u")) then
+    return true
+  end
+  for prefix, plugin in pairs(PLUGINS) do
+    if installed[plugin] and group:find("^" .. prefix .. "%f[%u%z]") then
+      return true
+    end
+  end
+  return false
+end
+
+local builtin = {}
+for _, group in ipairs(vim.fn.getcompletion("", "highlight")) do
+  builtin[group] = true
+end
+
 local count = 0
 for file in vim.fs.dir(dir) do
   theme = file:gsub("%.lua$", "")
   count = count + 1
+
+  -- :colorscheme alone has to be enough, whatever the mode of the previous theme was.
+  local family, variant = theme:match("^([^_]+)_(.+)$")
+  local mode = families[family].variants[variant].mode
+  vim.o.background = mode == "light" and "dark" or "light"
   vim.cmd.colorscheme(theme)
+  if vim.o.background ~= mode then
+    problem("load", "'background' is %s", vim.o.background)
+  end
   if vim.g.colors_name ~= theme then
     problem("load", "colors_name is %s", tostring(vim.g.colors_name))
   end
@@ -155,6 +210,13 @@ for file in vim.fs.dir(dir) do
   end
 end
 
+theme = "template"
+for _, group in ipairs(vim.fn.getcompletion("", "highlight")) do
+  if not builtin[group] and not has_user(group) then
+    problem("unused", "%s belongs to no installed plugin", group)
+  end
+end
+
 table.sort(out)
 out[#out + 1] = "measured " .. count
 vim.fn.writefile(out, vim.env.REPORT)
@@ -174,6 +236,11 @@ test_every_palette_loads() {
   local palettes=("$DOTFILES_DIR"/src/theme/*/*/colors.json)
   assert_equals "${REPORT_TEXT##*$'\n'}" "measured ${#palettes}" "$(head -5 "$WORK/nvim.log")"
   assert_empty "$(problems load)"
+}
+
+test_every_group_has_a_user() {
+  assert_not_empty "$REPORT_TEXT" "Nothing was measured"
+  assert_empty "$(problems unused)"
 }
 
 test_diff_mode_tells_added_from_deleted() {

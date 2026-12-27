@@ -36,7 +36,6 @@
 # FILES MODIFIED:
 #   ~/.config/alacritty/theme.toml     - Alacritty colors
 #   ~/.config/wezterm/theme.lua        - WezTerm colors
-#   ~/.config/wezterm/current-theme    - Name of the theme, for reference
 #   ~/.config/kitty/theme.conf         - Kitty colors
 #   ~/.config/tmux/theme.conf          - tmux status bar
 #   ~/.config/starship.toml            - Starship prompt
@@ -50,6 +49,8 @@
 # ════════════════════════════════════════════════════════════════════════════════
 
 set -euo pipefail
+zmodload zsh/datetime zsh/system
+zmodload -F zsh/files b:zf_mv
 
 # Captured at file scope: inside a zsh function $0 is the FUNCTION name
 # (FUNCTION_ARGZERO), so show_usage() would print "Usage: show_usage" otherwise.
@@ -86,13 +87,43 @@ fi
 # Initialize THEME variable (will be set by args, picker, or auto-detect)
 THEME=""
 
+# Where the applications read their part of the theme, and where the switcher keeps its own
+# files
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/theme"
+STATE_FILE="$CONFIG_HOME/theme/current-theme.sh"
+LOCK_FILE="$CACHE_DIR/theme-switch.lock"
+LOG_FILE="$CACHE_DIR/theme-switch.log"
+MAX_LOG_SIZE=1048576 # 1MB
+
+# Pairs of a file in the directory of a theme and the file that it is copied to
+THEME_FILES=(
+  alacritty.toml "$CONFIG_HOME/alacritty/theme.toml"
+  wezterm.lua "$CONFIG_HOME/wezterm/theme.lua"
+  kitty.conf "$CONFIG_HOME/kitty/theme.conf"
+  tmux.conf "$CONFIG_HOME/tmux/theme.conf"
+  starship.toml "$CONFIG_HOME/starship.toml"
+)
+
 # Convert theme name (family_variant) to directory path (family/variant)
 # Example: catppuccin_mocha -> catppuccin/mocha
 get_theme_path() {
   local theme_name="$1"
   local family="${theme_name%%_*}"
   local variant="${theme_name#*_}"
-  echo "$SCRIPT_DIR/$family/$variant"
+  print -r -- "$SCRIPT_DIR/$family/$variant"
+}
+
+# Print the theme that the last switch has saved, if there is one. The file is not
+# sourced, because a damaged one would end the script that has to replace it.
+saved_theme() {
+  local line theme=""
+  if [[ -r "$STATE_FILE" ]]; then
+    for line in "${(@f)$(<"$STATE_FILE")}"; do
+      [[ "$line" == (export\ |)MACOS_THEME=* ]] && theme="${${line#*=}//[\"\']/}"
+    done
+  fi
+  print -r -- "$theme"
 }
 
 # Get the bat syntax theme for a theme and its mode (light or dark).
@@ -226,21 +257,19 @@ list_themes() {
   if [[ -n "$filter" ]]; then
     # List variants in a specific family
     local family_exists
-    family_exists=$(jq -r ".families.\"$filter\" // empty" "$THEMES_JSON")
+    family_exists=$(jq -r --arg family "$filter" '.families[$family] // empty' "$THEMES_JSON")
     if [[ -z "$family_exists" ]]; then
-      echo "Error: Unknown family '$filter'" >&2
+      print -r -- "Error: Unknown family '$filter'" >&2
       echo "Use '$SCRIPT_NAME --list' to see all families" >&2
       return 1
     fi
 
-    local family_name
-    family_name=$(jq -r ".families.\"$filter\".name // \"$filter\"" "$THEMES_JSON")
-    echo "$family_name variants:"
-    echo ""
-    jq -r "
-      .families.\"$filter\".variants | to_entries[] |
-      \"  ${filter}_\(.key) (\(.value.mode))\"
-    " "$THEMES_JSON"
+    jq -r --arg family "$filter" '
+      .families[$family] |
+      "\(.name // $family) variants:",
+      "",
+      (.variants | to_entries[] | "  \($family)_\(.key) (\(.value.mode))")
+    ' "$THEMES_JSON"
   else
     # List all families and variants
     echo "Available themes:"
@@ -269,11 +298,6 @@ interactive_picker() {
     echo "Install with: brew install fzf" >&2
     return 1
   fi
-
-  # Setup cache directory for restore script
-  local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/theme"
-  local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/theme"
-  mkdir -p "$cache_dir"
 
   # Generate theme list with tab-separated columns: full_name, family, variant, mode
   local theme_list
@@ -379,12 +403,7 @@ interactive_picker() {
   '
 
   # Store current theme for restore on cancel
-  local current_theme=""
-  if [[ -f "$config_dir/current-theme.sh" ]]; then
-    # The saved file writes `export MACOS_THEME="..."`, so the grep must
-    # accept the export prefix or cancel-restore silently never fires.
-    current_theme=$(grep -E "^(export )?MACOS_THEME=" "$config_dir/current-theme.sh" 2>/dev/null | cut -d= -f2 | tr -d '"'"'")
-  fi
+  local current_theme="$(saved_theme)"
 
   # Run fzf with preview and live color application
   local selected tty_target="${THEME_TTY:-/dev/tty}"
@@ -409,36 +428,11 @@ interactive_picker() {
   # Without a selection, restore original colors and tmux
   if [[ -z "$selected" ]]; then
     if [[ -n "$current_theme" ]]; then
-      local family_key="${current_theme%%_*}"
-      local variant_key="${current_theme#*_}"
-      local theme_dir="$SCRIPT_DIR/$family_key/$variant_key"
-      local colors_file="$theme_dir/colors.sh"
-      local tmux_file="$theme_dir/tmux.conf"
+      local tmux_file="$(get_theme_path "$current_theme")/tmux.conf"
 
       # Inside tmux the preview only colored this pane, not the terminal, and
       # clear_pane_colors has already undone that.
-      if [[ -z "${TMUX:-}" && -f "$colors_file" ]]; then
-        source "$colors_file"
-
-        # Helper to convert hex to OSC rgb format
-        _hex_to_rgb() {
-          local hex="${1#\#}"
-          echo "rgb:${hex:0:2}/${hex:2:2}/${hex:4:2}"
-        }
-
-        # Restore terminal colors - stdout does not reach the terminal here
-        {
-          printf "\033]10;$(_hex_to_rgb "$FOREGROUND")\007"
-          printf "\033]11;$(_hex_to_rgb "$BACKGROUND")\007"
-          printf "\033]12;$(_hex_to_rgb "${CURSOR:-$FOREGROUND}")\007"
-          for i in {0..15}; do
-            eval "c=\${COLOR_$i:-}"
-            if [[ -n "$c" ]]; then
-              printf "\033]4;$i;$(_hex_to_rgb "$c")\007"
-            fi
-          done
-        } 2>/dev/null > "$tty_target" || true
-      fi
+      [[ -n "${TMUX:-}" ]] || send_colors "$current_theme" "$tty_target" || true
 
       # Restore tmux theme using source-file (more reliable)
       if [[ -n "${TMUX:-}" ]] && [[ -f "$tmux_file" ]]; then
@@ -524,72 +518,60 @@ clear_pane_colors() {
     2>/dev/null || true
 }
 
-# Send OSC escape sequences to change THIS terminal's colors
-# Only affects the current terminal instance, not all terminals
-# Handles tmux passthrough automatically when inside tmux
-set_terminal_colors() {
-  local colors_file="$(get_theme_path "$THEME")/colors.sh"
+# Set REPLY to the terminal to color: stdout if that is one, or else the terminal that
+# controls this process. Returns 1 when there is none.
+find_terminal() {
+  if [[ -n "${THEME_TTY:-}" ]]; then
+    REPLY="$THEME_TTY"
+  elif [[ -t 1 ]]; then
+    REPLY=/dev/stdout
+  elif { echo -n "" > /dev/tty; } 2>/dev/null; then
+    REPLY=/dev/tty
+  else
+    return 1
+  fi
+}
 
+# Write the colors of a theme to a terminal, as OSC sequences.
+# Usage: send_colors <theme> <terminal>
+send_colors() {
+  local colors_file="$(get_theme_path "$1")/colors.sh"
   if [[ ! -f "$colors_file" ]]; then
     echo "Error: Colors file not found: $colors_file" >&2
     return 1
   fi
 
-  # Determine output target: prefer stdout if it's a TTY, else try /dev/tty
-  local tty_target=""
-  if [[ -n "${THEME_TTY:-}" ]]; then
-    tty_target="$THEME_TTY"
-  elif [[ -t 1 ]]; then
-    tty_target="/dev/stdout"
-  elif { echo -n "" > /dev/tty; } 2>/dev/null; then
-    tty_target="/dev/tty"
-  else
+  local FOREGROUND="" BACKGROUND="" CURSOR="" COLOR_{0..15}
+  source "$colors_file"
+
+  # OSC 10 is the foreground, 11 the background, 12 the cursor and 4 the palette
+  local -a colors=(10 "$FOREGROUND" 11 "$BACKGROUND" 12 "${CURSOR:-$FOREGROUND}")
+  local i name code color sequences="" escape=$'\e' end=$'\a'
+  for i in {0..15}; do
+    name="COLOR_$i"
+    colors+=("4;$i" "${(P)name}")
+  done
+  for code color in "${colors[@]}"; do
+    [[ -n "$color" ]] || continue
+    sequences+="$escape]$code;rgb:${color[2,3]}/${color[4,5]}/${color[6,7]}$end"
+  done
+
+  # tmux passes a sequence on to the terminal around it when it is wrapped like
+  # this, with every escape character doubled.
+  if [[ -n "${TMUX:-}" ]]; then
+    sequences="${escape}Ptmux;${sequences//$escape/$escape$escape}$escape\\"
+  fi
+  { print -rn -- "$sequences" > "$2"; } 2>/dev/null
+}
+
+# Change the colors of the terminal that this runs in, and of no other
+set_terminal_colors() {
+  if ! find_terminal; then
     echo "Error: No TTY available for OSC sequences" >&2
     return 1
   fi
-
-  # Source the colors
-  source "$colors_file"
-
-  # Helper: convert #RRGGBB to rgb:RR/GG/BB format for OSC sequences
-  _hex_to_osc_rgb() {
-    local hex="${1#\#}"
-    local r="${hex:0:2}" g="${hex:2:2}" b="${hex:4:2}"
-    echo "rgb:$r/$g/$b"
-  }
-
-  # Helper: send OSC sequence with tmux passthrough if needed
-  # Uses doubled escapes for tmux passthrough as per WezTerm/terminal docs
-  _osc() {
-    local code="$1" value="$2"
-    if [[ -n "${TMUX:-}" ]]; then
-      # tmux passthrough: \033P tmux; \033\033]code;value\007 \033\\
-      # All inner escapes must be doubled for tmux to pass through correctly
-      printf '\033Ptmux;\033\033]%s;%s\007\033\\' "$code" "$value" > "$tty_target"
-    else
-      printf '\033]%s;%s\007' "$code" "$value" > "$tty_target"
-    fi
-  }
-
-  clear_pane_colors "$tty_target"
-
-  # OSC 10: Set foreground color
-  _osc "10" "$(_hex_to_osc_rgb "$FOREGROUND")"
-
-  # OSC 11: Set background color
-  _osc "11" "$(_hex_to_osc_rgb "$BACKGROUND")"
-
-  # OSC 12: Set cursor color (use foreground if not specified)
-  _osc "12" "$(_hex_to_osc_rgb "${CURSOR:-$FOREGROUND}")"
-
-  # OSC 4: Set palette colors 0-15
-  local i color
-  for i in {0..15}; do
-    eval "color=\$COLOR_$i"
-    if [[ -n "$color" ]]; then
-      _osc "4;$i" "$(_hex_to_osc_rgb "$color")"
-    fi
-  done
+  clear_pane_colors "$REPLY"
+  send_colors "$THEME" "$REPLY"
 }
 
 # Process --verbose flag before main argument handling
@@ -608,6 +590,18 @@ case "${1:-}" in
   -t | --terminal) set -- --local --terminal "${@[2,-1]}" ;;
 esac
 
+# End the script if there is an option among arguments that can only be the name of a
+# theme. Ignoring it would switch the theme for someone who asked for something else.
+reject_options() {
+  local argument
+  for argument in "$@"; do
+    [[ "$argument" == -* ]] || continue
+    print -r -- "Error: Unknown or misplaced option: $argument" >&2
+    echo "Use '$SCRIPT_NAME --help' to see the options" >&2
+    exit 2
+  done
+}
+
 # Check for help, list, pick, or auto options
 case "${1:-}" in
   -h | --help | help)
@@ -616,19 +610,24 @@ case "${1:-}" in
     ;;
   -l | --list)
     # Support: --list or --list <family>
+    reject_options "${@[2,-1]}"
     list_themes "${2:-}"
     exit 0
     ;;
   -p | --pick)
     # Force interactive picker
+    reject_options "${@[2,-1]}"
     pick_theme
     shift
     ;;
   auto | --auto)
+    reject_options "${@[2,-1]}"
     THEME=$(detect_os_theme)
     echo "Auto-detected theme: $THEME"
     shift
     ;;
+  --local | --tmux) ;; # At the end of this file
+  *) reject_options "$@" ;;
 esac
 
 # Configuration - support two-argument syntax: theme <family> <variant>
@@ -659,88 +658,33 @@ if [[ -z "$THEME" ]]; then
   fi
 fi
 
-# Configuration directories
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/theme"
-CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/theme"
-ALACRITTY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/alacritty"
-TMUX_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tmux"
-STARSHIP_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
-WEZTERM_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wezterm"
-KITTY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/kitty"
-
-# Lock and log configuration
-LOCK_FILE="$CACHE_DIR/theme-switch.lock"
-LOCK_ACQUIRED=0
-LOG_FILE="$CACHE_DIR/theme-switch.log"
-MAX_LOG_SIZE=1048576 # 1MB
-
-# Create required directories with appropriate permissions
-# Cache directory needs restricted access for lock files and logs
-mkdir -p "$CONFIG_DIR" "$CACHE_DIR" "$ALACRITTY_DIR" "$TMUX_DIR" "$WEZTERM_DIR" "$KITTY_DIR"
-chmod 700 "$CACHE_DIR"
-
-# Log messages with timestamps for debugging theme switches
-# Provides audit trail for troubleshooting theme issues
+# Add a line to the log
 log() {
-  local level="${2:-INFO}"
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [$level] $1" >>"$LOG_FILE"
-
-  # Prevent log files from growing indefinitely
-  # Rotates when exceeding size limit to maintain performance
-  if [[ -f "$LOG_FILE" ]]; then
-    local log_size
-    if [[ "$(uname)" == "Darwin" ]]; then
-      log_size=$(stat -f%z "$LOG_FILE" 2>/dev/null || echo 0)
-    else
-      log_size=$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)
-    fi
-
-    if [[ $log_size -gt $MAX_LOG_SIZE ]]; then
-      mv "$LOG_FILE" "$LOG_FILE.old"
-      touch "$LOG_FILE"
-      chmod 600 "$LOG_FILE"
-    fi
-  fi
+  local now
+  strftime -s now '%Y-%m-%d %H:%M:%S' "$EPOCHSECONDS"
+  print -r -- "[$now] [${2:-INFO}] $1" >>"$LOG_FILE"
 }
 
-# Acquire exclusive lock to prevent concurrent theme switches. The lock
-# creation is atomic (`set -o noclobber` makes `>` fail if the file
-# exists), eliminating the test-then-write TOCTOU window that the
-# original `[[ -f ]] ... echo > LOCK` had.
-acquire_lock() {
-  local timeout=100  # 10 seconds in 0.1 second increments
-  local elapsed=0
+# Keep the log from growing forever
+rotate_log() {
+  local -a large=("$LOG_FILE"(N.L+$MAX_LOG_SIZE))
+  (( ${#large} == 0 )) || mv -f "$LOG_FILE" "$LOG_FILE.old"
+}
 
-  while [[ $elapsed -lt $timeout ]]; do
-    if ( set -o noclobber; echo $$ >"$LOCK_FILE" ) 2>/dev/null; then
-      LOCK_ACQUIRED=1
-      return 0
-    fi
-    # Lock exists — check if the holder is still alive; reap stale locks.
-    local lock_pid
-    lock_pid=$(cat "$LOCK_FILE" 2>/dev/null || echo "")
-    if [[ -n "$lock_pid" ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
-      rm -f "$LOCK_FILE"
-      continue
+# Let only one switch at a time change the files. The system releases the lock when this
+# process ends, however that happens, so the file says nothing and stays where it is.
+acquire_lock() {
+  local -i tries=0
+  : >>"$LOCK_FILE"
+  # zsh 5.8 knows no interval for retries below a second
+  until zsystem flock -t 0 "$LOCK_FILE" 2>/dev/null; do
+    if (( ++tries > 100 )); then
+      echo "Error: Another theme switch is in progress and does not end" >&2
+      exit 1
     fi
     sleep 0.1
-    elapsed=$((elapsed + 1))
   done
-
-  echo "Error: Another theme switch is in progress. If stuck, remove: $LOCK_FILE" >&2
-  exit 1
 }
-
-# Function to release lock
-release_lock() {
-  if [[ $LOCK_ACQUIRED -eq 1 ]]; then
-    rm -f "$LOCK_FILE"
-    LOCK_ACQUIRED=0
-  fi
-}
-
-# Cleanup on exit
-trap release_lock EXIT
 
 # Print what an alias in themes.json stands for, or nothing
 get_alias_target() {
@@ -802,266 +746,64 @@ read_theme_argument() {
     echo "Usage: $SCRIPT_NAME $option THEME" >&2
     exit 1
   fi
+  reject_options "$@"
   THEME="$1"
-  if [[ -n "${2:-}" && "$2" != -* ]]; then
-    THEME_ARG2="$2"
-  fi
+  THEME_ARG2="${2:-}"
   determine_theme
   validate_theme
 }
 
-# Avoid unnecessary operations if theme already active
-# Still allows reapplication to fix potential inconsistencies
-check_current_theme() {
-  if [[ -f "$CONFIG_DIR/current-theme.sh" ]]; then
-    source "$CONFIG_DIR/current-theme.sh"
-    if [[ "${MACOS_THEME:-}" == "$THEME" ]]; then
-      echo "Already using theme: $THEME (reapplying to ensure consistency)"
-      # Continue processing to fix any potential configuration drift
+# Write every file of the theme next to the one that it will replace, and add that one to
+# PREPARED. Returns 1 when one cannot be written; those in use are as they were.
+prepare_files() {
+  local theme_dir="$(get_theme_path "$THEME")" name dest
+  for name dest in "${THEME_FILES[@]}"; do
+    if [[ ! -f "$theme_dir/$name" ]]; then
+      log "Theme file not found: $theme_dir/$name" "WARN"
+      continue
     fi
-  fi
+    PREPARED+=("$dest")
+    cp "$theme_dir/$name" "$dest.tmp" || return 1
+  done
+
+  # The last one, because Neovim and zsh take it as the sign that a switch is done
+  PREPARED+=("$STATE_FILE")
+  { echo "# Current theme configuration" && print_shell_exports; } >|"$STATE_FILE.tmp" \
+    || return 1
+  chmod 644 "${PREPARED[@]/%/.tmp}"
 }
 
-# Save theme state atomically to prevent corruption
-# Other processes can safely read current theme during switches
-save_theme_state() {
-  local theme_file_tmp="$CONFIG_DIR/current-theme.sh.tmp.$$"
-  local bat_theme=$(get_bat_theme "$THEME" "$VARIANT")
-  local fzf_color=$(get_fzf_color "$VARIANT")
-  local suggestion_style=$(get_suggestion_style "$THEME" "$VARIANT")
-  # STARSHIP_CONFIG deliberately not written; see print_shell_exports().
-  cat >"$theme_file_tmp" <<EOF
-# Current theme configuration
-export MACOS_THEME="$THEME"
-export MACOS_VARIANT="$VARIANT"
-export BAT_THEME="$bat_theme"
-export FZF_COLOR="$fzf_color"
-export ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="$suggestion_style"
-EOF
-  mv -f "$theme_file_tmp" "$CONFIG_DIR/current-theme.sh"
-  chmod 644 "$CONFIG_DIR/current-theme.sh"
-  verbose "$CONFIG_DIR/current-theme.sh"
+# Put the prepared files in place. No program sees half a file, because each is renamed,
+# and with a builtin instead of mv the applications change within a millisecond.
+install_files() {
+  local dest
+  for dest in "${PREPARED[@]}"; do
+    zf_mv -f "$dest.tmp" "$dest" || return 1
+    verbose "$dest"
+  done
 }
 
-# Update Alacritty configuration with atomic file replacement
-# Prevents terminal corruption during theme application
-update_alacritty_theme() {
-  local theme_source="$1"
-  local theme_dest="$2"
+# Tell the terminals about their new files. tmux has a function of its own.
+reload_terminals() {
+  # Alacritty and WezTerm watch these files. A watcher can miss that a file was replaced,
+  # but not that it was written to.
+  local -a watched=("$CONFIG_HOME"/alacritty/theme.toml(N) "$CONFIG_HOME"/wezterm/wezterm.lua(N))
+  (( ${#watched} == 0 )) || touch "${watched[@]}" || true
 
-  if [[ ! -f "$theme_source" ]]; then
-    log "Theme file not found: $theme_source" "WARN"
-    return 1
-  fi
-
-  local temp_file="${theme_dest}.tmp.$$"
-  cp "$theme_source" "$temp_file"
-
-  # Atomic move ensures configuration consistency
-  # Prevents partial writes that could break terminal rendering
-  mv -f "$temp_file" "$theme_dest"
-  chmod 644 "$theme_dest"
-  # Touch file to trigger Alacritty's live-reload watcher
-  # (mv changes inode which some file watchers don't detect)
-  touch "$theme_dest"
-
-  # Clean up any leftover temp files (zsh-safe glob)
-  setopt localoptions nullglob
-  rm -f "${theme_dest}".tmp.* 2>/dev/null || true
-
-  log "Updated Alacritty theme"
-  verbose "$theme_dest"
-  return 0
-}
-
-# Update WezTerm theme globally using a hybrid approach:
-# 1. Update current-theme file (new windows read this at creation time)
-# 2. OSC sequences to current pane (fixes focused window - bypasses bug #5451)
-# 3. User-var triggers OSC injection to ALL panes via Lua handler
-# See: https://github.com/wezterm/wezterm/issues/5451
-update_wezterm_theme() {
-  local colors_file="$(get_theme_path "$THEME")/colors.sh"
-
-  # Helper: convert #RRGGBB to rgb:RR/GG/BB format for OSC sequences
-  _hex_to_osc_rgb() {
-    local hex="${1#\#}"
-    local r="${hex:0:2}" g="${hex:2:2}" b="${hex:4:2}"
-    echo "rgb:$r/$g/$b"
-  }
-
-  # Helper: send escape sequence (handles tmux passthrough)
-  # Uses printf '%b' to interpret \033 as actual ESC bytes
-  _send_seq() {
-    local seq="$1"
-    local target="$2"
-    if [[ -n "${TMUX:-}" ]]; then
-      # tmux passthrough: double all escape characters
-      # First interpret \033 sequences, then double them for tmux
-      local doubled
-      doubled=$(printf '%b' "$seq" | sed 's/\x1b/\x1b\x1b/g')
-      printf '\033Ptmux;%s\033\\' "$doubled" > "$target"
-    else
-      printf '%b' "$seq" > "$target"
-    fi
-  }
-
-  # STEP 1: Update theme.lua file (wezterm.lua imports this for colors)
-  local theme_dir="$(get_theme_path "$THEME")"
-  local wezterm_theme_src="$theme_dir/wezterm.lua"
-  local wezterm_config_dir="$WEZTERM_DIR"
-  local wezterm_theme_dest="$wezterm_config_dir/theme.lua"
-  local wezterm_main_config="$wezterm_config_dir/wezterm.lua"
-
-  mkdir -p "$wezterm_config_dir"
-
-  if [[ -f "$wezterm_theme_src" ]]; then
-    cp "$wezterm_theme_src" "$wezterm_theme_dest" || return 1
-    # Touch main config to trigger WezTerm's auto-reload (same fix as Alacritty)
-    [[ -f "$wezterm_main_config" ]] && touch "$wezterm_main_config"
-    log "Updated WezTerm theme.lua"
-    verbose "$wezterm_theme_dest"
-  fi
-
-  # Also update current-theme file for reference
-  echo "$THEME" > "$wezterm_config_dir/current-theme"
-  verbose "$wezterm_config_dir/current-theme"
-
-  # Determine TTY target
-  local tty_target=""
-  if [[ -n "${THEME_TTY:-}" ]]; then
-    tty_target="$THEME_TTY"
-  elif [[ -t 1 ]]; then
-    tty_target="/dev/stdout"
-  elif { echo -n "" > /dev/tty; } 2>/dev/null; then
-    tty_target="/dev/tty"
-  fi
-
-  # STEP 2: Send OSC color sequences to CURRENT pane (fixes focused window)
-  if [[ -f "$colors_file" ]] && [[ -n "$tty_target" ]]; then
-    source "$colors_file"
-
-    local osc_sequence=""
-    [[ -n "${FOREGROUND:-}" ]] && osc_sequence+="\033]10;$(_hex_to_osc_rgb "$FOREGROUND")\007"
-    [[ -n "${BACKGROUND:-}" ]] && osc_sequence+="\033]11;$(_hex_to_osc_rgb "$BACKGROUND")\007"
-    osc_sequence+="\033]12;$(_hex_to_osc_rgb "${CURSOR:-$FOREGROUND}")\007"
-
-    local i color
-    for i in {0..15}; do
-      eval "color=\${COLOR_$i:-}"
-      [[ -n "$color" ]] && osc_sequence+="\033]4;$i;$(_hex_to_osc_rgb "$color")\007"
-    done
-
-    clear_pane_colors "$tty_target"
-    _send_seq "$osc_sequence" "$tty_target"
+  # WezTerm keeps the old colors in the focused window when it loads its file again
+  # (https://github.com/wezterm/wezterm/issues/5451), so this one gets them directly.
+  if set_terminal_colors 2>/dev/null; then
     log "Applied OSC colors to current pane"
   fi
 
-  # (No user-var step: wezterm.lua has no user-var-changed handler; config
-  # reload already happens because STEP 1 touches wezterm.lua and theme.lua
-  # is on wezterm's config-reload watch list.)
-
-  return 0
-}
-
-# Utility for safe configuration file updates
-# Ensures atomicity and proper permissions for all theme files
-atomic_update() {
-  local source="$1"
-  local dest="$2"
-  local mode="${3:-644}"
-
-  if [[ ! -f "$source" ]]; then
-    log "Source file not found: $source" "WARN"
-    return 1
-  fi
-
-  local temp_file="${dest}.tmp.$$"
-
-  # Copy to temp file
-  cp "$source" "$temp_file" || {
-    rm -f "$temp_file"
-    return 1
-  }
-
-  # Set permissions on temp file
-  chmod "$mode" "$temp_file"
-
-  # Atomic replacement
-  mv -f "$temp_file" "$dest" || {
-    rm -f "$temp_file"
-    return 1
-  }
-
-  # Only clean up THIS process's own temp file. A broader glob like
-  # `${dest}.tmp.*` would race with a concurrent switcher's pending temp
-  # (we already lock, but the temp lives outside the lock window).
-  rm -f "${dest}.tmp.$$" 2>/dev/null || true
-
-  verbose "$dest"
-  return 0
-}
-
-# Update other application themes
-update_app_themes() {
-  local theme_dir="$(get_theme_path "$THEME")"
-
-  [[ $DEBUG -eq 1 ]] && echo "DEBUG: Looking for theme files in: $theme_dir" >&2
-
-  # Each app's atomic_update writes to a distinct destination file and uses
-  # tmp+rename, so they're parallel-safe. Backgrounding them turns ~5×30ms
-  # serial I/O into a single ~30ms wait on the slowest one.
-  local pids=()
-  local results_dir; results_dir="$(mktemp -d -t theme-update.XXXXXX)"
-
-  _update_one() {
-    local name="$1" src="$2" dest="$3"
-    if [[ -f "$src" ]]; then
-      if atomic_update "$src" "$dest"; then
-        log "Updated $name theme"
-        echo "ok" >|"$results_dir/$name"
-      else
-        log "Failed to update $name theme" "ERROR"
-        echo "fail" >|"$results_dir/$name"
-      fi
-    else
-      echo "skip" >|"$results_dir/$name"
-    fi
-  }
-
-  if [[ -f "$theme_dir/alacritty.toml" ]]; then
-    ( update_alacritty_theme "$theme_dir/alacritty.toml" "$ALACRITTY_DIR/theme.toml" \
-        && echo ok >|"$results_dir/Alacritty" \
-        || echo fail >|"$results_dir/Alacritty" ) &
-    pids+=($!)
-  fi
-
-  ( update_wezterm_theme \
-      && echo ok >|"$results_dir/WezTerm" \
-      || echo fail >|"$results_dir/WezTerm" ) &
-  pids+=($!)
-
-  _update_one Kitty    "$theme_dir/kitty.conf"    "$KITTY_DIR/theme.conf"    & pids+=($!)
-  _update_one tmux     "$theme_dir/tmux.conf"     "$TMUX_DIR/theme.conf"     & pids+=($!)
-  _update_one Starship "$theme_dir/starship.toml" "$STARSHIP_DIR/starship.toml" & pids+=($!)
-
-  wait "${pids[@]}" 2>/dev/null
-
-  # Reload Kitty once, after the write committed. kitty appends "-<pid>" to
-  # the listen_on socket path, so the real socket is /tmp/kitty-<pid> — glob
-  # over all of them (plain /tmp/kitty never exists and never connected).
-  if [[ -f "$results_dir/Kitty" && "$(<"$results_dir/Kitty")" == ok ]] && pgrep -x "kitty" >/dev/null; then
+  # kitty appends "-<pid>" to the listen_on socket path, so there is one for each
+  # instance: /tmp/kitty-<pid>. Plain /tmp/kitty does not exist.
+  if pgrep -x "kitty" >/dev/null; then
     local kitty_sock
     for kitty_sock in /tmp/kitty-*(N=); do
       kitty @ --to "unix:$kitty_sock" load-config 2>/dev/null || true
     done
   fi
-
-  local failed=0
-  for f in "$results_dir"/*(N); do
-    [[ "$(<"$f")" == fail ]] && failed=1
-  done
-  rm -rf "$results_dir"
-  return $failed
 }
 
 # Reload tmux configuration for ALL sessions
@@ -1080,8 +822,8 @@ reload_tmux() {
   [[ $DEBUG -eq 1 ]] && echo "DEBUG: Reloading tmux configuration" >&2
 
   # Source theme.conf directly (tmux.conf already sources it, but if-shell is async)
-  if [[ -f "$TMUX_DIR/theme.conf" ]]; then
-    tmux source-file "$TMUX_DIR/theme.conf" 2>/dev/null || true
+  if [[ -f "$CONFIG_HOME/tmux/theme.conf" ]]; then
+    tmux source-file "$CONFIG_HOME/tmux/theme.conf" 2>/dev/null || true
     log "Sourced theme.conf"
   fi
 
@@ -1092,88 +834,21 @@ reload_tmux() {
   log "Refreshed tmux clients"
 }
 
-# Backup current configuration
-backup_config() {
-  local backup_dir="$CACHE_DIR/backup.$$"
-  mkdir -p "$backup_dir"
-
-  # Backup current files (preserving structure for easy restore)
-  [[ -f "$CONFIG_DIR/current-theme.sh" ]] && cp "$CONFIG_DIR/current-theme.sh" "$backup_dir/"
-  [[ -f "$ALACRITTY_DIR/theme.toml" ]] && cp "$ALACRITTY_DIR/theme.toml" "$backup_dir/"
-  [[ -f "$WEZTERM_DIR/theme.lua" ]] && cp "$WEZTERM_DIR/theme.lua" "$backup_dir/"
-  [[ -f "$WEZTERM_DIR/current-theme" ]] && cp "$WEZTERM_DIR/current-theme" "$backup_dir/"
-  [[ -f "$KITTY_DIR/theme.conf" ]] && cp "$KITTY_DIR/theme.conf" "$backup_dir/kitty-theme.conf"
-  [[ -f "$TMUX_DIR/theme.conf" ]] && cp "$TMUX_DIR/theme.conf" "$backup_dir/"
-  [[ -f "$STARSHIP_DIR/starship.toml" ]] && cp "$STARSHIP_DIR/starship.toml" "$backup_dir/"
-
-  echo "$backup_dir"
-}
-
-# Restore configuration on failure
-restore_config() {
-  local backup_dir="$1"
-
-  if [[ -d "$backup_dir" ]]; then
-    # Restore all backed up files to their original locations
-    [[ -f "$backup_dir/current-theme.sh" ]] && cp "$backup_dir/current-theme.sh" "$CONFIG_DIR/"
-    [[ -f "$backup_dir/theme.toml" ]] && cp "$backup_dir/theme.toml" "$ALACRITTY_DIR/"
-    [[ -f "$backup_dir/theme.lua" ]] && cp "$backup_dir/theme.lua" "$WEZTERM_DIR/"
-    [[ -f "$backup_dir/current-theme" ]] && cp "$backup_dir/current-theme" "$WEZTERM_DIR/"
-    [[ -f "$backup_dir/kitty-theme.conf" ]] && cp "$backup_dir/kitty-theme.conf" "$KITTY_DIR/theme.conf"
-    [[ -f "$backup_dir/theme.conf" ]] && cp "$backup_dir/theme.conf" "$TMUX_DIR/"
-    [[ -f "$backup_dir/starship.toml" ]] && cp "$backup_dir/starship.toml" "$STARSHIP_DIR/"
-
-    # Archive the backup after restore (keeping for debugging)
-    local archive_dir="$HOME/.dotfiles-theme-backups/$(date +%Y%m%d_%H%M%S)"
-    mkdir -p "$archive_dir"
-    mv "$backup_dir" "$archive_dir/restored-backup" 2>/dev/null || true
-    log "Restored previous configuration (backup archived to $archive_dir)"
-  fi
-}
-
-# Suggest similar theme names when user input doesn't match exactly
-# Uses substring matching on theme names and aliases
+# Print up to five themes and shortcuts whose name contains what the user typed
 suggest_themes() {
-  local input="$1"
-  local suggestions=()
+  local suggestions
+  suggestions=$(jq -r --arg input "$1" '
+    ($input | ascii_downcase) as $input |
+    [
+      (.families | to_entries[] | .key as $family | .value.variants | keys[] |
+        "\($family)_\(.)" | select(contains($input))),
+      (.aliases | keys[] as $alias | select($alias | contains($input)) |
+        "\($alias) -> \(.[$alias])")
+    ] |
+    .[:5][] | "  \(.)"' "$THEMES_JSON" 2>/dev/null) || true
 
-  # Get all valid theme names (family_variant format)
-  local all_themes
-  all_themes=$(jq -r '
-    .families | to_entries[] |
-    .key as $family |
-    .value.variants | keys[] |
-    "\($family)_\(.)"
-  ' "$THEMES_JSON" 2>/dev/null)
-
-  # Get all alias keys
-  local all_aliases
-  all_aliases=$(jq -r '.aliases | keys[]' "$THEMES_JSON" 2>/dev/null)
-
-  # Substring match on theme names (case-insensitive)
-  local match
-  while IFS= read -r match; do
-    [[ -n "$match" ]] && suggestions+=("$match")
-  done < <(echo "$all_themes" | grep -i "$input" 2>/dev/null || true)
-
-  # Substring match on aliases (case-insensitive)
-  while IFS= read -r match; do
-    if [[ -n "$match" ]]; then
-      local target
-      target=$(jq -r ".aliases.\"$match\" // empty" "$THEMES_JSON" 2>/dev/null)
-      [[ -n "$target" ]] && suggestions+=("$match -> $target")
-    fi
-  done < <(echo "$all_aliases" | grep -i "$input" 2>/dev/null || true)
-
-  # Print suggestions (max 5)
-  if (( ${#suggestions[@]} > 0 )); then
-    echo "Did you mean:" >&2
-    local count=0
-    for s in "${suggestions[@]}"; do
-      echo "  $s" >&2
-      count=$((count + 1))
-      if (( count >= 5 )); then break; fi
-    done
+  if [[ -n "$suggestions" ]]; then
+    print -r -- "Did you mean:"$'\n'"$suggestions" >&2
   fi
 }
 
@@ -1185,7 +860,7 @@ validate_theme() {
   [[ $DEBUG -eq 1 ]] && echo "DEBUG: Checking directory: $theme_dir" >&2
 
   if [[ ! -d "$theme_dir" ]]; then
-    echo "Error: Theme '$THEME' not found" >&2
+    print -r -- "Error: Theme '$THEME' not found" >&2
     suggest_themes "$THEME"
     echo "Use '$SCRIPT_NAME --list' to see available themes" >&2
     exit 1
@@ -1194,36 +869,37 @@ validate_theme() {
 
 # Main execution
 main() {
+  local -a PREPARED
   determine_theme
   validate_theme
-  log "Switching to theme: $THEME ($VARIANT)"
 
+  mkdir -p "$CACHE_DIR" "$CONFIG_HOME"/{theme,alacritty,wezterm,kitty,tmux}
+  chmod 700 "$CACHE_DIR"
   acquire_lock
-  check_current_theme
+  rotate_log
+  log "Switching to theme: $THEME ($VARIANT)"
+  if [[ "$(saved_theme)" == "$THEME" ]]; then
+    echo "Already using theme: $THEME (reapplying to ensure consistency)"
+  fi
 
-  # Create backup before making changes
-  local backup_dir=$(backup_config)
-
-  # Attempt theme switch
-  if save_theme_state && update_app_themes; then
-    reload_tmux
-    release_lock
-
-    # Clean up backup on success (no need to keep it)
-    rm -rf "$backup_dir" 2>/dev/null || true
-
-    log "Theme switch completed successfully"
-    echo "✅ Theme switched to $THEME ($VARIANT mode)"
-
-  else
-    # Restore on failure
-    restore_config "$backup_dir"
-    release_lock
-
-    log "Theme switch failed, configuration restored" "ERROR"
-    echo "❌ Theme switch failed, previous configuration restored" >&2
+  if ! prepare_files; then
+    rm -f "${PREPARED[@]/%/.tmp}"
+    log "Theme switch failed, nothing was changed" "ERROR"
+    echo "❌ Theme switch failed, nothing was changed" >&2
     exit 1
   fi
+  if ! install_files; then
+    rm -f "${PREPARED[@]/%/.tmp}"
+    log "Theme switch failed halfway" "ERROR"
+    echo "❌ Theme switch failed halfway: some applications have the new theme already" >&2
+    exit 1
+  fi
+  log "Updated the files of all applications"
+  reload_terminals
+  reload_tmux
+
+  log "Theme switch completed successfully"
+  echo "✅ Theme switched to $THEME ($VARIANT mode)"
 }
 
 # Handle --local flag for per-session theming (no global config changes)

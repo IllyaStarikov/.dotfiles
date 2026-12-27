@@ -65,7 +65,6 @@ test_switch_replaces_every_file() {
 ./starship.toml
 ./theme/current-theme.sh
 ./tmux/theme.conf
-./wezterm/current-theme
 ./wezterm/theme.lua" "Files written"
   assert_empty "$(comm -12 <(print -r -- "$before" | sort) <(config_state | sort))" \
     "Files still from the previous theme"
@@ -90,10 +89,13 @@ test_switching_back_restores_every_file() {
 }
 
 test_no_temporary_files_are_left() {
+  # One from a switch that was killed
+  mkdir -p "$XDG_CONFIG_HOME/kitty"
+  echo "foreground" >"$XDG_CONFIG_HOME/kitty/theme.conf.tmp"
   switch_theme tokyonight_moon
   assert_equals "$STATUS" 0 "$REPLY"
-  assert_empty "$(find "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" \
-    \( -name '*.tmp.*' -o -name '*.lock' -o -name 'backup.*' \))"
+  assert_empty "$(find "$XDG_CONFIG_HOME" -name '*.tmp*')"
+  assert_equals "$(ls -A "$XDG_CACHE_HOME/theme")" $'theme-switch.lock\ntheme-switch.log'
 }
 
 test_failed_switch_keeps_the_previous_theme() {

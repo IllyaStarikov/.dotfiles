@@ -22,15 +22,11 @@ $docker_context\
 $kubernetes\
 $fill\
 $cmd_duration\
-$time\
 $line_break\
 $jobs\
 $battery\
 $status\
 $character"""
-
-# Right-side prompt (time and duration moved here for cleaner left prompt)
-right_format = ""
 
 # Continuation prompt for multi-line commands
 continuation_prompt = "[∙](bright-black) "
@@ -42,7 +38,7 @@ command_timeout = 1000
 [character]
 success_symbol = "[❯](bold green)"
 error_symbol = "[❯](bold red)"
-vicmd_symbol = "[❮](bold yellow)"
+vimcmd_symbol = "[❮](bold yellow)"
 
 # Directory configuration (style adapts to the theme's light/dark mode)
 [directory]
@@ -223,14 +219,6 @@ style = "bold red"
 threshold = 30
 style = "bold yellow"
 
-# Time - optional, disabled by default
-[time]
-disabled = true
-format = '[$time]($style) '
-style = "yellow"
-use_12hr = false
-time_format = "%H:%M"
-
 # Exit status - show on error
 [status]
 style = "bold red"
@@ -240,109 +228,3 @@ format = '[$symbol $common_meaning$signal_name$maybe_int]($style) '
 map_symbol = true
 disabled = false
 pipestatus = true
-
-# Performance optimizations - disable unnecessary modules
-[aws]
-disabled = true
-
-[gcloud]
-disabled = true
-
-[package]
-disabled = true
-
-[helm]
-disabled = true
-
-[terraform]
-disabled = true
-
-[buf]
-disabled = true
-
-[cmake]
-disabled = true
-
-[dart]
-disabled = true
-
-[dotnet]
-disabled = true
-
-[elixir]
-disabled = true
-
-[elm]
-disabled = true
-
-[erlang]
-disabled = true
-
-[haskell]
-disabled = true
-
-[java]
-disabled = true
-
-[julia]
-disabled = true
-
-[kotlin]
-disabled = true
-
-[lua]
-disabled = true
-
-[nim]
-disabled = true
-
-[nix_shell]
-disabled = true
-
-[ocaml]
-disabled = true
-
-[perl]
-disabled = true
-
-[php]
-disabled = true
-
-[purescript]
-disabled = true
-
-[rlang]
-disabled = true
-
-[ruby]
-disabled = true
-
-[scala]
-disabled = true
-
-[swift]
-disabled = true
-
-[vagrant]
-disabled = true
-
-[zig]
-disabled = true
-
-[conda]
-disabled = true
-
-[spack]
-disabled = true
-
-[memory_usage]
-disabled = true
-
-[openstack]
-disabled = true
-
-[crystal]
-disabled = true
-
-[vlang]
-disabled = true

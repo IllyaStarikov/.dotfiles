@@ -78,11 +78,15 @@ test_unreadable_palette_is_rejected() {
 test_unreadable_template_is_rejected() {
   copy_theme_tree
   local file="$THEME_COPY/templates/neovim.lua"
-  sed 's/CmpItemMenu = { fg = [a-z.]* }/CmpItemMenu = { fg = c.surface }/' "$file" >"$file.new"
+  sed -E 's/ (FloatBorder|BlinkCmpLabelDescription) = \{ fg = [a-z._]+/ \1 = { fg = c.surface/
+    s/ (TelescopeSelection = .* bg =) .* \}/ \1 c.bg }/' "$file" >"$file.new"
   mv "$file.new" "$file"
   validate_copy
   assert_equals "$STATUS" 1
-  assert_contains "$REPLY" "tokyonight_night: CmpItemMenu on Pmenu has contrast 1.00"
+  assert_contains "$REPLY" "tokyonight_night: BlinkCmpLabelDescription on Pmenu has contrast 1.00"
+  assert_contains "$REPLY" "tokyonight_night: FloatBorder on NormalFloat has contrast 1.00"
+  assert_contains "$REPLY" \
+    "tokyonight_night: background of TelescopeSelection on TelescopeNormal has contrast 1.00"
 }
 
 test_unreadable_terminal_colors_are_rejected() {

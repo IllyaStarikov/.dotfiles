@@ -37,11 +37,12 @@ build_substitutions() {
   [[ "$3" == "light" ]] && directory_style="blue bold"
 
   # Hex colors become lowercase, because tmux has issues with uppercase ones
-  jq -r --arg colorscheme "$2" --arg directory_style "$directory_style" '
+  jq -r --arg colorscheme "$2" --arg mode "$3" --arg directory_style "$directory_style" '
     (del(.name) | map_values(ascii_downcase))
     + {
       THEME_NAME: (.name // "Unknown"),
       COLORSCHEME_NAME: $colorscheme,
+      mode: $mode,
       directory_style: $directory_style
     }
     | to_entries[] | "s|{{\(.key)}}|\(.value)|g"' "$1"

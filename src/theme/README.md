@@ -8,7 +8,8 @@ Switches the theme of all terminal applications together. Needs `jq`.
 - **Follows the system on request** - `theme auto` picks the light or dark default from the
   appearance of macOS or GNOME. Nothing runs in the background: when the system changes, run it
   again
-- **Atomic operations** - Crash-proof with file locking
+- **All or nothing** - A switch that cannot finish leaves every app on the previous theme, and
+  two switches at the same time run one after the other
 - **57 theme variants** - 17 families including TokyoNight, GitHub, Catppuccin, Dracula, and more
 - **Template-based generation** - All theme configs are generated from `colors.json` + templates
 
@@ -36,17 +37,21 @@ theme -v storm       # Print each file written
 ```
 switch-theme.sh         # Main switching script (zsh)
 validate-themes.sh      # Checks that every theme is complete and readable
-check-contrast.lua      # Minimum contrast of each kind of text, and the light
-                        #   palettes that stay below it; run by validate-themes.sh
+check-contrast.lua      # Minimum contrast of each kind of text, of borders and of
+                        #   the selected row, and the light palettes that stay
+                        #   below it; run by validate-themes.sh
 generate-theme.sh       # Generate configs from templates + colors.json
 regenerate-all.sh       # Regenerate all 57 themes; --check lists the ones that
                         #   differ from the generator's output and writes nothing
 templates/              # Template files for each app
   starship.toml         #   Uses {{directory_style}} for light/dark.
-                        #   vicmd_symbol is bold yellow (vs green ❯) so
+                        #   vimcmd_symbol is bold yellow (vs green ❯) so
                         #   vi normal mode is visible at a glance.
   colors.sh             #   Sets FOREGROUND, BACKGROUND, CURSOR, COLOR_0-15
-  tmux.conf, alacritty.toml, kitty.conf, wezterm.lua, neovim.lua
+  neovim.lua            #   Only groups that Neovim, a syntax file or an installed
+                        #   plugin uses. For a new plugin, also add the start of
+                        #   its names to PLUGINS in theme_colorscheme_test.zsh.
+  tmux.conf, alacritty.toml, kitty.conf, wezterm.lua
                         #   tmux.conf: width-responsive status-right (drops
                         #   cpu/memory/battery on narrow widths, clock always
                         #   shown). After editing thresholds here, run
@@ -66,10 +71,11 @@ terminal configs to another directory.
 
 ## Generated Configs
 
-Theme switching copies configs atomically (not symlinks) to:
+Theme switching copies the configs to these places. It prepares all of them before it replaces
+the first one, each in one step:
 
 - `~/.config/alacritty/theme.toml`
-- `~/.config/wezterm/theme.lua` (and the name of the theme in `current-theme`)
+- `~/.config/wezterm/theme.lua`
 - `~/.config/kitty/theme.conf`
 - `~/.config/tmux/theme.conf`
 - `~/.config/starship.toml` (whole file — the theme switcher owns it)
@@ -131,6 +137,8 @@ source-file ~/.config/tmux/theme.conf
 | `-v`, `--verbose` | Print each file written; goes before the other flags |
 | `-h`, `--help` | Show help |
 
+Unknown and misplaced options are errors (exit status 2), so `theme day --dry-run` changes nothing.
+
 ## Custom Themes
 
 1. Create `family/variant/` directory with `colors.json`
@@ -144,7 +152,7 @@ source-file ~/.config/tmux/theme.conf
 ## Performance
 
 - **< 500ms** switching time
-- Atomic file operations (cp + mv)
+- One `cp` for each file. Locking, logging, renaming and terminal colors need no other program
 - Direct `tmux source-file` for reload
 
 ## Troubleshooting
@@ -153,6 +161,8 @@ source-file ~/.config/tmux/theme.conf
 
 **Wrong colors**: Verify terminal supports truecolor with `echo $COLORTERM`
 
-**Stuck switching**: Remove lock file `rm ~/.cache/theme/theme-switch.lock`
+**A switch fails or waits**: `tail ~/.cache/theme/theme-switch.log`. The lock file
+`theme-switch.lock` next to it always exists. The lock itself ends with the switch that holds it, so
+there is nothing to remove.
 
 **Debug mode**: `DEBUG=1 theme storm`

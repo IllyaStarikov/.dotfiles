@@ -42,5 +42,26 @@ test_error_status_is_red_text() {
   assert_not_contains "$shown" "41m" "No red background"
 }
 
+# A table for a module that is not in the format, or a module in it that is off, does nothing.
+test_modules_in_the_format_are_the_configured_ones() {
+  local table module
+  local -a unused
+  local format="$(sed -n '/^format = """/,/"""$/p' "$STARSHIP_CONFIG")"
+  for table in ${(fu)"$(sed -nE 's/^\[+([a-z_]+).*/\1/p' "$STARSHIP_CONFIG")"}; do
+    [[ "$format" == *'$'"$table"[^a-z_]* ]] || unused+=("$table")
+  done
+  assert_empty "$unused" "Tables of modules that are not in the format"
+  for module in ${(fu)"$(print -r -- "$format" | sed -nE 's/^\$([a-z_]+).*/\1/p')"}; do
+    assert_contains "$(starship print-config "$module")" "disabled = false" "$module is off"
+  done
+}
+
+test_prompt_renders_without_warnings() {
+  local shown warnings="$HOME/warnings"
+  shown="$(cd "$HOME" && STARSHIP_LOG=warn starship prompt 2>"$warnings")"
+  assert_contains "$(plain "$shown")" "❯"
+  assert_empty "$(<"$warnings")"
+}
+
 run_test_functions
 run_tests

@@ -5,6 +5,14 @@
 background = '#24273a'
 foreground = '#cad3f5'
 
+[colors.cursor]
+text = '#24273a'
+cursor = '#cad3f5'
+
+[colors.selection]
+text = '#cad3f5'
+background = '#494d64'
+
 [colors.normal]
 black = '#494d64'
 red = '#ed8796'

@@ -65,7 +65,7 @@ start_live() {
   local suite="$1" home="$(live_home "$1")" file
   mkdir -p "$home/.config"/{alacritty,kitty,theme,tmux,wezterm} "$home/bin" "$home/tmp"
   for file in alacritty/theme.toml kitty/theme.conf theme/current-theme.sh \
-    tmux/theme.conf wezterm/theme.lua wezterm/current-theme starship.toml; do
+    tmux/theme.conf wezterm/theme.lua starship.toml; do
     echo "# the user's theme" >"$home/.config/$file"
   done
 

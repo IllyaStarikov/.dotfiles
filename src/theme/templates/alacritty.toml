@@ -5,6 +5,14 @@
 background = '{{bg}}'
 foreground = '{{fg}}'
 
+[colors.cursor]
+text = '{{bg}}'
+cursor = '{{cursor}}'
+
+[colors.selection]
+text = '{{fg}}'
+background = '{{selection_bg}}'
+
 [colors.normal]
 black = '{{black}}'
 red = '{{red}}'

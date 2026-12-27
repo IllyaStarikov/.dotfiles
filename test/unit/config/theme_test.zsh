@@ -21,9 +21,11 @@ readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly README="$DOTFILES_DIR/src/theme/README.md"
 readonly STUBS="$TEST_TMP_DIR/stubs"
 
-# No kitty is running, and the OS appearance is whatever APPEARANCE says.
+# No kitty is running, fzf is not started by accident, and the OS appearance is
+# whatever APPEARANCE says.
 mkdir -p "$STUBS"
 print -r -- $'#!/bin/sh\nexit 1' >"$STUBS/pgrep"
+print -r -- $'#!/bin/sh\nexit 2' >"$STUBS/fzf"
 print -r -- $'#!/bin/sh\n[ "$APPEARANCE" = dark ] && echo Dark' >"$STUBS/defaults"
 print -r -- $'#!/bin/sh\necho "prefer-$APPEARANCE"' >"$STUBS/gsettings"
 chmod +x "$STUBS"/*
@@ -130,6 +132,48 @@ test_unknown_theme_changes_nothing() {
   assert_equals "$(config_state)" "$before" "Configs changed"
 }
 
+# An option in the wrong place must not be skipped: `theme day --dry-run` is not a
+# request to switch.
+test_unknown_option_is_an_error() {
+  switch_theme tokyonight_storm
+  local before="$(config_state)" arguments
+  for arguments in --dry-run "day --dry-run" "github --dry-run dark" "-v --dry-run" \
+    "auto --dry-run" "--pick --dry-run" "--list --dry-run" "--local --dry-run" \
+    "--local day --dry-run" "--shell --dry-run" "--shell github dark --dry-run" \
+    "--tmux day --dry-run"; do
+    switch_theme ${=arguments}
+    assert_equals "$STATUS" 2 "$arguments: $REPLY"
+    assert_contains "$REPLY" "option: --dry-run" "$arguments"
+  done
+  assert_equals "$(config_state)" "$before" "Configs changed"
+}
+
+test_names_are_taken_literally() {
+  local name
+  for name in 'a"b' 'foo\' '.*' '[' 'a\tb'; do
+    switch_theme "$name"
+    assert_equals "$STATUS" 1 "$name: $REPLY"
+    assert_contains "$REPLY" "'$name' not found"
+    assert_not_contains "$REPLY" "Did you mean" "$name"
+    switch_theme --list "$name"
+    assert_equals "$STATUS" 1 "--list $name: $REPLY"
+    assert_contains "$REPLY" "Unknown family '$name'"
+  done
+}
+
+test_similar_names_are_suggested() {
+  switch_theme STOR
+  assert_equals "$STATUS" 1
+  assert_equals "$REPLY" "Error: Theme 'STOR' not found
+Did you mean:
+  tokyonight_storm
+  storm -> tokyonight_storm
+Use 'switch-theme.sh --list' to see available themes"
+  # Five of the many matches, and nothing else.
+  switch_theme t
+  assert_equals "${#${(f)REPLY}}" 8 "$REPLY"
+}
+
 test_local_colors_the_terminal_only() {
   local before="$(config_state)" fifo="$TEST_TMP_DIR/terminal" fd sent
   local -a arguments
@@ -145,6 +189,27 @@ test_local_colors_the_terminal_only() {
   done
   exec {fd}>&-
   assert_equals "$(config_state)" "$before" "--local must not change the saved theme"
+}
+
+# A switch also colors the terminal that it runs in, tmux or not. Inside tmux the
+# colors are for the terminal around it, so every escape character is doubled.
+test_switch_colors_the_terminal() {
+  local arguments
+  local -x THEME_TTY="$TEST_TMP_DIR/colors" TMUX
+  fake_tmux
+  for arguments in tokyonight_night "--local tokyonight_night"; do
+    TMUX=""
+    PATH="$TEST_TMP_DIR/tmux:$PATH" switch_theme ${=arguments}
+    assert_equals "$STATUS" 0 "$arguments: $REPLY"
+    assert_contains "$(<"$THEME_TTY")" $'\e]10;rgb:c0/ca/f5\a\e]11;rgb:1a/1b/26\a' "$arguments"
+    assert_contains "$(<"$THEME_TTY")" $'\e]4;15;rgb:c0/ca/f5\a' "$arguments"
+
+    TMUX="$TEST_TMP_DIR/no-server,0,0"
+    PATH="$TEST_TMP_DIR/tmux:$PATH" switch_theme ${=arguments}
+    assert_equals "$STATUS" 0 "$arguments in tmux: $REPLY"
+    assert_match "$(<"$THEME_TTY")" $'^\ePtmux;(\e\e\\][0-9;]+rgb:[0-9a-f/]{8}\a)+\e\\\\$' \
+      "$arguments in tmux"
+  done
 }
 
 test_two_word_name_after_an_option() {
@@ -196,6 +261,134 @@ test_tmux_only() {
     : >"$TMUX_LOG"
   done
   assert_equals "$(config_state)" "$before" "The saved theme must not change"
+}
+
+# --- When something is in the way ---------------------------------------------
+
+# Take the lock of the switcher in another process, until "release" exists.
+hold_lock() {
+  local lock="$XDG_CACHE_HOME/theme/theme-switch.lock"
+  mkdir -p "${lock:h}"
+  : >>"$lock"
+  rm -f "$TEST_TMP_DIR"/{held,release}
+  zsh -fc 'zmodload zsh/system && zsystem flock "$1" || exit 1
+    : >"$2/held"
+    until [[ -e "$2/release" ]]; do sleep 0.02; done' holder "$lock" "$TEST_TMP_DIR" &
+  HOLDER=$!
+  repeat 500; do
+    [[ -e "$TEST_TMP_DIR/held" ]] && return
+    sleep 0.02
+  done
+  fail "The lock was not taken"
+}
+
+# Put a sleep first in PATH that runs a command instead. The switcher sleeps only
+# while it waits for the lock.
+fake_sleep() {
+  mkdir -p "$TEST_TMP_DIR/sleep"
+  [[ -e "$TEST_TMP_DIR/sleep/sleep" ]] \
+    || print -r -- $'#!/bin/sh\neval "$ON_SLEEP"' >"$TEST_TMP_DIR/sleep/sleep"
+  chmod +x "$TEST_TMP_DIR/sleep/sleep"
+  ON_SLEEP="$1"
+}
+
+test_waits_for_another_switch() {
+  local -x ON_SLEEP
+  local expected
+  switch_theme tokyonight_night
+  switch_theme tokyonight_moon
+  expected="$REPLY"
+  switch_theme tokyonight_night
+  hold_lock
+  fake_sleep ": >${(q)TEST_TMP_DIR}/release; exec /bin/sleep 0.05"
+  PATH="$TEST_TMP_DIR/sleep:$PATH" switch_theme tokyonight_moon
+  assert_file_exists "$TEST_TMP_DIR/release" "It did not wait"
+  assert_switched_to tokyonight_moon
+  assert_equals "$REPLY" "$expected" "Waiting changed the output"
+  : >"$TEST_TMP_DIR/release"
+  wait "$HOLDER"
+}
+
+test_gives_up_when_another_switch_does_not_end() {
+  local -x ON_SLEEP
+  local before
+  switch_theme tokyonight_night
+  before="$(config_state)"
+  hold_lock
+  fake_sleep "echo >>${(q)TEST_TMP_DIR}/naps"
+  PATH="$TEST_TMP_DIR/sleep:$PATH" switch_theme tokyonight_moon
+  assert_equals "$STATUS" 1 "$REPLY"
+  assert_match "$REPLY" "^Error: Another theme switch is in progress[a-z ]*\$" "More than the error"
+  assert_equals "$(config_state)" "$before" "Configs changed"
+  assert_greater_than "$(wc -l <"$TEST_TMP_DIR/naps")" 50 "Times that it looked again"
+  : >"$TEST_TMP_DIR/release"
+  wait "$HOLDER"
+}
+
+# Only a running switch holds the lock. The file itself means nothing, whatever a
+# switch that was killed or an earlier version has left in it.
+test_lock_file_alone_blocks_nothing() {
+  local -x ON_SLEEP
+  local content
+  fake_sleep "echo >>${(q)TEST_TMP_DIR}/waited"
+  mkdir -p "$XDG_CACHE_HOME/theme"
+  for content in "" "$$"; do
+    print -rn -- "$content" >"$XDG_CACHE_HOME/theme/theme-switch.lock"
+    PATH="$TEST_TMP_DIR/sleep:$PATH" switch_theme tokyonight_moon
+    assert_switched_to tokyonight_moon
+  done
+  [[ ! -e "$TEST_TMP_DIR/waited" ]] || fail "It waited for the lock"
+}
+
+test_damaged_state_file_is_replaced() {
+  switch_theme tokyonight_storm
+  print -r -- 'export MACOS_THEME="oops' >"$XDG_CONFIG_HOME/theme/current-theme.sh"
+  switch_theme tokyonight_storm
+  assert_switched_to tokyonight_storm
+  assert_not_contains "$REPLY" "Already using"
+  switch_theme tokyonight_storm
+  assert_switched_to tokyonight_storm
+  assert_contains "$REPLY" "Already using theme: tokyonight_storm"
+}
+
+# One app that cannot be updated keeps the others as they are, and the terminal too.
+test_failed_switch_changes_nothing() {
+  (( EUID )) || { skip "root can write to every directory"; return; }
+  local -x THEME_TTY="$TEST_TMP_DIR/colors"
+  local previous before
+  for previous in github_light ""; do
+    rm -rf "$XDG_CONFIG_HOME"
+    mkdir -p "$XDG_CONFIG_HOME/kitty"
+    [[ -z "$previous" ]] || switch_theme "$previous"
+    before="$(config_state)"
+    : >"$THEME_TTY"
+    chmod 500 "$XDG_CONFIG_HOME/kitty"
+    switch_theme tokyonight_day
+    chmod 700 "$XDG_CONFIG_HOME/kitty"
+    assert_equals "$STATUS" 1 "$REPLY"
+    assert_contains "$REPLY" "nothing was changed"
+    assert_equals "$(config_state)" "$before" "Configs after '$previous'"
+    assert_empty "$(<"$THEME_TTY")" "The terminal has the colors of the failed theme"
+  done
+  assert_empty "$(print -rl -- "$HOME"/.dotfiles*(N))" "Files left in the home directory"
+}
+
+# The file commands of Linux and macOS have different options, so the size must not
+# depend on them: this stat accepts none.
+test_large_log_is_rotated() {
+  local log="$XDG_CACHE_HOME/theme/theme-switch.log" stamp='\[[0-9-]{10} [0-9:]{8}\] \[INFO\]'
+  mkdir -p "${log:h}" "$TEST_TMP_DIR/stat"
+  print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stat/stat"
+  chmod +x "$TEST_TMP_DIR/stat/stat"
+  head -c 1100000 /dev/zero | tr '\0' x >"$log"
+  PATH="$TEST_TMP_DIR/stat:$PATH" switch_theme tokyonight_night
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_equals "$(($(wc -c <"$log.old")))" 1100000 "Size of the old log"
+  assert_match "$(<"$log")" "^$stamp Switching to theme: tokyonight_night \(dark\)"
+
+  PATH="$TEST_TMP_DIR/stat:$PATH" switch_theme tokyonight_day
+  assert_equals "$(($(wc -c <"$log.old")))" 1100000 "A small log was rotated"
+  assert_equals "$(grep -c 'Switching to theme' "$log")" 2 "Switches in the log"
 }
 
 test_verbose_names_every_file() {

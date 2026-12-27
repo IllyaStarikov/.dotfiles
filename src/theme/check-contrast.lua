@@ -54,17 +54,31 @@ local GROUPS = {
   { 3.0, "SnacksPickerPathIgnored", "Normal" },
   { 3.0, "SnacksPickerGitStatusIgnored", "Normal" },
   { 2.5, "GitSignsCurrentLineBlame", "CursorLine" },
-  { 2.5, "CmpItemMenu", "Pmenu" },
-  { 2.5, "CmpItemAbbrDeprecated", "Pmenu" },
+  { 2.5, "BlinkCmpLabelDescription", "Pmenu" },
   { 2.5, "BlinkCmpLabelDeprecated", "Pmenu" },
   { 2.5, "WhichKeyValue", "NormalFloat" },
   { 2.5, "LspInlayHint", "LspInlayHint" },
   { 2.5, "StatusLineNC", "StatusLineNC" },
   { 2.5, "WinBarNC", "WinBarNC" },
+  -- The selected row of a list, with the letters that matched
+  { 3.0, "TelescopeSelection", "TelescopeSelection" },
+  { 2.2, "TelescopeMatching", "TelescopeSelection" },
+  -- Borders of floats, whose background is often the same as that of the editor
+  { 2.2, "FloatBorder", "NormalFloat" },
+  { 2.2, "BlinkCmpSignatureHelpBorder", "BlinkCmpSignatureHelp" },
+  { 2.2, "DapUIFloatBorder", "NormalFloat" },
+  { 2.2, "SnacksPickerBorder", "SnacksPickerNormal" },
+  { 2.2, "TelescopeBorder", "TelescopeNormal" },
+  { 2.2, "TelescopePromptBorder", "TelescopePromptNormal" },
   -- Line numbers are meant to stay in the background. So are Whitespace, NonText
   -- (it draws the end-of-line mark), WinSeparator, DiagnosticUnnecessary and
   -- EndOfBuffer, which have no minimum.
   { 1.5, "LineNr", "Normal" },
+}
+
+-- { minimum, group, group around it }: backgrounds that have to stand out
+local BACKGROUNDS = {
+  { 1.13, "TelescopeSelection", "TelescopeNormal" },
 }
 
 -- These light palettes have weak accents of their own. The values are what they
@@ -172,6 +186,11 @@ local function check_colorscheme(theme, file)
     minimum = reached[text] and reached[text] - 0.005 or minimum
     local name = text == background and text or (text .. " on " .. background)
     check(theme, name, highlight_color(text, "fg"), highlight_color(background, "bg"), minimum)
+  end
+  for _, rule in ipairs(BACKGROUNDS) do
+    local minimum, inner, outer = unpack(rule)
+    local name = ("background of %s on %s"):format(inner, outer)
+    check(theme, name, highlight_color(inner, "bg"), highlight_color(outer, "bg"), minimum)
   end
 end
 

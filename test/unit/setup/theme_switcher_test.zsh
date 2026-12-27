@@ -69,13 +69,10 @@ test_without_a_desktop_it_is_dark() {
   local dark="$(jq -r .defaults.dark "$DOTFILES_DIR/config/themes.json")"
   local -x SYSTEM=Linux
   mkdir -p "$bin"
-  for tool in zsh env basename mkdir chmod cat date mktemp cp mv rm sed grep touch jq; do
+  for tool in zsh env basename mkdir chmod cat cp rm touch jq; do
     ln -sf "$(whence -p "$tool")" "$bin/$tool"
   done
   ln -sf "$STUBS"/{uname,pgrep} "$bin/"
-  # stat has other options on Linux, so the one of this system does not fit.
-  print -r -- $'#!/bin/sh\necho 0' >"$bin/stat"
-  chmod +x "$bin/stat"
   for argument in --auto ""; do
     PATH="$bin" first_switch $argument
     assert_equals "$STATUS" 0 "'$argument': $REPLY"
