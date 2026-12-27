@@ -101,8 +101,9 @@ A theme is a family and a variant, with `_` between them. The name of a family h
    theme mine dusk
    ```
 
-   `validate-themes.sh` reports missing files and, when `nvim` and `jq` are installed, text with too
-   little contrast. `check-contrast.lua` has the limits.
+   `validate-themes.sh` needs `jq`. It reports missing, empty and unknown files, colors that are
+   missing or invalid, a theme that is not in `config/themes.json` and, when `nvim` is installed,
+   text with too little contrast. `check-contrast.lua` has the limits.
 
 ## Adding an Application
 
@@ -111,7 +112,8 @@ the switcher write the main config of an application: it replaces the whole file
 
 1. Add a template to `templates/`. Its colors are names from `colors.json` in double braces, as in
    the other templates.
-2. Add its name to the list in `generate-theme.sh`, and to `GENERATED_FILES` in `regenerate-all.sh`.
+2. Add its name to the list in `generate-theme.sh`, to `GENERATED_FILES` in `regenerate-all.sh` and
+   to `THEME_FILES` in `validate-themes.sh`.
 3. In `switch-theme.sh`, add the file and its destination to `THEME_FILES`, and the directory of the
    destination to the `mkdir` in `main`.
 4. Run `regenerate-all.sh`, which writes the file for every theme.

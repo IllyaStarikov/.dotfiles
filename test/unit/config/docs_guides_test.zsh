@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
-# Unit tests for doc/guides: the commands of the theme guide run as they are typed, its recipe for
-# a new theme works, a theme switch writes the files that it lists, and the settings, keys,
-# formatters and indentation on the other pages are the ones of this repository.
+# Unit tests for doc/guides: the commands of the theme guide run as they are typed, its recipes for
+# a new theme and a new application work, a theme switch writes the files that it lists, and the
+# settings, keys, formatters and indentation on the other pages are the ones of this repository.
 # docs_zinit_test.zsh checks the Zinit guide.
 # unit/nvim/editor_guides_test.zsh checks doc/guides/editor.
 
@@ -229,6 +229,45 @@ test_recipe_for_a_theme_works() {
   assert_equals "$(saved_theme)" "${family}_$variant"
   typed "theme --list $family"
   assert_contains "$REPLY" "${family}_$variant" "the theme should be listed"
+}
+
+# Follow the recipe for an application with the file foot.ini. Each script is changed only when the
+# page says so, and what the scripts then do shows whether the page left one out.
+test_recipe_for_an_application_works() {
+  require_jq || return 0
+  local recipe instruction script change changed theme STATUS REPLY
+  new_theme_home tokyonight
+  theme="$HOME/.dotfiles/src/theme"
+  recipe="$(section "Adding an Application" "$THEMES" | tr -s '[:space:]' ' ')"
+  print -r -- 'background={{bg}}' >"$theme/templates/foot.ini"
+  for instruction script change in \
+    'list in `generate-theme.sh`' generate-theme.sh \
+    's/(for config in )/\1foot.ini /' \
+    '`GENERATED_FILES` in `regenerate-all.sh`' regenerate-all.sh \
+    's/(GENERATED_FILES=\()/\1foot.ini/' \
+    '`THEME_FILES` in `validate-themes.sh`' validate-themes.sh \
+    's/^(THEME_FILES=\()/\1foot.ini/' \
+    'In `switch-theme.sh`, add the file and its destination to `THEME_FILES`' switch-theme.sh \
+    's|^(THEME_FILES=\()|\1foot.ini "$CONFIG_HOME/foot/theme.ini"|' \
+    'the directory of the destination to the `mkdir` in `main`' switch-theme.sh \
+    's/(mkdir .*\{)theme,/\1foot,theme,/'; do
+    [[ "$recipe" == *"$instruction"* ]] || continue
+    changed="$(sed -E "$change" "$theme/$script")"
+    [[ "$changed" != "$(<"$theme/$script")" ]] || fail "$script has no $instruction"
+    print -r -- "$changed" >"$theme/$script"
+  done
+
+  typed "$theme/regenerate-all.sh"
+  assert_equals "$STATUS" 0 "$REPLY"
+  typed "$theme/validate-themes.sh"
+  assert_equals "$STATUS" 0 "$REPLY"
+  typed "theme storm"
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_equals "$(cat "$XDG_CONFIG_HOME/foot/theme.ini")" "background=#24283b"
+  # A new template has to show up as a difference.
+  print -r -- 'foreground={{fg}}' >>"$theme/templates/foot.ini"
+  typed "$theme/regenerate-all.sh --check"
+  assert_contains "$REPLY" "tokyonight/storm" "--check should look at the new file"
 }
 
 # ---- Terminals ----
