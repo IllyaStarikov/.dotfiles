@@ -36,7 +36,8 @@ Mappings also live next to the feature they need:
 - Check that the key is free with `:verbose map <key>`, and that it is not the start of a longer
   one: Neovim then waits for `timeoutlen` (500 ms).
 - Add a row to KEYMAPS.md. A test compares its leader keys and its Markdown table with the live
-  mappings, both ways.
+  mappings, both ways. The row of a leader key that only one system has says `(macOS)` or
+  `(Linux)`; the test runs as both.
 
 ## Tests
 

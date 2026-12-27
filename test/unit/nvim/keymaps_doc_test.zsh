@@ -3,8 +3,9 @@
 #
 # Boots the whole configuration in headless Neovim with a private HOME, opens a buffer of each
 # kind that has mappings of its own, and compares the live <leader> mappings with KEYMAPS.md in
-# both directions. The installed plugins are only read: Mason is replaced by a stand-in, and
-# CI=true keeps lazy.nvim from installing anything.
+# both directions. Some keys exist on macOS only, and their rows say so, so the comparison runs
+# once as macOS and once as Linux, on any machine. The installed plugins are only read: Mason is
+# replaced by a stand-in, and CI=true keeps lazy.nvim from installing anything.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
@@ -59,6 +60,15 @@ ln -s "$DOTFILES_DIR/src" "$sandbox/dotfiles/src"
 cat >"$sandbox/before.lua" <<'LUA'
 local function nothing() end
 vim.lsp.enable = nothing
+-- The configuration sees the system in $KEYMAP_SYSTEM, whatever this machine is.
+local has = vim.fn.has
+local systems = { mac = "macOS", macunix = "macOS", osx = "macOS", linux = "Linux" }
+vim.fn.has = function(feature)
+  if systems[feature] then
+    return systems[feature] == vim.env.KEYMAP_SYSTEM and 1 or 0
+  end
+  return has(feature)
+end
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
 vim.loader.enable = nothing
 -- For its matcher in Lua, blink.cmp needs neither a download nor a note in its own directory.
@@ -147,10 +157,18 @@ local function compare()
     end
   end
 
-  -- Documented keys. In a section titled "Name (`<leader>x`)" the keys omit <leader>.
-  local documented, prefix, prefixes = {}, nil, {}
+  -- Documented keys, and whether this system should have them: a line with "(macOS)" or "(Linux)"
+  -- is about keys that only that one has. In a section titled "Name (`<leader>x`)" the keys omit
+  -- <leader>.
+  local system = vim.env.KEYMAP_SYSTEM
+  local documented, here, prefix, prefixes = {}, true, nil, {}
+  local function document(key)
+    documented[key] = documented[key] or here
+  end
   local markdown_table, for_markdown = {}, false
   for line in io.lines(vim.env.KEYMAP_DOCS .. "/KEYMAPS.md") do
+    local only = line:match("%((macOS)%)") or line:match("%((Linux)%)")
+    here = only == nil or only == system
     local title = line:match("^##+ (.*)$")
     if title then
       prefix = title:match("^.-`<leader>(%l+)`")
@@ -165,10 +183,10 @@ local function compare()
       local first, last = key:match("^b(%d)%-(%d)$")
       if prefix and first then
         for number = first, last do
-          documented["<leader>b" .. number] = true
+          document("<leader>b" .. number)
         end
       elseif prefix and vim.startswith(key, prefix) and key ~= prefix then
-        documented["<leader>" .. key] = true
+        document("<leader>" .. key)
       elseif for_markdown then
         local mode = cell:find("(visual)", 1, true) and "x" or cell:find("(i)", 1, true) and "i"
         markdown_table[name_of(mode or "n", key)] = true
@@ -176,19 +194,21 @@ local function compare()
     end
     for key in line:gsub("\\|", "|"):gmatch("`(<leader>[^`]+)`") do
       if not title then
-        documented[key] = true
+        document(key)
       end
     end
   end
   assert(vim.tbl_count(documented) > 100, "KEYMAPS.md could not be read")
 
-  for key in vim.spairs(documented) do
-    if not live[key] then
+  for key, expected in vim.spairs(documented) do
+    if expected and not live[key] then
       say("KEYMAPS.md lists", key, "which does not exist")
+    elseif live[key] and not expected then
+      say("KEYMAPS.md lists", key, "for another system only, but", system, "has it too")
     end
   end
   for key, desc in vim.spairs(live) do
-    if not documented[key] then
+    if documented[key] == nil then
       say("KEYMAPS.md lacks", key, "(" .. desc .. ")")
     end
     local group = key:match("^<leader>(%l)..-$")
@@ -248,15 +268,25 @@ LUA
 
 describe "Keymap documentation"
 
-test_the_key_tables_match_the_live_mappings() {
-  export REPORT="$sandbox/report" KEYMAP_DOCS="$DOTFILES_DIR/src/neovim/keymaps"
+# Compares the tables with the mappings on one system: macOS or Linux.
+compare_on() {
+  export KEYMAP_SYSTEM="$1" REPORT="$sandbox/report" KEYMAP_DOCS="$DOTFILES_DIR/src/neovim/keymaps"
   local errors
+  rm -f "$REPORT"
   errors="$(cd "$sandbox/repo" && DOTFILES="$sandbox/dotfiles" timeout 90 \
     nvim --headless -i NONE --cmd "luafile $sandbox/before.lua" \
     -c "luafile $sandbox/compare.lua" 2>&1 </dev/null)"
   [[ -f "$REPORT" ]] || { fail "the comparison did not finish: $errors"; return }
   assert_equals "$(<"$REPORT")" "done" || return
   assert_equals "$(<"$matcher/version")" v1.0.0 "blink.cmp changed the installed plugin"
+}
+
+test_the_key_tables_match_the_live_mappings_on_macos() {
+  compare_on macOS
+}
+
+test_the_key_tables_match_the_live_mappings_on_linux() {
+  compare_on Linux
 }
 
 run_test_functions
