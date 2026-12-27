@@ -21,9 +21,9 @@
 # (we'd be hashing what we executed, not what we downloaded). The
 # materialise-then-exec pattern is the whole point.
 #
-# An installer that changes at the same URL with each release (Rust's
-# sh.rustup.rs) opts out with an explicit sha256=null in urls.json: a pinned
-# hash would fail at the next release. TLS 1.2+ and `--proto =https` still apply.
+# An installer that changes at the same URL with each release can opt out with
+# an explicit sha256=null in urls.json: a pinned hash would fail at the next
+# release. TLS 1.2+ and `--proto =https` still apply. No entry does this now.
 
 # URLs and hashes come from the checkout that holds this file. Needs jq.
 typeset -g INSTALLER_URLS_JSON="${0:A:h:h:h}/config/urls.json"

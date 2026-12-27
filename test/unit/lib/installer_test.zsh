@@ -200,7 +200,7 @@ test_run_does_not_execute_a_failed_download() {
   [[ ! -f "$MARKER" ]] || fail "a failed download was executed"
 }
 
-# `-- -y` keeps the starship and rust installers from waiting for an answer.
+# `-- -y` keeps the starship installer from waiting for an answer.
 test_run_passes_the_arguments_to_the_script() {
   local script="$FIXTURES/args.sh" received="$FIXTURES/received" out
   print -r -- "print -rl -- \"\$@\" >${(qq)received}" >"$script"
