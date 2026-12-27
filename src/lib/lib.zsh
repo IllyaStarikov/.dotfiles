@@ -6,25 +6,23 @@
 # Library configuration
 typeset -g LIB_DIR="${0:A:h}"
 typeset -g LIB_VERBOSE=${LIB_VERBOSE:-0}
-typeset -g LIB_STRICT=${LIB_STRICT:-0}
+typeset -g LIB_STRICT=${LIB_STRICT:-1}
 typeset -gA LIB_LOADED=()
 typeset -gA LIB_DEPENDENCIES=(
-  # Define library dependencies (post-prune set)
   [colors]=""
   [config]=""
   [die]="colors logging"
-  [installer]="config logging"
+  [installer]=""
   [logging]="colors"
   [utils]=""
 )
 
 # Load a library module
 lib_load() {
-  local module="$1"
-  local force="${2:-0}"
+  local module="$1" dep
 
   # Check if already loaded (use :- for set -u compatibility)
-  if [[ -n "${LIB_LOADED[$module]:-}" ]] && [[ $force -eq 0 ]]; then
+  if [[ -n "${LIB_LOADED[$module]:-}" ]]; then
     [[ $LIB_VERBOSE -eq 1 ]] && echo "Library already loaded: $module" >&2
     return 0
   fi
@@ -33,7 +31,8 @@ lib_load() {
   local lib_file="${LIB_DIR}/${module}.zsh"
   if [[ ! -f "$lib_file" ]]; then
     if [[ $LIB_STRICT -eq 1 ]]; then
-      echo "Library not found: $module" >&2
+      print -ru2 -- "lib_load: unknown module '$module'" \
+        "(available: ${(j:, :)${(@ok)LIB_DEPENDENCIES}})"
       return 1
     else
       [[ $LIB_VERBOSE -eq 1 ]] && echo "Library not found: $module (skipping)" >&2
@@ -64,196 +63,20 @@ lib_load() {
 
 # Load multiple libraries
 lib_load_all() {
-  local failed=0
+  local module failed=0
 
   for module in "$@"; do
     if ! lib_load "$module"; then
-      ((failed++))
+      failed=1
     fi
   done
 
-  return $((failed > 0 ? 1 : 0))
+  return $failed
 }
 
 # Load core libraries
 lib_load_core() {
   lib_load_all colors utils logging die
-}
-
-# Load all available libraries (post-prune set: the audit removed
-# callstack, help, math, ssh, textwrap, unit as unused-in-zsh code).
-lib_load_everything() {
-  local -a all_libs=(
-    colors
-    config
-    die
-    installer
-    logging
-    utils
-  )
-
-  lib_load_all "${all_libs[@]}"
-}
-
-# Check if a library is loaded
-lib_is_loaded() {
-  local module="$1"
-  [[ -n "${LIB_LOADED[$module]:-}" ]]
-}
-
-# List loaded libraries
-lib_list_loaded() {
-  if [[ ${#LIB_LOADED[@]} -eq 0 ]]; then
-    echo "No libraries loaded"
-  else
-    echo "Loaded libraries:"
-    for module in ${(ok)LIB_LOADED}; do
-      echo "  - $module"
-    done
-  fi
-}
-
-# List available libraries
-lib_list_available() {
-  echo "Available libraries:"
-  for lib_file in "${LIB_DIR}"/*.zsh; do
-    [[ "$lib_file" == */lib.zsh ]] && continue
-    local module="${lib_file:t:r}"
-    # `status` is a reserved special parameter in zsh — use `state`.
-    local state=""
-    lib_is_loaded "$module" && state=" (loaded)"
-    echo "  - $module$state"
-  done
-}
-
-# Show library dependencies
-lib_show_dependencies() {
-  local module="${1:-}"
-
-  if [[ -n "$module" ]]; then
-    # Show dependencies for specific module
-    if [[ -n "${LIB_DEPENDENCIES[$module]:-}" ]]; then
-      echo "Dependencies for $module:"
-      for dep in ${=LIB_DEPENDENCIES[$module]}; do
-        echo "  - $dep"
-      done
-    else
-      echo "$module has no dependencies"
-    fi
-  else
-    # Show all dependencies
-    echo "Library dependencies:"
-    for module in ${(ok)LIB_DEPENDENCIES}; do
-      if [[ -n "${LIB_DEPENDENCIES[$module]:-}" ]]; then
-        echo "  $module:"
-        for dep in ${=LIB_DEPENDENCIES[$module]}; do
-            echo "    - $dep"
-        done
-      fi
-    done
-  fi
-}
-
-# Reload a library
-lib_reload() {
-  local module="$1"
-
-  if lib_is_loaded "$module"; then
-    [[ $LIB_VERBOSE -eq 1 ]] && echo "Reloading library: $module" >&2
-    lib_load "$module" 1
-  else
-    lib_load "$module"
-  fi
-}
-
-# Unload a library (limited functionality)
-lib_unload() {
-  local module="$1"
-
-  if lib_is_loaded "$module"; then
-    unset "LIB_LOADED[$module]"
-    [[ $LIB_VERBOSE -eq 1 ]] && echo "Unloaded library: $module" >&2
-    return 0
-  else
-    [[ $LIB_VERBOSE -eq 1 ]] && echo "Library not loaded: $module" >&2
-    return 1
-  fi
-}
-
-# Library version information
-lib_version() {
-  local module="${1:-lib}"
-
-  case "$module" in
-    lib) echo "ZSH Library System v1.0.0" ;;
-    colors) echo "Colors Library v1.0.0" ;;
-    config) echo "Config Library v1.0.0" ;;
-    die) echo "Die Library v1.0.0" ;;
-    installer) echo "Installer Library v1.0.0" ;;
-    logging) echo "Logging Library v1.0.0" ;;
-    utils) echo "Utils Library v1.0.0" ;;
-    *) echo "Unknown module: $module" ;;
-  esac
-}
-
-# Library help
-lib_help() {
-  cat <<EOF
-ZSH Library System
-
-Usage:
-  source \$DOTFILES_DIR/src/lib/lib.zsh
-  lib_load <module>           # Load a specific library
-  lib_load_all <modules...>   # Load multiple libraries
-  lib_load_core              # Load core libraries
-  lib_load_everything        # Load all libraries
-
-Commands:
-  lib_load <module>          Load a library module
-  lib_load_all <modules...>  Load multiple modules
-  lib_load_core             Load core modules (colors, utils, logging, die)
-  lib_load_everything       Load all available modules
-  lib_is_loaded <module>    Check if module is loaded
-  lib_list_loaded          List loaded modules
-  lib_list_available       List available modules
-  lib_show_dependencies    Show module dependencies
-  lib_reload <module>      Reload a module
-  lib_unload <module>      Unload a module
-  lib_version [module]     Show version information
-  lib_help                Show this help
-
-Available Modules:
-  colors      - Terminal colors and styling
-  config      - JSON config file reading from config/ directory
-  die         - Error handling and exit functions
-  installer   - Download/install helpers for setup scripts
-  logging     - Logging with levels and formatting
-  utils       - General utility functions
-
-Environment Variables:
-  LIB_DIR      - Library directory (auto-detected)
-  LIB_VERBOSE  - Verbose loading messages (0/1)
-  LIB_STRICT   - Strict mode, fail on missing libs (0/1)
-
-Examples:
-  # Load specific libraries
-  lib_load colors
-  lib_load logging
-
-  # Load multiple libraries
-  lib_load_all colors utils logging
-
-  # Load core libraries
-  lib_load_core
-
-  # Check if loaded
-  if lib_is_loaded colors; then
-    echo "Colors library is available"
-  fi
-
-  # List what's loaded
-  lib_list_loaded
-EOF
 }
 
 # Auto-load core libraries if LIB_AUTOLOAD is set

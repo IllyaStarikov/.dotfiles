@@ -12,25 +12,24 @@
 #   1. Reads the URL (and optional sha256) from urls.json.
 #   2. Downloads the script to a private tempfile with TLS-min + redirect.
 #   3. If a sha256 is configured, verifies the digest before execution.
-#      Hash mismatch is a hard failure (exit 1).
+#      Hash mismatch is a hard failure (exit 1), and so is an entry with no
+#      <name>_sha256 key at all or with a malformed hash.
 #   4. Runs the script through <interpreter> with any trailing args.
-#   5. Always cleans up the tempfile.
+#   5. Always cleans up the tempfile, also on Ctrl-C.
 #
 # Falling back to streaming `curl … | sh` would defeat the verification
 # (we'd be hashing what we executed, not what we downloaded). The
 # materialise-then-exec pattern is the whole point.
 #
 # Rolling-CDN installers (Rust's sh.rustup.rs, Starship's
-# starship.rs/install.sh) configure sha256=null in urls.json. We still
+# starship.rs/install.sh) opt out with an explicit sha256=null in urls.json. We still
 # enforce TLS 1.2+ and `--proto =https`, but cannot hash-verify the
 # fetched script because upstream re-renders it dynamically. Pinning
 # those would be misleading — and accepted as a known trade-off in the
 # May 2026 production-readiness audit (L7 decision).
 
-# Module deps: needs $DOTFILES to find config/urls.json, and a working
-# jq for the lookup.
-typeset -g INSTALLER_DOTFILES="${DOTFILES:-${DOTFILES_DIR:-$HOME/.dotfiles}}"
-typeset -g INSTALLER_URLS_JSON="${INSTALLER_DOTFILES}/config/urls.json"
+# URLs and hashes come from the checkout that holds this file. Needs jq.
+typeset -g INSTALLER_URLS_JSON="${0:A:h:h:h}/config/urls.json"
 
 # Look up a flat key under `.installers` in urls.json. We keep the schema
 # flat (URL at .installers.<name>, optional sha at .installers.<name>_sha256)
@@ -42,6 +41,13 @@ _installer_lookup() {
     return 1
   fi
   jq -r --arg key "$key" '.installers[$key] // empty' "$INSTALLER_URLS_JSON"
+}
+
+# Print the configured sha256 of an installer: the hash, "null" for an entry
+# that opts out, or nothing when there is no <name>_sha256 key.
+_installer_expected_sha() {
+  jq -r --arg key "${1}_sha256" \
+    '.installers | if has($key) then .[$key] | tostring else empty end' "$INSTALLER_URLS_JSON"
 }
 
 # Download to a tempfile with secure-transport flags.
@@ -80,6 +86,10 @@ _installer_verify_sha() {
 #   installer_run nvm bash
 #   installer_run starship sh -- -y
 installer_run() {
+  # Without local_traps, INT and TERM traps set here would outlive this function
+  # and replace the caller's.
+  setopt local_options local_traps
+
   local name="$1"; shift || return 1
   local interpreter="$1"; shift || return 1
   local -a script_args
@@ -92,26 +102,35 @@ installer_run() {
 
   local url sha
   url="$(_installer_lookup "$name")"
-  sha="$(_installer_lookup "${name}_sha256")"
-  # Treat literal "null" (from `null` JSON) as missing — rolling-CDN entries.
-  [[ "$sha" == "null" ]] && sha=""
 
   if [[ -z "$url" ]]; then
     echo "installer.zsh: no URL configured for '$name' in $INSTALLER_URLS_JSON" >&2
     return 1
   fi
 
+  sha="$(_installer_expected_sha "$name")"
+  if [[ -z "$sha" ]]; then
+    echo "installer.zsh: no sha256 entry for '$name' in $INSTALLER_URLS_JSON:" \
+      "add a hash or an explicit null" >&2
+    return 1
+  elif [[ "$sha" != "null" && ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "installer.zsh: '$name' has a malformed sha256: $sha" >&2
+    return 1
+  fi
+
   local tmp
-  tmp="$(mktemp -t "dotfiles-installer-${name}.XXXXXX")"
-  # Always clean up on return.
-  trap "rm -f '$tmp'" EXIT INT TERM
+  tmp="$(mktemp -t "dotfiles-installer-${name}.XXXXXX")" || return 1
+  # The path is expanded now: the EXIT trap runs once `tmp` is out of scope.
+  trap "rm -f -- ${(q)tmp}" EXIT
+  trap "rm -f -- ${(q)tmp}; exit 130" INT
+  trap "rm -f -- ${(q)tmp}; exit 143" TERM
 
   if ! _installer_fetch "$url" "$tmp"; then
     echo "installer.zsh: failed to download $url" >&2
     return 1
   fi
 
-  if [[ -n "$sha" ]]; then
+  if [[ "$sha" != "null" ]]; then
     if ! _installer_verify_sha "$tmp" "$sha"; then
       return 1
     fi

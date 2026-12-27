@@ -6,24 +6,22 @@
 #   directory and loads core modules (colors, utils, logging, die).
 #
 # USAGE:
-#   source "${0:A:h:h}/lib/init.zsh"   # From src/scripts/
-#   source "${0:A:h}/lib/init.zsh"     # From src/setup/
+#   source "${0:A:h:h}/lib/init.zsh"    # From src/scripts/ or src/setup/
 #   source "$DOTFILES/src/lib/init.zsh" # If DOTFILES is set
+#
+#   The modules, and the config/ files they read, come from the checkout that
+#   holds this file. $DOTFILES does not redirect them: interactive shells export
+#   it for ~/.dotfiles, and a script in another checkout must run its own library.
 #
 # LOADED MODULES:
 #   - colors   : Terminal colors, styles, and colorize()
-#   - utils    : File ops, command checks, OS detection
+#   - utils    : Command checks and OS detection
 #   - logging  : Structured logging with levels
 #   - die      : Error handling and exit functions
 
-# Auto-detect DOTFILES if not set
-# Use ${DOTFILES:-} to handle set -u (nounset) in bash
-if [[ -z "${DOTFILES:-}" ]]; then
-  # Resolve symlinks and get the real path to this file
-  local init_path="${0:A}"
-  # init.zsh is at src/lib/init.zsh, so DOTFILES is 3 levels up
-  export DOTFILES="${init_path:h:h:h}"
-fi
+# Default DOTFILES to this checkout: the file is at src/lib/init.zsh, so the root
+# is three levels up.
+export DOTFILES="${DOTFILES:-${0:A:h:h:h}}"
 
 # Verify DOTFILES exists
 if [[ ! -d "$DOTFILES" ]]; then
@@ -32,7 +30,7 @@ if [[ ! -d "$DOTFILES" ]]; then
 fi
 
 # Source the library loader
-source "${DOTFILES}/src/lib/lib.zsh" || {
+source "${0:A:h}/lib.zsh" || {
   echo "ERROR: Failed to load lib.zsh" >&2
   return 1
 }

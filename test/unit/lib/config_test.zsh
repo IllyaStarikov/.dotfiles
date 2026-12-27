@@ -12,12 +12,19 @@ mkdir -p "$TEST_TMP_DIR"
 # Test framework
 source "${TEST_DIR}/lib/test_helpers.zsh"
 
-# Source the library under test. Override CONFIG_DIR before sourcing so
-# the tests use a sandboxed config directory.
+# Source the library under test, then point it at a sandboxed config directory.
 typeset -g CONFIG_TEST_DIR="$TEST_TMP_DIR/config_test_$$"
 mkdir -p "$CONFIG_TEST_DIR"
-DOTFILES_DIR="$DOTFILES_DIR" source "${DOTFILES_DIR}/src/lib/config.zsh"
+source "${DOTFILES_DIR}/src/lib/config.zsh"
 CONFIG_DIR="$CONFIG_TEST_DIR"
+
+# Run code in a clean zsh, in a script file as the callers do. None of the variables and
+# functions of this process reach it. The code finds the library in $LIB.
+run_child() {
+  print -r -- "$1" >"$TEST_TMP_DIR/child.zsh"
+  env -i PATH="$PATH" HOME="$TEST_TMP_DIR" LIB="$DOTFILES_DIR/src/lib" "${@:2}" \
+    CONFIG_FIXTURES="$CONFIG_TEST_DIR" zsh -f "$TEST_TMP_DIR/child.zsh" </dev/null
+}
 
 # ============================================================================
 # Test Fixtures
@@ -34,9 +41,13 @@ setup_fixtures() {
   "nested": {
     "key": "nested_value"
   },
-  "path_value": "~/.config/test"
+  "flag_false": false,
+  "zero": 0,
+  "nothing": null,
+  "regex": "a\\nb"
 }
 JSON
+  print -r -- '{"string_value": "hello",}' >"$CONFIG_TEST_DIR/malformed.json"
 }
 
 teardown_fixtures() {
@@ -128,41 +139,57 @@ test_get_config_default_on_missing_key() {
   teardown_fixtures
 }
 
-# ============================================================================
-# get_config_array / get_config_array_string
-# ============================================================================
-
-test_get_config_array() {
-  test_case "get_config_array reads array elements"
-  if ! command -v jq >/dev/null 2>&1; then
-    skip "jq not installed"
-    return
-  fi
+test_get_config_keeps_false_and_zero() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
   setup_fixtures
-  local result
-  result=$(get_config_array "sample.json" ".array_value" | tr '\n' ' ')
-  if [[ "$result" == "one two three "* ]]; then
-    pass
-  else
-    fail "Expected 'one two three', got: $result"
-  fi
+  assert_equals "$(get_config sample.json .flag_false true)" "false" \
+    && assert_equals "$(get_config sample.json .zero 60)" "0" \
+    && assert_equals "$(get_config sample.json .nothing fallback)" "fallback" "null is missing"
   teardown_fixtures
 }
 
-test_get_config_array_string() {
-  test_case "get_config_array_string returns space-separated values"
-  if ! command -v jq >/dev/null 2>&1; then
-    skip "jq not installed"
-    return
-  fi
+test_get_config_prints_backslashes_as_they_are() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
   setup_fixtures
-  local result
-  result=$(get_config_array_string "sample.json" ".array_value")
-  if [[ "$result" == *one* ]] && [[ "$result" == *two* ]] && [[ "$result" == *three* ]]; then
-    pass
-  else
-    fail "Expected all three array values, got: $result"
-  fi
+  assert_equals "$(get_config sample.json .regex)" 'a\nb'
+  teardown_fixtures
+}
+
+test_malformed_file_falls_back_under_errexit() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
+  setup_fixtures
+  local out rc=0
+  out=$(run_child 'set -euo pipefail
+    source $LIB/config.zsh
+    CONFIG_DIR=$CONFIG_FIXTURES
+    value=$(get_config malformed.json .string_value fallback)
+    items=(old)
+    load_config_array items malformed.json .array_value
+    print -r -- "value=$value items=${#items}"' 2>"$TEST_TMP_DIR/stderr") || rc=$?
+  assert_success $rc && assert_equals "$out" "value=fallback items=0" \
+    && assert_equals "$(grep -c 'invalid JSON in .*/malformed.json' "$TEST_TMP_DIR/stderr")" 2 \
+      "each reader names the bad file"
+  teardown_fixtures
+}
+
+test_missing_values_do_not_warn() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
+  setup_fixtures
+  local -a result
+  assert_empty "$(get_config sample.json .missing 2>&1)" \
+    && assert_empty "$(load_config_array result sample.json .missing 2>&1)"
+  teardown_fixtures
+}
+
+# ============================================================================
+# get_config_array
+# ============================================================================
+
+test_get_config_array() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
+  setup_fixtures
+  assert_equals "$(get_config_array sample.json .array_value)" $'one\ntwo\nthree' \
+    && assert_empty "$(get_config_array sample.json .missing 2>&1)" "missing key"
   teardown_fixtures
 }
 
@@ -187,8 +214,34 @@ test_load_config_array_into_variable() {
   teardown_fixtures
 }
 
+# The library's own local names must not shadow the caller's array.
+test_load_config_array_accepts_any_target_name() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
+  setup_fixtures
+  local -a items item query config_file var_name
+  local name
+  for name in items item query config_file var_name; do
+    load_config_array "$name" sample.json .array_value
+    assert_equals "${(Pj:,:)name}" "one,two,three" "array named $name" || break
+  done
+  teardown_fixtures
+}
+
+test_load_config_array_empties_the_target_when_nothing_is_found() {
+  command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
+  setup_fixtures
+  local -a result
+  local source
+  for source in "sample.json .missing" "malformed.json .array_value" "absent.json .array_value"; do
+    result=(old1 old2)
+    load_config_array result ${=source} 2>/dev/null
+    assert_equals "${#result}" "0" "$source" || break
+  done
+  teardown_fixtures
+}
+
 # ============================================================================
-# has_config / validate_configs
+# has_config
 # ============================================================================
 
 test_has_config_existing() {
@@ -213,142 +266,9 @@ test_has_config_missing() {
   teardown_fixtures
 }
 
-test_validate_configs_all_present() {
-  test_case "validate_configs returns 0 when all configs exist"
-  setup_fixtures
-  if validate_configs "sample.json" 2>/dev/null; then
-    pass
-  else
-    fail "validate_configs should succeed when all files exist"
-  fi
-  teardown_fixtures
-}
-
-test_validate_configs_some_missing() {
-  test_case "validate_configs returns 1 when a config is missing"
-  setup_fixtures
-  if ! validate_configs "sample.json" "nonexistent.json" 2>/dev/null; then
-    pass
-  else
-    fail "validate_configs should fail when one file is missing"
-  fi
-  teardown_fixtures
-}
-
-# ============================================================================
-# get_config_keys
-# ============================================================================
-
-test_get_config_keys() {
-  test_case "get_config_keys lists JSON object keys"
-  if ! command -v jq >/dev/null 2>&1; then
-    skip "jq not installed"
-    return
-  fi
-  setup_fixtures
-  local keys
-  keys=$(get_config_keys "sample.json" "." | tr '\n' ' ')
-  if [[ "$keys" == *string_value* ]] && [[ "$keys" == *array_value* ]]; then
-    pass
-  else
-    fail "Expected sample.json keys, got: $keys"
-  fi
-  teardown_fixtures
-}
-
-# ============================================================================
-# expand_config_path / get_config_path
-# ============================================================================
-
-test_expand_config_path_tilde() {
-  test_case "expand_config_path expands ~ to \$HOME"
-  local result
-  result=$(expand_config_path "~/example")
-  if [[ "$result" == "$HOME/example" ]]; then
-    pass
-  else
-    fail "Expected '$HOME/example', got: $result"
-  fi
-}
-
-test_expand_config_path_no_tilde() {
-  test_case "expand_config_path leaves non-~ paths unchanged"
-  local result
-  result=$(expand_config_path "/absolute/path")
-  if [[ "$result" == "/absolute/path" ]]; then
-    pass
-  else
-    fail "Expected '/absolute/path', got: $result"
-  fi
-}
-
-test_get_config_path_expands_tilde() {
-  test_case "get_config_path returns an expanded path"
-  if ! command -v jq >/dev/null 2>&1; then
-    skip "jq not installed"
-    return
-  fi
-  setup_fixtures
-  local result
-  result=$(get_config_path "sample.json" ".path_value")
-  if [[ "$result" == "$HOME/.config/test" ]]; then
-    pass
-  else
-    fail "Expected '$HOME/.config/test', got: $result"
-  fi
-  teardown_fixtures
-}
-
-# ============================================================================
-# read_config_file
-# ============================================================================
-
-test_read_config_file_existing() {
-  test_case "read_config_file reads file contents"
-  setup_fixtures
-  local result
-  result=$(read_config_file "sample.json")
-  if [[ "$result" == *string_value* ]]; then
-    pass
-  else
-    fail "Expected file contents, got: $result"
-  fi
-  teardown_fixtures
-}
-
-test_read_config_file_missing_returns_empty_object() {
-  test_case "read_config_file returns {} for missing file"
-  setup_fixtures
-  local result
-  result=$(read_config_file "nonexistent.json")
-  if [[ "$result" == "{}" ]]; then
-    pass
-  else
-    fail "Expected '{}', got: $result"
-  fi
-  teardown_fixtures
-}
-
 # ============================================================================
 # Run Tests
 # ============================================================================
 
-test_suite "Config Library" \
-  test_get_config_string \
-  test_get_config_number \
-  test_get_config_nested \
-  test_get_config_default_on_missing_file \
-  test_get_config_default_on_missing_key \
-  test_get_config_array \
-  test_get_config_array_string \
-  test_load_config_array_into_variable \
-  test_has_config_existing \
-  test_has_config_missing \
-  test_validate_configs_all_present \
-  test_validate_configs_some_missing \
-  test_get_config_keys \
-  test_expand_config_path_tilde \
-  test_expand_config_path_no_tilde \
-  test_get_config_path_expands_tilde \
-  test_read_config_file_existing \
-  test_read_config_file_missing_returns_empty_object
+run_test_functions
+run_tests
