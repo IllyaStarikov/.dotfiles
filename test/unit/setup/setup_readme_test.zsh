@@ -97,6 +97,21 @@ test_log_directory_and_its_limit_are_as_documented() {
   [[ ! -e "$SB_HOME/$dir" ]] || fail "uninstall.sh --purge left the logs"
 }
 
+# A Linux system that has none of the package managers in the README.
+test_modes_on_other_linux_systems_are_as_documented() {
+  local documented mode
+  local -a working=()
+  documented="$(section install.sh | tr '\n' ' ' | tr -s ' ' \
+    | sed -nE 's/.*On other Linux systems only `([^`]+)` works.*/\1/p')"
+  assert_not_empty "$documented" "the README should say what works on other systems" || return
+  for mode in --full --core --symlinks; do
+    new_sandbox
+    in_sandbox zsh -f -c "OSTYPE=linux-gnu; source '$SB_REPO/src/setup/install.sh' $mode; main"
+    (( RC != 0 )) || working+=("$mode")
+  done
+  assert_equals "$working" "$documented"
+}
+
 test_core_on_macos_is_as_documented() {
   local documented tool
   new_sandbox

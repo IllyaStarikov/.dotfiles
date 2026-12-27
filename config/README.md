@@ -20,16 +20,18 @@ The applications do not read `standards.json`. It records the values that their 
 have, and `validate-configs` exits 1 if one of them differs. Change a value in both places.
 
 Cortex only reads `cortex/config.yaml`. Its runtime files (selected model, logs, PID files,
-`cortex.env`, statistics) are in `${XDG_STATE_HOME:-~/.local/state}/cortex`.
+`cortex.env`, download history) are in `${XDG_STATE_HOME:-~/.local/state}/cortex`.
 
 ## fixy.json
 
 - `formatters`: the command and arguments of each formatter. `{file}` stands for the file to
-  format, and `{dotfiles}` for this repository.
+  format, `{dotfiles}` for this repository, and `{tmpdir}` for a temporary directory that is removed
+  when the file is done.
 - `extensions`: the language of each file extension and its formatters. The first formatter in the
   list that is installed is used. Those under `additional` run after it.
 - `ignore`: generated files, and test fixtures that are broken on purpose. They are formatted only
-  when they are named on the command line. Each entry is a glob that matches the end of a path.
+  when they are named on the command line. Each entry is a glob that matches the end of a path. The
+  list applies in a repository that has a `config/fixy.json`, and with `fixy --config` in any other.
 
 For example, this formats Python with yapf, or with the next formatter that is installed, and then
 sorts the imports:

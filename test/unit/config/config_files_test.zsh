@@ -114,6 +114,12 @@ test_readme_describes_the_sections_of_fixy_json() {
     "$(jq -r 'keys | join(" ")' "$CONFIG/fixy.json")"
 }
 
+# What fixy puts into the arguments of a formatter, such as {file}.
+test_readme_explains_the_placeholders_of_fixy_json() {
+  assert_equals "$(grep -oE '\{[a-z]+\}' "$README" | sort -u)" \
+    "$(jq -r '.formatters[].format_args' "$CONFIG/fixy.json" | grep -oE '\{[a-z]+\}' | sort -u)"
+}
+
 test_readme_examples_are_entries_of_fixy_json() {
   local block
   local -i count=0

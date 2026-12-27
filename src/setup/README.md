@@ -44,8 +44,9 @@ not stop it: the end of the output names everything that failed, and the log has
 
 **Platforms:**
 
-- macOS (Intel & Apple Silicon)
-- Linux with apt (Debian, Ubuntu), dnf (Fedora) or pacman (Arch). It stops on other systems
+- macOS (Apple Silicon; Intel is not tested, and Homebrew makes no new binary packages for it)
+- Linux with apt (Debian, Ubuntu), dnf (Fedora) or pacman (Arch). On other Linux systems only
+  `--symlinks` works. As root it needs no `sudo`
 
 ### bootstrap.sh
 
@@ -60,8 +61,9 @@ rebuilds Tree-sitter parsers), Mason packages (`:MasonUpdate` then `:MasonUpgrad
 Zinit and its plugins, and the dotfiles repo itself.
 
 The repo is pulled before the Neovim plugins are synced. With local edits in it, only a fast-forward
-is tried. New files that need a link are listed, not linked. A step that fails does not stop the
-later ones, but the exit status is then 1.
+is tried. Local commits that cannot be rebased stay as they were, and an unfinished rebase is left
+alone. New files that need a link are listed, not linked. A step that fails does not stop the later
+ones, but the exit status is then 1.
 
 **Options:**
 

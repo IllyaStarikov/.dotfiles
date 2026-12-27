@@ -532,7 +532,7 @@ test_no_warning_when_commits_can_be_signed() {
 # =============================================================================
 
 # Run with the cache step on, in a copy of the repo that has two colorschemes. The
-# copy is left in REPLY.
+# copy is left in REPLY. Without jq, symlinks.sh leaves the step out.
 two_colorschemes() {
   copy_repo
   print -r -- '{"families": {
@@ -545,6 +545,7 @@ run_with_cache() {
 }
 
 test_only_outdated_colorschemes_are_generated() {
+  command -v jq >/dev/null 2>&1 || { skip "jq is not installed"; return }
   fresh_home colorschemes
   two_colorschemes
   local theme="$REPLY/src/theme" colors="$HOME/.cache/nvim/colors" source expected
@@ -571,6 +572,7 @@ test_only_outdated_colorschemes_are_generated() {
 
 # Neovim falls back to generating the file itself, so this does not fail the run.
 test_a_colorscheme_that_cannot_be_generated_is_named() {
+  command -v jq >/dev/null 2>&1 || { skip "jq is not installed"; return }
   fresh_home broken_colorscheme
   two_colorschemes
   rm "$REPLY/src/theme/ayu/dark/colors.json"
