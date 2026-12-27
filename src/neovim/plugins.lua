@@ -34,13 +34,47 @@ if not (vim.uv or vim.loop).fs_stat(lazypath) then
 end
 vim.opt.runtimepath:prepend(lazypath)
 
+-- Plugins that exist only at the owner's company come from the private repository. The lockfile
+-- in src/neovim is public and lazy.nvim records every installed plugin in it, so a machine with
+-- such plugins keeps its own copy. That copy starts from the tracked pins: delete it to pick up
+-- newer ones.
+local work_specs = {}
+local lockfile = vim.fn.stdpath("config") .. "/lazy-lock.json"
+if vim.g.work_profile then
+  local work_plugins = ("%s/.dotfiles.private/companies/%s/neovim/%s-plugins.lua"):format(
+    vim.g.dotfiles,
+    vim.g.work_profile,
+    vim.g.work_profile
+  )
+  if vim.fn.filereadable(work_plugins) == 1 then
+    local ok, result = pcall(function()
+      return dofile(work_plugins).get_specs() or {}
+    end)
+    if ok then
+      work_specs = result
+    else
+      vim.notify("Failed to load the work plugins: " .. tostring(result), vim.log.levels.ERROR)
+    end
+  end
+  if #work_specs > 0 then
+    local tracked = lockfile
+    lockfile = vim.fn.stdpath("state") .. "/lazy-lock.json"
+    if vim.fn.filereadable(lockfile) == 0 then
+      vim.fn.mkdir(vim.fn.stdpath("state"), "p")
+      vim.uv.fs_copyfile(tracked, lockfile)
+    end
+  end
+end
+
 -- Plugin specifications
 require("lazy").setup({
   -- Telescope fuzzy finder
   {
     "nvim-telescope/telescope.nvim",
+    cmd = "Telescope",
     dependencies = {
       "nvim-lua/plenary.nvim",
+      "nvim-telescope/telescope-symbols.nvim", -- Emoji, math, LaTeX and gitmoji for <leader>fi*
       {
         "nvim-telescope/telescope-fzf-native.nvim",
         build = "make",
@@ -145,16 +179,6 @@ require("lazy").setup({
     },
   },
 
-  -- Telescope symbols extension for inserting emoji/symbols
-  {
-    "nvim-telescope/telescope-symbols.nvim",
-    dependencies = { "nvim-telescope/telescope.nvim" },
-    config = function()
-      -- No specific setup needed, but we can add custom symbol sources here if needed
-      -- The plugin provides emoji, kaomoji, gitmoji, math, and latex symbols
-    end,
-  },
-
   -- snacks.nvim - Modern QoL suite for Neovim
   {
     "folke/snacks.nvim",
@@ -199,12 +223,37 @@ require("lazy").setup({
     -- Only commands fugitive still ships: the legacy Gstatus/Gblame/Gdiff/...
     -- family is gated behind g:fugitive_legacy_commands and no longer exists.
     cmd = {
-      "Git",
+      -- keep-sorted start
       "G",
+      "GBrowse",
+      "GDelete",
+      "GMove",
+      "GRemove",
+      "GRename",
+      "GUnlink",
+      "Gcd",
+      "Gclog",
       "Gdiffsplit",
-      "Gvdiffsplit",
-      "Gwrite",
+      "Gdrop",
+      "Ge",
+      "Gedit",
+      "Ggrep",
+      "Ghdiffsplit",
+      "Git",
+      "Glcd",
+      "Glgrep",
+      "Gllog",
+      "Gpedit",
+      "Gr",
       "Gread",
+      "Gsplit",
+      "Gtabedit",
+      "Gvdiffsplit",
+      "Gvsplit",
+      "Gw",
+      "Gwq",
+      "Gwrite",
+      -- keep-sorted end
     },
     keys = {
       { "<leader>gs", "<cmd>Git<cr>", desc = "Git status" },
@@ -233,19 +282,67 @@ require("lazy").setup({
         t = { fg = "#1a1b26", bg = "#ff9e64" }, -- Terminal: orange
       }
 
-      -- Responsive helpers for window width
+      -- The one statusline (globalstatus) is as wide as the screen, however it is split.
       local function hide_in_width()
-        return vim.fn.winwidth(0) > 80
+        return vim.o.columns > 80
       end
 
       local function wide_window()
-        return vim.fn.winwidth(0) > 100
+        return vim.o.columns > 100
+      end
+
+      -- The foreground of a highlight group of the current theme, light or dark. It is read when
+      -- the statusline is drawn, so it follows a theme switch.
+      local function theme_fg(group, gui)
+        return function()
+          local fg = vim.api.nvim_get_hl(0, { name = group, link = false }).fg
+          -- lualine reads a bare number as a terminal colour
+          return { fg = fg and ("#%06x"):format(fg), gui = gui }
+        end
+      end
+      local modified_color = theme_fg("DiagnosticWarn", "bold")
+
+      -- lualine's theme for a colorscheme it does not know, with text that can be read: it would
+      -- take the colour of the branch name from the background of the selected menu item. lualine
+      -- calls this again when the colorscheme changes.
+      local function readable_theme()
+        local function colors_of(group)
+          local hl = vim.api.nvim_get_hl(0, { name = group, link = false })
+          return {
+            fg = hl.fg and ("#%06x"):format(hl.fg),
+            bg = hl.bg and ("#%06x"):format(hl.bg),
+          }
+        end
+        local theme = vim.deepcopy(require("lualine.utils.loader").load_theme("auto"))
+        for _, sections in pairs(theme) do
+          sections.c = colors_of("StatusLine")
+        end
+        theme.normal.b = colors_of("Normal")
+        theme.inactive = theme.normal
+        return theme
+      end
+
+      -- The characters of the selection, line breaks included, as in wordcount().visual_chars.
+      -- That reads the whole buffer, which is slow in a large file.
+      local function selected_chars(mode)
+        if mode == "\22" then
+          -- getregion() pads the lines of a block with spaces when 'virtualedit' has "block"
+          return vim.fn.wordcount().visual_chars
+        end
+        local from, to = vim.fn.getpos("v"), vim.fn.getpos(".")
+        local lines = vim.fn.getregion(from, to, { type = mode })
+        if from[2] > to[2] or (from[2] == to[2] and from[3] > to[3]) then
+          to = from
+        end
+        local has_last_break = mode == "V" or to[3] > #vim.fn.getline(to[2])
+        local breaks = has_last_break and #lines or #lines - 1
+        return vim.fn.strchars(table.concat(lines), true) + breaks
       end
 
       require("lualine").setup({
         options = {
           icons_enabled = true,
-          theme = "auto",
+          theme = readable_theme,
           section_separators = { left = "", right = "" },
           component_separators = { left = "", right = "" },
           globalstatus = true,
@@ -287,11 +384,6 @@ require("lazy").setup({
             {
               "diff",
               symbols = { added = "+", modified = "~", removed = "-" },
-              diff_color = {
-                added = { fg = "#9ece6a" },
-                modified = { fg = "#e0af68" },
-                removed = { fg = "#f7768e" },
-              },
               source = function()
                 local gs = vim.b.gitsigns_status_dict
                 if gs then
@@ -312,12 +404,6 @@ require("lazy").setup({
                 info = "\u{f05a} ",
                 hint = "\u{f0eb} ",
               },
-              diagnostics_color = {
-                error = { fg = "#f7768e" },
-                warn = { fg = "#e0af68" },
-                info = { fg = "#7aa2f7" },
-                hint = { fg = "#7dcfff" },
-              },
               update_in_insert = false,
             },
             {
@@ -330,16 +416,16 @@ require("lazy").setup({
                 newfile = " \u{f15b}",
               },
               color = function()
-                return vim.bo.modified and { fg = "#e0af68", gui = "bold" } or nil
+                return vim.bo.modified and modified_color() or nil
               end,
             },
             -- Macro recording indicator
             {
               function()
                 local reg = vim.fn.reg_recording()
-                return reg ~= "" and ("\u{f8d9} @" .. reg) or ""
+                return reg ~= "" and ("\u{f044b} @" .. reg) or ""
               end,
-              color = { fg = "#f7768e", gui = "bold" },
+              color = theme_fg("DiagnosticError", "bold"),
             },
           },
           -- Section X: Search, selection, DAP, LSP
@@ -351,26 +437,22 @@ require("lazy").setup({
                 local mode = vim.fn.mode()
                 if mode:find("[vV\22]") then
                   local lines = math.abs(vim.fn.line("v") - vim.fn.line(".")) + 1
-                  local chars = vim.fn.wordcount().visual_chars or 0
-                  return "\u{f0ce} " .. lines .. "L " .. chars .. "C"
+                  return "\u{f0ce} " .. lines .. "L " .. selected_chars(mode) .. "C"
                 end
                 return ""
               end,
-              color = { fg = "#bb9af7", gui = "bold" },
+              color = theme_fg("Statement", "bold"),
             },
-            -- DAP debug status
+            -- DAP debug status. Never require("dap") here: that would load the whole debugger
+            -- as soon as the statusline is drawn.
             {
               function()
-                local ok, dap = pcall(require, "dap")
-                if ok and dap.session() then
-                  return "\u{f188} " .. (dap.session().config.name or "Debug")
-                end
-                return ""
+                return "\u{f188} " .. (package.loaded["dap"].session().config.name or "Debug")
               end,
-              color = { fg = "#e0af68", gui = "bold" },
+              color = theme_fg("DiagnosticWarn", "bold"),
               cond = function()
-                local ok, dap = pcall(require, "dap")
-                return ok and dap.session() ~= nil
+                local dap = package.loaded["dap"]
+                return dap ~= nil and dap.session() ~= nil
               end,
             },
             -- LSP servers
@@ -388,7 +470,7 @@ require("lazy").setup({
                 end
                 return #names > 0 and ("\u{f233} " .. table.concat(names, ", ")) or ""
               end,
-              color = { fg = "#7aa2f7" },
+              color = theme_fg("Function"),
               cond = hide_in_width,
             },
           },
@@ -449,8 +531,6 @@ require("lazy").setup({
           lualine_z = {},
         },
         extensions = {
-          "neo-tree",
-          "toggleterm",
           "quickfix",
           "fugitive",
           "lazy",
@@ -481,6 +561,14 @@ require("lazy").setup({
           update_n_lines = "",
         },
       })
+      -- In Visual mode "ys" would make every plain y wait for 'timeoutlen'. Use S there, as
+      -- vim-surround does (:h MiniSurround-vim-surround-config).
+      vim.keymap.del("x", "ys")
+      vim.keymap.set("x", "S", [[:<C-u>lua MiniSurround.add("visual")<CR>]], {
+        silent = true,
+        desc = "Add surrounding to selection",
+      })
+      vim.keymap.set("n", "yss", "ys_", { remap = true, desc = "Add surrounding to line" })
 
       -- mini.align - Easy alignment
       utils.setup_plugin("mini.align", {
@@ -561,32 +649,13 @@ require("lazy").setup({
       local rainbow_delimiters = require("rainbow-delimiters")
 
       require("rainbow-delimiters.setup").setup({
-        -- Only attach when a treesitter parser is actually installed (Neovim 0.12+
-        -- returns nil from get_parser instead of throwing, which crashes the plugin)
-        condition = function(bufnr)
-          local ft = vim.bo[bufnr].filetype
-          if not ft or ft == "" then
-            return false
-          end
-          local lang = vim.treesitter.language.get_lang(ft)
-          if not lang then
-            return false
-          end
-          local ok = pcall(vim.treesitter.language.inspect, lang)
-          return ok
-        end,
         strategy = {
           [""] = rainbow_delimiters.strategy["global"],
           vim = rainbow_delimiters.strategy["local"],
-          -- Disable for markdown to avoid conflicts with markview's LaTeX parsing
-          markdown = rainbow_delimiters.strategy["noop"],
-          markdown_inline = rainbow_delimiters.strategy["noop"],
         },
         query = {
           [""] = "rainbow-delimiters",
           lua = "rainbow-blocks",
-          -- markdown/markdown_inline: off via the noop strategy above and the
-          -- blacklist below; an empty query name here fails :checkhealth
         },
         highlight = {
           "RainbowDelimiterRed",
@@ -597,14 +666,8 @@ require("lazy").setup({
           "RainbowDelimiterViolet",
           "RainbowDelimiterCyan",
         },
-        -- Exclude filetypes where parser exists but rainbow is unwanted
-        blacklist = { -- plugin API name; means "exclude list"
-          "markdown",
-          "md",
-          "mdx",
-          "tex",
-          "latex",
-        },
+        -- The plugin's name for the languages (not file types) that it leaves alone
+        blacklist = { "markdown", "latex" },
       })
     end,
   },
@@ -615,165 +678,20 @@ require("lazy").setup({
     version = "*",
     dependencies = "nvim-tree/nvim-web-devicons",
     event = { "BufReadPre", "BufNewFile" },
-    config = function()
-      -- Function to get Tokyo Night colors
-      local function get_tokyonight_colors()
-        local colors = {}
-        local has_tokyonight, tokyonight_colors = pcall(require, "tokyonight.colors")
-
-        if has_tokyonight then
-          colors = tokyonight_colors.setup()
-        else
-          -- Default fallback colors
-          colors = {
-            bg = "#1a1b26",
-            bg_dark = "#16161e",
-            bg_highlight = "#292e42",
-            fg = "#c0caf5",
-            fg_dark = "#a9b1d6",
-            blue = "#7aa2f7",
-          }
-        end
-
-        return colors
-      end
-
-      -- Setup bufferline with dynamic colors
-      local function setup_bufferline()
-        local colors = get_tokyonight_colors()
-
-        require("bufferline").setup({
-          options = {
-            mode = "buffers",
-            separator_style = "slope",
-            always_show_bufferline = false,
-            show_buffer_close_icons = false,
-            show_close_icon = false,
-            color_icons = true,
-            themable = true,
-            indicator = {
-              style = "icon",
-              icon = "▎",
-            },
-            modified_icon = "●",
-            left_trunc_marker = "",
-            right_trunc_marker = "",
-            offsets = {
-              {
-                filetype = "neo-tree",
-                text = "File Explorer",
-                text_align = "center",
-                separator = true,
-              },
-            },
-          },
-          highlights = {
-            fill = {
-              bg = colors.bg_dark,
-            },
-            background = {
-              fg = colors.fg,
-              bg = colors.bg_dark,
-            },
-            buffer_visible = {
-              fg = colors.fg,
-              bg = colors.bg_dark,
-            },
-            buffer_selected = {
-              fg = colors.fg,
-              bg = colors.bg,
-              bold = true,
-              italic = false,
-            },
-            separator = {
-              fg = colors.bg_dark,
-              bg = colors.bg_dark,
-            },
-            separator_visible = {
-              fg = colors.bg_dark,
-              bg = colors.bg_dark,
-            },
-            separator_selected = {
-              fg = colors.bg_dark,
-              bg = colors.bg,
-            },
-            indicator_selected = {
-              fg = colors.blue,
-              bg = colors.bg,
-            },
-            modified = {
-              fg = colors.yellow or colors.fg,
-              bg = colors.bg_dark,
-            },
-            modified_selected = {
-              fg = colors.yellow or colors.fg,
-              bg = colors.bg,
-            },
-            trunc_marker = {
-              fg = colors.blue,
-              bg = colors.bg_dark,
-              bold = true,
-            },
-            numbers = {
-              fg = colors.blue,
-              bg = colors.bg_dark,
-              bold = true,
-            },
-            numbers_visible = {
-              fg = colors.blue,
-              bg = colors.bg_dark,
-              bold = true,
-            },
-            numbers_selected = {
-              fg = colors.blue,
-              bg = colors.bg,
-              bold = true,
-            },
-            tab = {
-              fg = colors.blue,
-              bg = colors.bg_dark,
-              bold = true,
-            },
-            tab_selected = {
-              fg = colors.fg,
-              bg = colors.bg,
-              bold = true,
-            },
-            tab_close = {
-              fg = colors.blue,
-              bg = colors.bg_dark,
-            },
-          },
-        })
-
-        -- Force bright colors for bufferline indicators using theme-aware colors
-        local function get_hl_color(group, attr)
-          local hl = vim.api.nvim_get_hl(0, { name = group, link = false })
-          return hl[attr] and string.format("#%06x", hl[attr]) or nil
-        end
-
-        local accent = get_hl_color("Function", "fg") or colors.blue or "#7aa2f7"
-        local fg_color = get_hl_color("Normal", "fg") or colors.fg or "#c0caf5"
-
-        vim.api.nvim_set_hl(0, "BufferLineNumbers", { fg = accent, bold = true })
-        vim.api.nvim_set_hl(0, "BufferLineNumbersVisible", { fg = accent, bold = true })
-        vim.api.nvim_set_hl(0, "BufferLineTruncMarker", { fg = accent, bold = true })
-        vim.api.nvim_set_hl(0, "BufferLineTab", { fg = fg_color, bold = true })
-        vim.api.nvim_set_hl(0, "BufferLineTabClose", { fg = accent, bold = true })
-        vim.api.nvim_set_hl(0, "BufferLineOffsetSeparator", { fg = accent, bold = true })
-      end
-
-      -- Initial setup
-      vim.defer_fn(setup_bufferline, 100)
-
-      -- Reload on colorscheme change (supports all 43 themes)
-      vim.api.nvim_create_autocmd("ColorScheme", {
-        pattern = "*",
-        callback = function()
-          vim.defer_fn(setup_bufferline, 100)
-        end,
-      })
+    init = function()
+      -- A map of <Tab> alone also catches <C-i>, the jump forward (:help <Tab>). This cannot go
+      -- in `keys`: lazy.nvim takes the two for the same key and would drop <Tab>.
+      vim.keymap.set("n", "<C-i>", "<C-i>", { desc = "Jump Forward" })
     end,
+    -- No `highlights`: the colorscheme defines the BufferLine groups.
+    opts = {
+      options = {
+        separator_style = "slope",
+        always_show_bufferline = false,
+        show_buffer_close_icons = false,
+        show_close_icon = false,
+      },
+    },
     keys = {
       { "<S-h>", "<cmd>BufferLineCyclePrev<cr>", desc = "Previous Buffer" },
       { "<S-l>", "<cmd>BufferLineCycleNext<cr>", desc = "Next Buffer" },
@@ -828,6 +746,9 @@ require("lazy").setup({
       "DiffviewClose",
       "DiffviewToggleFiles",
       "DiffviewFocusFiles",
+      "DiffviewFileHistory",
+      "DiffviewRefresh",
+      "DiffviewLog",
     },
     dependencies = { "nvim-lua/plenary.nvim" },
   },
@@ -836,12 +757,33 @@ require("lazy").setup({
     "folke/which-key.nvim",
     event = "VeryLazy",
     opts = {
-      plugins = { spelling = true },
-      defaults = {
-        mode = { "n", "v" },
+      -- The names of the leader prefixes, as in keymaps/KEYMAPS.md
+      spec = {
+        mode = { "n", "x" },
+        { "<leader>a", group = "AI" },
+        { "<leader>b", group = "Buffer" },
+        { "<leader>c", group = "Code" },
+        { "<leader>d", group = "Debug" },
+        { "<leader>e", group = "Editor" },
+        { "<leader>f", group = "Find" },
+        { "<leader>fi", group = "Insert symbol" },
+        { "<leader>g", group = "Git" },
+        { "<leader>h", group = "Hunks" },
+        { "<leader>l", group = "Language" },
+        { "<leader>ll", group = "LaTeX" },
+        { "<leader>lm", group = "Markdown" },
+        { "<leader>m", group = "Minuet" },
+        { "<leader>n", group = "Notes" },
+        { "<leader>o", group = "Open" },
+        { "<leader>q", group = "Quickfix" },
+        { "<leader>r", group = "Rename" },
+        { "<leader>s", group = "Search and snippets" },
+        { "<leader>t", group = "Trouble" },
+        { "<leader>w", group = "Window" },
+        { "<leader>x", group = "Scratch" },
+        { "<leader>y", group = "Yank" },
       },
     },
-    -- lazy.nvim automatically calls setup(opts) when opts is provided
   },
 
   -- Virtual column line (replaces native colorcolumn with cleaner character rendering)
@@ -912,60 +854,19 @@ require("lazy").setup({
     dependencies = { "nvim-lua/plenary.nvim" },
     event = { "BufReadPre", "BufNewFile" },
     opts = {
-      signs = true,
-      sign_priority = 8,
       keywords = {
-        FIX = { icon = " ", color = "error", alt = { "BUG", "FIXIT", "ISSUE" } },
-        TODO = { icon = " ", color = "info" },
-        FIXME = { icon = " ", color = "fixme" }, -- Personal notes, complementary to TODO
-        MARK = { icon = " ", color = "mark" }, -- Special code area marker
-        HACK = { icon = " ", color = "warning" },
-        WARN = { icon = " ", color = "warning", alt = { "WARNING", "XXX" } },
-        PERF = { icon = " ", alt = { "OPTIM", "PERFORMANCE", "OPTIMIZE" } },
-        NOTE = { icon = " ", color = "hint", alt = { "INFO" } },
-        TEST = {
-          icon = "⏲ ",
-          color = "test",
-          alt = { "TESTING", "PASSED", "FAILED" },
-        },
+        FIX = { alt = { "BUG", "FIXIT", "ISSUE" } }, -- without FIXME, which has its own entry
+        -- Personal notes, complementary to TODO
+        FIXME = { icon = "\u{f188} ", color = "fixme" },
+        -- Special code area marker
+        MARK = { icon = "\u{f02e} ", color = "mark" },
       },
-      gui_style = {
-        fg = "NONE",
-        bg = "BOLD",
-      },
-      merge_keywords = true,
-      highlight = {
-        multiline = true,
-        multiline_pattern = "^.",
-        multiline_context = 10,
-        before = "",
-        keyword = "wide",
-        after = "fg",
-        pattern = [[.*<(KEYWORDS)>\s*:?]], -- Require full word match
-        comments_only = true,
-        max_line_len = 400,
-        exclude = {},
-      },
+      -- Both patterns also find a keyword that has no colon after it
+      highlight = { pattern = [[.*<(KEYWORDS)>\s*:?]] },
+      search = { pattern = [[\b(KEYWORDS)\b:?]] },
       colors = {
-        error = { "DiagnosticError", "ErrorMsg", "#DC2626" },
-        warning = { "DiagnosticWarn", "WarningMsg", "#FBBF24" },
-        info = { "DiagnosticInfo", "#2563EB" },
-        hint = { "DiagnosticHint", "#10B981" },
-        default = { "Identifier", "#7C3AED" },
-        test = { "Identifier", "#FF00FF" },
         fixme = { "DiagnosticHint", "#00CED1" }, -- Dark Turquoise - complementary to TODO's blue
         mark = { "DiagnosticWarn", "#FFD700" }, -- Gold - stands out for special areas
-      },
-      search = {
-        command = "rg",
-        args = {
-          "--color=never",
-          "--no-heading",
-          "--with-filename",
-          "--line-number",
-          "--column",
-        },
-        pattern = [[\b(KEYWORDS)\b:?]], -- Require full word match
       },
     },
     keys = {
@@ -991,7 +892,9 @@ require("lazy").setup({
   {
     "stevearc/conform.nvim",
     lazy = true,
-    cmd = { "ConformInfo", "Format" },
+    -- Not :Format, which commands.lua defines: lazy.nvim deletes the commands named here when
+    -- the plugin loads.
+    cmd = { "ConformInfo" },
     -- Everything in opts will be passed to setup()
     opts = {
       -- Define your formatters
@@ -1008,12 +911,6 @@ require("lazy").setup({
       },
       -- Disable format-on-save (only manual :Format)
       format_on_save = false,
-      -- Customize formatters
-      formatters = {
-        shfmt = {
-          prepend_args = { "-i", "2" },
-        },
-      },
     },
   },
 
@@ -1039,9 +936,7 @@ require("lazy").setup({
         function()
           require("menu.utils").delete_old_menus()
           vim.cmd.exec('"normal! \\<RightMouse>"')
-          local buf = vim.api.nvim_win_get_buf(vim.fn.getmousepos().winid)
-          local options = vim.bo[buf].ft == "NvimTree" and "nvimtree" or "default"
-          require("menu").open(options, { mouse = true })
+          require("menu").open("default", { mouse = true })
         end,
         mode = { "n", "v" },
         desc = "Context Menu",
@@ -1052,10 +947,7 @@ require("lazy").setup({
     "nvzone/typr",
     lazy = true,
     dependencies = { "nvzone/volt" },
-    opts = {
-      wpm_goal = 130,
-      insert_on_start = false,
-    },
+    opts = {},
     cmd = { "Typr", "TyprStats" },
   },
 
@@ -1125,24 +1017,36 @@ require("lazy").setup({
         whitespace = "  ",
       },
     },
-    cmd = { "AerialToggle", "AerialOpen", "AerialNavToggle" },
+    cmd = {
+      "AerialToggle",
+      "AerialOpen",
+      "AerialOpenAll",
+      "AerialClose",
+      "AerialCloseAll",
+      "AerialNext",
+      "AerialPrev",
+      "AerialGo",
+      "AerialInfo",
+      "AerialNavToggle",
+      "AerialNavOpen",
+      "AerialNavClose",
+    },
   },
 
   -- Language specific
-  { "justinmk/vim-syntax-extra", ft = { "c", "cpp", "java", "javascript" } },
+  -- Its C syntax is not used: treesitter highlights C.
+  { "justinmk/vim-syntax-extra", ft = { "lex", "yacc" } },
   { "keith/swift.vim", ft = "swift" },
 
   -- LaTeX support with vimtex
   {
     "lervag/vimtex",
-    ft = { "tex", "latex", "plaintex" },
-    config = function()
+    -- VimTeX loads its parts on demand itself. A PDF viewer jumps back to the source by starting
+    -- Neovim with :VimtexInverseSearch, which has to exist before any TeX file is open.
+    lazy = false,
+    init = function()
       require("plugins.vimtex").setup()
     end,
-    dependencies = {
-      -- Optional: Add LaTeX snippets support
-      "L3MON4D3/LuaSnip",
-    },
   },
 
   -- Debug Adapter Protocol (DAP) support
@@ -1163,10 +1067,79 @@ require("lazy").setup({
       "jay-babu/mason-nvim-dap.nvim", -- Auto-install debug adapters
     },
     config = function()
+      -- The interpreter to debug a Python program with: the active environment, then a virtual
+      -- environment at or above the file, then python3 from PATH.
+      local function debug_python()
+        local active = vim.env.VIRTUAL_ENV or vim.env.CONDA_PREFIX
+        if active then
+          return active .. "/bin/python"
+        end
+        local venv = vim.fs.find(function(name, path)
+          return (name == ".venv" or name == "venv")
+            and vim.fn.executable(vim.fs.joinpath(path, name, "bin/python")) == 1
+        end, { upward = true, path = vim.fn.expand("%:p:h") })[1]
+        return venv and venv .. "/bin/python" or vim.fn.exepath("python3")
+      end
+
+      -- The program that Cargo has built from the package of the current file
+      local function cargo_program()
+        local file = vim.uv.fs_realpath(vim.api.nvim_buf_get_name(0))
+        if not file or vim.bo.filetype ~= "rust" then
+          return nil
+        end
+        local metadata
+        pcall(function()
+          local cargo = { "cargo", "metadata", "--no-deps", "--offline", "--format-version", "1" }
+          local options = { cwd = vim.fs.dirname(file), text = true, timeout = 5000 }
+          metadata = vim.json.decode(vim.system(cargo, options):wait().stdout)
+        end)
+        local package_dir, targets = "", {}
+        for _, package in ipairs(metadata and metadata.packages or {}) do
+          local dir = vim.fs.dirname(package.manifest_path)
+          if vim.fs.relpath(dir, file) and #dir > #package_dir then
+            package_dir, targets = dir, package.targets
+          end
+        end
+        local name
+        for _, target in ipairs(targets) do
+          if vim.list_contains(target.kind, "bin") then
+            name = target.src_path == file and target.name or name or target.name
+          end
+        end
+        local program = name and vim.fs.joinpath(metadata.target_directory, "debug", name)
+        return program and vim.fn.executable(program) == 1 and program or nil
+      end
+
+      -- Asks for the program to debug. The prompt starts with the last answer for the same Cargo
+      -- program or, in other languages, for the same working directory.
+      local last_programs = {}
+      local function debug_program()
+        local cwd = vim.fn.getcwd() .. "/"
+        local suggestion = cargo_program() or cwd
+        local default = last_programs[suggestion] or suggestion
+        local program = vim.fn.input("Path to executable: ", default, "file")
+        if program == "" then
+          return require("dap").ABORT
+        end
+        last_programs[suggestion] = program
+        last_programs[cwd] = program
+        return program
+      end
+
       -- Set up dap-ui
       local dapui_ok, dapui = pcall(require, "dapui")
       if dapui_ok then
         dapui.setup()
+        -- dap-ui sends the program's terminal to its own console window, so a program that asks
+        -- for input seems to hang unless the windows are open. They stay open after the session:
+        -- closing them would hide the output of a short program. <leader>du closes them.
+        local dap = require("dap")
+        dap.listeners.before.launch.open_dapui = function()
+          dapui.open()
+        end
+        dap.listeners.before.attach.open_dapui = function()
+          dapui.open()
+        end
       end
 
       -- Set up virtual text
@@ -1175,25 +1148,286 @@ require("lazy").setup({
         dap_vt.setup()
       end
 
-      -- Set up mason-nvim-dap for auto-installing debug adapters
+      -- Install the debug adapters the first time the debugger is used, and set them up
       local mason_dap_ok, mason_dap = pcall(require, "mason-nvim-dap")
       if mason_dap_ok then
         mason_dap.setup({
-          automatic_installation = true,
-          handlers = {},
+          ensure_installed = vim.g.work_lsp_override and {} or { "python", "codelldb", "js" },
+          handlers = {
+            -- Without a pythonPath debugpy runs the program with its own interpreter, which
+            -- has none of the project's packages.
+            python = function(config)
+              for _, configuration in ipairs(config.configurations) do
+                configuration.pythonPath = debug_python
+              end
+              mason_dap.default_setup(config)
+              -- What VS Code calls it in .vscode/launch.json, which nvim-dap reads too
+              local adapters = require("dap").adapters
+              adapters.debugpy = adapters.python
+            end,
+            codelldb = function(config)
+              for _, configuration in ipairs(config.configurations) do
+                configuration.program = debug_program
+              end
+              mason_dap.default_setup(config)
+              local adapters = require("dap").adapters
+              adapters.lldb = adapters.codelldb
+            end,
+            -- mason-nvim-dap installs this adapter but has no setup for it
+            js = function()
+              local dap = require("dap")
+              dap.adapters["pwa-node"] = {
+                type = "server",
+                host = "localhost",
+                port = "${port}",
+                executable = { command = "js-debug-adapter", args = { "${port}" } },
+              }
+              -- The adapter only knows the new name of the type; launch.json may have the old one
+              dap.adapters.node = function(callback, config)
+                config.type = "pwa-node"
+                callback(dap.adapters["pwa-node"])
+              end
+              for _, filetype in ipairs({ "javascript", "typescript" }) do
+                dap.configurations[filetype] = {
+                  {
+                    type = "pwa-node",
+                    request = "launch",
+                    name = "Node: Launch file",
+                    program = "${file}",
+                    cwd = "${workspaceFolder}",
+                  },
+                }
+              end
+            end,
+          },
         })
       end
     end,
+    -- Every key needs its action here. lazy.nvim deletes a key that has only a description once
+    -- the plugin is loaded, and <leader>d alone deletes text (keymaps/core.lua).
     keys = {
-      { "<leader>db", desc = "Toggle Breakpoint" },
-      { "<leader>dc", desc = "Continue" },
-      { "<leader>ds", desc = "Step Over" },
-      { "<leader>di", desc = "Step Into" },
-      { "<leader>do", desc = "Step Out" },
-      { "<leader>dr", desc = "Restart" },
-      { "<leader>dt", desc = "Terminate" },
-      { "<leader>du", desc = "Toggle DAP UI" },
-      { "<leader>de", desc = "Evaluate Expression" },
+      -- Breakpoints
+      {
+        "<leader>db",
+        function()
+          require("dap").toggle_breakpoint()
+        end,
+        desc = "Toggle Breakpoint",
+      },
+      {
+        "<leader>dB",
+        function()
+          require("dap").set_breakpoint(vim.fn.input("Breakpoint condition: "))
+        end,
+        desc = "Set Conditional Breakpoint",
+      },
+      {
+        "<leader>dlp",
+        function()
+          require("dap").set_breakpoint(nil, nil, vim.fn.input("Log point message: "))
+        end,
+        desc = "Set Log Point",
+      },
+      {
+        "<leader>dbc",
+        function()
+          require("dap").clear_breakpoints()
+        end,
+        desc = "Clear All Breakpoints",
+      },
+      {
+        "<leader>dbl",
+        function()
+          require("dap").list_breakpoints()
+        end,
+        desc = "List Breakpoints",
+      },
+      -- Session
+      {
+        "<leader>dc",
+        function()
+          require("dap").continue()
+        end,
+        desc = "Continue/Start Debugging",
+      },
+      {
+        "<leader>dr",
+        function()
+          require("dap").restart()
+        end,
+        desc = "Restart Debug Session",
+      },
+      {
+        "<leader>drl",
+        function()
+          require("dap").run_last()
+        end,
+        desc = "Run Last Configuration",
+      },
+      {
+        "<leader>dro",
+        function()
+          require("dap").run_to_cursor()
+        end,
+        desc = "Run to Cursor",
+      },
+      {
+        "<leader>dt",
+        function()
+          require("dap").terminate()
+        end,
+        desc = "Terminate Debug Session",
+      },
+      {
+        "<leader>dq",
+        function()
+          require("dap").close()
+        end,
+        desc = "Close Debug Session",
+      },
+      -- Stepping
+      {
+        "<leader>ds",
+        function()
+          require("dap").step_over()
+        end,
+        desc = "Step Over",
+      },
+      {
+        "<leader>di",
+        function()
+          require("dap").step_into()
+        end,
+        desc = "Step Into",
+      },
+      {
+        "<leader>do",
+        function()
+          require("dap").step_out()
+        end,
+        desc = "Step Out",
+      },
+      {
+        "<F10>",
+        function()
+          require("dap").step_over()
+        end,
+        desc = "DAP Step Over",
+      },
+      {
+        "<F11>",
+        function()
+          require("dap").step_into()
+        end,
+        desc = "DAP Step Into",
+      },
+      {
+        "<F12>",
+        function()
+          require("dap").step_out()
+        end,
+        desc = "DAP Step Out",
+      },
+      {
+        "<leader>dj",
+        function()
+          require("dap").down()
+        end,
+        desc = "Go Down Stack Frame",
+      },
+      {
+        "<leader>dk",
+        function()
+          require("dap").up()
+        end,
+        desc = "Go Up Stack Frame",
+      },
+      -- Inspecting
+      {
+        "<leader>dR",
+        function()
+          require("dap").repl.open()
+        end,
+        desc = "Open REPL",
+      },
+      {
+        "<leader>dE",
+        function()
+          vim.ui.input({ prompt = "Expression: " }, function(expr)
+            if expr then
+              require("dapui").eval(expr)
+            end
+          end)
+        end,
+        desc = "Evaluate Expression",
+      },
+      {
+        "<leader>de",
+        function()
+          require("dap.ui.widgets").hover()
+        end,
+        mode = { "n", "x" },
+        desc = "Evaluate Under Cursor or Selection",
+      },
+      {
+        "<leader>dh",
+        function()
+          require("dap.ui.widgets").hover()
+        end,
+        desc = "Hover Variables",
+      },
+      {
+        "<leader>dp",
+        function()
+          require("dap.ui.widgets").preview()
+        end,
+        desc = "Preview Variables",
+      },
+      {
+        "<leader>dS",
+        function()
+          local widgets = require("dap.ui.widgets")
+          widgets.sidebar(widgets.scopes).open()
+        end,
+        desc = "Open Sidebar (Scopes)",
+      },
+      {
+        "<leader>dF",
+        function()
+          local widgets = require("dap.ui.widgets")
+          widgets.sidebar(widgets.frames).open()
+        end,
+        desc = "Open Sidebar (Frames)",
+      },
+      {
+        "<leader>dvt",
+        function()
+          require("nvim-dap-virtual-text").toggle()
+        end,
+        desc = "Toggle Virtual Text",
+      },
+      -- Debug UI
+      {
+        "<leader>du",
+        function()
+          require("dapui").toggle()
+        end,
+        desc = "Toggle DAP UI",
+      },
+      {
+        "<leader>dU",
+        function()
+          require("dapui").open()
+        end,
+        desc = "Open DAP UI",
+      },
+      {
+        "<leader>dC",
+        function()
+          require("dapui").close()
+        end,
+        desc = "Close DAP UI",
+      },
     },
   },
 
@@ -1203,13 +1437,37 @@ require("lazy").setup({
     dependencies = { "saghen/blink.cmp" },
     config = function()
       require("lsp").setup()
+      -- The language servers and formatters that Mason installed have to be found before Mason
+      -- itself is loaded.
+      if not vim.g.work_lsp_override then
+        vim.env.PATH = vim.fn.stdpath("data") .. "/mason/bin:" .. vim.env.PATH
+      end
     end,
   },
   {
     "mason-org/mason.nvim",
-    cmd = "Mason",
+    event = "VeryLazy",
+    -- Mason defines these in setup(). VeryLazy never comes without a UI, so src/setup/update.sh
+    -- needs the commands to load it.
+    cmd = {
+      "Mason",
+      "MasonInstall",
+      "MasonLog",
+      "MasonUninstall",
+      "MasonUninstallAll",
+      "MasonUpdate",
+    },
     build = ":MasonUpdate",
     opts = {
+      ui = {
+        border = "rounded",
+        icons = {
+          package_installed = "✓",
+          package_pending = "➜",
+          package_uninstalled = "✗",
+        },
+      },
+      -- Not an option of Mason: config below installs these
       ensure_installed = {
         "stylua",
         "shfmt",
@@ -1217,10 +1475,14 @@ require("lazy").setup({
       },
     },
     config = function(_, opts)
-      -- mason.setup() is owned by lsp.lua (rounded-border UI config).
-      -- Calling it again here would re-apply defaults over those settings,
-      -- and `ensure_installed` was never a mason.setup key anyway — it is
-      -- only consumed by the registry loop below.
+      -- A company that sets up its own language servers does without Mason. This is asked here
+      -- and not in `cond` because lsp.lua clears the flag when the company has none.
+      if vim.g.work_lsp_override then
+        return
+      end
+      -- setup() registers the package registry. A refresh before it runs with no registry and
+      -- leaves a cache that makes every start download the registry again.
+      require("mason").setup({ ui = opts.ui, PATH = "skip" })
       local mr = require("mason-registry")
       local function ensure_installed()
         for _, tool in ipairs(opts.ensure_installed) do
@@ -1239,13 +1501,27 @@ require("lazy").setup({
   },
   {
     "mason-org/mason-lspconfig.nvim",
-    dependencies = { "mason-org/mason.nvim", "neovim/nvim-lspconfig" },
+    event = "VeryLazy",
+    cmd = { "LspInstall", "LspUninstall" },
+    -- nvim-lspconfig first: its config decides whether this machine uses Mason
+    dependencies = { "neovim/nvim-lspconfig", "mason-org/mason.nvim" },
+    config = function()
+      if vim.g.work_lsp_override then
+        return
+      end
+      require("mason-lspconfig").setup({
+        ensure_installed = require("lsp").mason_servers,
+        -- lsp.lua enables the servers itself
+        automatic_enable = false,
+      })
+    end,
   },
 
   -- Snippet Engine
   {
     "L3MON4D3/LuaSnip",
     version = "v2.*", -- Use stable v2 releases
+    event = "InsertEnter",
     dependencies = {
       "rafamadriz/friendly-snippets", -- Preconfigured snippets
     },
@@ -1268,10 +1544,8 @@ require("lazy").setup({
     "saghen/blink.cmp",
     lazy = false,
     priority = 1000,
-    dependencies = {
-      "rafamadriz/friendly-snippets",
-      "L3MON4D3/LuaSnip",
-    },
+    -- Its snippet source is LuaSnip, which is not a dependency because it would load at startup
+    -- with this plugin.
     version = "1.*", -- Use stable releases with prebuilt binaries
     opts = function()
       return require("plugins.completion")
@@ -1284,10 +1558,21 @@ require("lazy").setup({
     end,
   },
 
-  -- AI Code Companion (requires Neovim 0.12+)
+  -- AI Code Companion (requires Neovim 0.12+, disabled on work machines)
   {
     "olimorris/codecompanion.nvim",
     enabled = vim.fn.has("nvim-0.12") == 1,
+    cond = function()
+      return (vim.g.work_profile or "personal") == "personal"
+    end,
+    cmd = {
+      "CodeCompanion",
+      "CodeCompanionActions",
+      "CodeCompanionChat",
+      "CodeCompanionCLI",
+      "CodeCompanionCmd",
+      "CodeCompanionCodeReview",
+    },
     dependencies = {
       "nvim-lua/plenary.nvim",
       "nvim-treesitter/nvim-treesitter",
@@ -1308,6 +1593,7 @@ require("lazy").setup({
       return (vim.g.work_profile or "personal") == "personal"
     end,
     event = "InsertEnter",
+    cmd = "Minuet",
     dependencies = {
       "nvim-lua/plenary.nvim",
     },
@@ -1394,9 +1680,28 @@ require("lazy").setup({
           if args.match == "markdown" and vim.b[buf].ts_disable_markdown then
             return
           end
+          -- VimTeX needs its own syntax rules to find math and to conceal macros
+          -- (:h vimtex-faq-treesitter).
+          if args.match == "tex" or args.match == "plaintex" then
+            return
+          end
           local lang = vim.treesitter.language.get_lang(args.match) or args.match
-          -- No parser for this filetype → keep regex highlighting.
-          pcall(vim.treesitter.start, buf, lang)
+          -- No parser or no highlights query for this filetype → keep regex highlighting.
+          -- vim.treesitter.start() only needs the parser: without a query it would turn regex
+          -- highlighting off and put nothing in its place.
+          local query_ok, query = pcall(vim.treesitter.query.get, lang, "highlights")
+          if query_ok and query then
+            pcall(vim.treesitter.start, buf, lang)
+            return
+          end
+          -- snacks.quickfile starts treesitter for the first file without that check, and does so
+          -- after this event. Stopping it brings regex highlighting back.
+          vim.schedule(function()
+            local active = vim.treesitter.highlighter.active[buf]
+            if active and active.tree:lang() == lang then
+              vim.treesitter.stop(buf)
+            end
+          end)
         end,
       })
     end,
@@ -1424,10 +1729,12 @@ require("lazy").setup({
   -- Markdown browser preview — full-fidelity HTML (perfect tables, KaTeX math,
   -- mermaid, images) with live scroll sync. Complements the in-buffer
   -- render-markdown toggle (<leader>lmp) with an on-demand browser view
-  -- (<leader>lmP). Loaded on demand via its commands; the build step downloads
-  -- a prebuilt binary so no node toolchain is required.
+  -- (<leader>lmP). The build step downloads a prebuilt binary so no node
+  -- toolchain is required.
   {
     "iamcco/markdown-preview.nvim",
+    -- The plugin defines its commands per buffer when a markdown file is opened
+    ft = "markdown",
     cmd = { "MarkdownPreview", "MarkdownPreviewStop", "MarkdownPreviewToggle" },
     build = function()
       require("lazy").load({ plugins = { "markdown-preview.nvim" } })
@@ -1480,6 +1787,17 @@ require("lazy").setup({
     "numToStr/Comment.nvim",
     event = "VeryLazy",
     config = function()
+      -- Comment.nvim expects vim.treesitter.get_parser() to throw when there is no parser. It
+      -- returns nil since Neovim 0.12, which made gcc fail in every such filetype.
+      local ft = require("Comment.ft")
+      local calculate = ft.calculate
+      ft.calculate = function(ctx)
+        if not vim.treesitter.get_parser(0, nil, { error = false }) then
+          return ft.get(vim.bo.filetype, ctx.ctype)
+        end
+        return calculate(ctx)
+      end
+
       require("Comment").setup({
         padding = true,
         sticky = true,
@@ -1495,7 +1813,7 @@ require("lazy").setup({
   {
     "michaelb/sniprun",
     build = "sh install.sh",
-    lazy = false, -- Preload binary for instant first-run
+    cmd = { "SnipRun", "SnipInfo", "SnipReset", "SnipClose", "SnipReplMemoryClean" },
     keys = {
       {
         "<leader>cr",
@@ -1513,7 +1831,6 @@ require("lazy").setup({
     },
     config = function(_, opts)
       require("sniprun").setup(opts)
-      require("sniprun").start()
       -- Ensure highlights stand out from code (must survive colorscheme changes)
       local function set_sniprun_hl()
         vim.api.nvim_set_hl(
@@ -1539,9 +1856,6 @@ require("lazy").setup({
     opts = {
       -- VirtualText: inline short results; LongTempFloatingWindow: popup for multiline (tracebacks)
       display = { "VirtualText", "LongTempFloatingWindow" },
-      display_options = {
-        virtual_text_timeout = 0, -- Don't auto-hide output
-      },
       show_no_output = { "Classic" },
       borders = "rounded",
       -- Use Python3_original (runs as file, so __name__ == "__main__" works)
@@ -1558,23 +1872,13 @@ require("lazy").setup({
       },
     },
   },
+
+  work_specs,
 }, {
   -- Lazy.nvim options
+  lockfile = lockfile,
   defaults = {
     lazy = false, -- Default to not lazy for now, until all plugins are properly configured
-    -- Skip UI plugins in headless mode
-    cond = function(plugin)
-      if #vim.api.nvim_list_uis() == 0 then
-        -- Skip UI-specific plugins in headless mode
-        local skip_patterns = { "dressing", "noice", "notify", "dashboard", "alpha" }
-        for _, pattern in ipairs(skip_patterns) do
-          if plugin.name and plugin.name:match(pattern) then
-            return false
-          end
-        end
-      end
-      return true
-    end,
   },
   -- Headless mode configuration for CI
   headless = {
@@ -1605,9 +1909,10 @@ require("lazy").setup({
       task = "📌",
     },
   },
+  -- Nothing here shows its result, and it would hold up the UI and fetch every plugin hourly.
+  -- :Lazy check looks for updates on demand.
   checker = {
-    enabled = true,
-    notify = false,
+    enabled = false,
   },
   change_detection = {
     notify = false, -- Don't notify about config changes
@@ -1621,13 +1926,12 @@ require("lazy").setup({
       reset = true,
       disabled_plugins = {
         "gzip",
-        "matchit",
         -- "matchparen", -- Re-enable for bracket matching
         "netrwPlugin",
         "tarPlugin",
-        "tohtml",
         "tutor",
-        "zipPlugin",
+        "zip",
+        "zipPlugin", -- the name of zip before Neovim 0.13
       },
     },
   },
