@@ -32,10 +32,12 @@ echo "$1" >>"$STUB_LOG"
 if [ "$STUB_MODE" = hang ]; then exec sleep 30; fi
 while [ -n "$STUB_GATE" ] && [ ! -e "$STUB_GATE" ]; do sleep 0.02; done
 case "$STUB_MODE" in
-  noop) ;;
+  noop) exit ;;
   fail) echo "stub error" >&2; exit 3 ;;
-  *) sed 's/ *= */ = /' "$1" >"$1.tmp" && mv "$1.tmp" "$1" ;;
 esac
+sed 's/ *= */ = /' "$1" >"$1.tmp" && mv "$1.tmp" "$1"
+if [ "$STUB_MODE" = partial ]; then exit 1; fi
+if [ "$STUB_MODE" = partial-hang ]; then exec sleep 30; fi
 SH
 chmod +x "$STUB_ROOT/src/scripts/fixy"
 
@@ -115,11 +117,12 @@ vim.cmd("qa!")
 LUA
 
 # Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
+# Arguments go to nvim.
 probe() {
   local case_dir
   case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
   cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE \
+  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE "$@" \
     -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
   REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
 }
@@ -336,6 +339,45 @@ return text() .. " " .. table.concat(notices, "; ")
 LUA
   assert_equals "$REPLY" \
     "a=1 Fixy error: stub error; Fixy formatting failed (exit code: 3)"
+}
+
+# fixy goes on after a step that fails, and exits 1 when the other steps have changed the file.
+test_a_failed_format_still_shows_what_changed_on_disk() {
+  probe <<'LUA'
+vim.env.STUB_MODE = "partial"
+edit("f", { "a=1" })
+fixy.format_buffer()
+wait_idle()
+return ("%s modified=%s undo=%s; %s"):format(
+  text(), vim.bo.modified, undo(), table.concat(notices, "; "))
+LUA
+  assert_equals "$REPLY" "a = 1 modified=false undo=a=1; Fixy formatting failed (exit code: 1)"
+}
+
+# From 0.13 on Neovim watches the file and would reload it before the timeout; 0.12 does not.
+test_a_format_that_timed_out_still_shows_what_changed_on_disk() {
+  probe --cmd "let g:loaded_autoread = 1" <<'LUA'
+vim.env.STUB_MODE = "partial-hang"
+fixy.setup({ timeout = 1000 })
+edit("f", { "a=1" })
+fixy.format_buffer()
+wait_idle()
+return ("%s disk=%s; %s"):format(text(), disk("f"), table.concat(notices, "; "))
+LUA
+  assert_equals "$REPLY" "a = 1 disk=a = 1; Fixy formatting timed out"
+}
+
+test_text_typed_during_a_failed_format_survives() {
+  probe <<'LUA'
+vim.env.STUB_MODE = "partial"
+local buf = edit("f", { "a=1" })
+format_gated()
+append("typed")
+open_gate()
+wait_idle(buf)
+return ("%s modified=%s notices=%d"):format(text(), vim.bo.modified, #notices)
+LUA
+  assert_equals "$REPLY" "a=1|typed modified=true notices=2"
 }
 
 test_a_timeout_is_reported_once() {

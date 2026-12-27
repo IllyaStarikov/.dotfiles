@@ -105,7 +105,23 @@ for line in io.lines(source) do
 end
 local jumps = ("%d,%d"):format(line_after("]c", 1), line_after("[c", 20))
 
+-- Type the leader and "hs" over a selection, first in Select mode and then in Visual mode.
+vim.api.nvim_win_set_cursor(0, { 1, 0 })
+vim.api.nvim_feedkeys(vim.keycode("gh<leader>hs<Esc>"), "xt", false)
+local typed = vim.fn.getline(1)
+vim.cmd("silent undo")
+vim.api.nvim_feedkeys(vim.keycode("5GV<leader>hs"), "xt", false)
+vim.wait(5000, function()
+  return #(gitsigns.get_hunks() or {}) == 1
+end, 10)
+local unstaged = {}
+for _, hunk in ipairs(gitsigns.get_hunks() or {}) do
+  table.insert(unstaged, hunk.added.start)
+end
+
 vim.fn.writefile({
+  "typed=[" .. typed .. "]",
+  "unstaged=[" .. table.concat(unstaged, " ") .. "]",
   "jumps=" .. jumps,
   "attached=" .. tostring(attached),
   "tb=" .. tostring(vim.fn.maparg("<leader>tb", "n", false, true).desc),
@@ -134,6 +150,15 @@ test_blame_toggle_mapping() {
 
 test_hunk_jumps_work_without_the_deprecated_functions() {
   assert_contains "$RESULT" "jumps=5,15"
+}
+
+# A snippet placeholder is a Select mode selection, where typed text has to replace it.
+test_typing_over_a_placeholder_is_not_a_mapping() {
+  assert_contains "$RESULT" "typed=[ hs]"
+}
+
+test_a_visual_selection_can_be_staged() {
+  assert_contains "$RESULT" "unstaged=[15]"
 }
 
 test_every_mapping_has_a_description() {

@@ -47,15 +47,13 @@ vim.o.swapfile = false
 vim.opt.rtp:prepend(vim.env.PLUGIN_ROOT .. "/nvim-lspconfig")
 vim.cmd.cd(vim.env.CASE_DIR)
 
-mason_setups = 0
-package.preload["mason"] = function()
-  return {
-    setup = function()
-      mason_setups = mason_setups + 1
-    end,
-  }
+mason_modules = {} -- which modules of Mason lsp.lua loads
+for _, name in ipairs({ "mason", "mason-lspconfig", "mason-registry" }) do
+  package.preload[name] = function()
+    table.insert(mason_modules, name)
+    return { setup = function() end }
+  end
 end
-package.preload["mason-lspconfig"] = package.preload["mason"]
 package.preload["logging"] = function()
   return dofile(vim.env.DOTFILES_DIR .. "/src/neovim/logging.lua")
 end
@@ -107,7 +105,8 @@ function fake_server(name)
   end
 end
 
-dofile(vim.env.DOTFILES_DIR .. "/src/neovim/lsp.lua").setup()
+lsp = dofile(vim.env.DOTFILES_DIR .. "/src/neovim/lsp.lua")
+lsp.setup()
 for _, path in ipairs(vim.api.nvim_get_runtime_file("lsp/*.lua", true)) do
   local name = vim.fn.fnamemodify(path, ":t:r")
   if vim.lsp.is_enabled(name) then
@@ -194,6 +193,35 @@ probe() {
   REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
 }
 
+# plugins.lua loads Mason after startup, where it does not hold up the first screen.
+test_setup_does_not_load_mason() {
+  probe <<'LUA'
+return table.concat(mason_modules, " ")
+LUA
+  assert_equals "$REPLY" "" "Mason modules that setup() loads"
+}
+
+# Xcode brings sourcekit, and solargraph comes from the gems of the project's Ruby.
+test_mason_installs_every_other_server_that_is_enabled() {
+  probe <<'LUA'
+local wanted = { solargraph = true, sourcekit = vim.lsp.is_enabled("sourcekit") or nil }
+for _, name in ipairs(lsp.mason_servers) do
+  wanted[name] = true
+end
+local wrong = {}
+for _, path in ipairs(vim.api.nvim_get_runtime_file("lsp/*.lua", true)) do
+  local name = vim.fn.fnamemodify(path, ":t:r")
+  if vim.lsp.is_enabled(name) ~= (wanted[name] or false) then
+    table.insert(wrong, name)
+  end
+  wanted[name] = nil
+end
+return ("wrong: %s, unknown: %s"):format(
+  table.concat(wrong, " "), table.concat(vim.tbl_keys(wanted), " "))
+LUA
+  assert_equals "$REPLY" "wrong: , unknown: "
+}
+
 # nvim-lspconfig gives the first four an on_attach of their own; lua_ls has none.
 test_every_server_gets_the_mappings() {
   probe <<'LUA'
@@ -252,6 +280,18 @@ local marksman = open("a.md", "marksman").server_capabilities.semanticTokensProv
 return ("clangd=%s marksman=%s"):format(clangd ~= nil, marksman ~= nil)
 LUA
   assert_equals "$REPLY" "clangd=true marksman=false"
+}
+
+test_inlay_hints_are_off_until_they_are_turned_on() {
+  probe <<'LUA'
+capabilities = { clangd = { inlayHintProvider = true }, lua_ls = { inlayHintProvider = true } }
+open("a.c", "clangd")
+local before = vim.lsp.inlay_hint.is_enabled({ bufnr = 0 })
+vim.lsp.inlay_hint.enable(true)
+open("a.lua", "lua_ls")
+return ("before=%s after=%s"):format(before, vim.lsp.inlay_hint.is_enabled({ bufnr = 0 }))
+LUA
+  assert_equals "$REPLY" "before=false after=true"
 }
 
 # Plugins run clients of their own, in buffers whose mappings they own too.
@@ -428,7 +468,8 @@ LUA
   assert_equals "$REPLY" "3:warning"
 }
 
-# The home directory holds links to the global pyproject.toml and .clang-format.
+# The home directory can hold a link to the global pyproject.toml that an older setup made, and it
+# holds one to the global .clang-format.
 test_pyright_root_is_the_python_project() {
   probe <<'LUA'
 local home = vim.uv.fs_realpath(vim.env.HOME)
@@ -637,8 +678,8 @@ LUA
   assert_equals "$REPLY" "a.m=clangd a.mm=clangd swift root=app"
 }
 
-# Prints "clangd=<enabled> mason=<set up> flag=<work_lsp_override>; <warnings>" for a work machine
-# whose lsp-override.lua is $1.
+# Prints "clangd=<enabled> flag=<work_lsp_override>; <warnings>" for a work machine whose
+# lsp-override.lua is $1. plugins.lua leaves Mason out on a machine that keeps the flag.
 probe_override() {
   OVERRIDE="$1" probe <<'LUA'
 local warnings = {}
@@ -646,9 +687,8 @@ for _, message in ipairs(notifications) do
   -- Drop the path and line that Lua puts before an error message
   table.insert(warnings, (message:gsub("%S+:%d+: ", "")))
 end
-return ("clangd=%s mason=%s flag=%s; %s"):format(
+return ("clangd=%s flag=%s; %s"):format(
   vim.lsp.is_enabled("clangd"),
-  mason_setups > 0,
   vim.g.work_lsp_override,
   table.concat(warnings, ", ")
 )
@@ -657,22 +697,22 @@ LUA
 
 test_a_work_config_that_takes_over_leaves_out_the_standard_servers() {
   probe_override 'return { setup = function() return true end }'
-  assert_equals "$REPLY" "clangd=false mason=false flag=true; "
+  assert_equals "$REPLY" "clangd=false flag=true; "
 }
 
 test_the_standard_servers_start_when_the_work_config_declines() {
   probe_override 'return { setup = function() return nil end }'
-  assert_equals "$REPLY" "clangd=true mason=true flag=nil; "
+  assert_equals "$REPLY" "clangd=true flag=nil; "
 }
 
 test_the_standard_servers_start_when_the_work_config_fails() {
   probe_override 'return { setup = function() error("boom") end }'
-  assert_equals "$REPLY" "clangd=true mason=true flag=nil; LSP override error: boom"
+  assert_equals "$REPLY" "clangd=true flag=nil; LSP override error: boom"
 }
 
 test_the_standard_servers_start_when_the_work_config_does_not_load() {
   probe_override 'error("boom")'
-  assert_equals "$REPLY" "clangd=true mason=true flag=nil; Failed to load override: boom"
+  assert_equals "$REPLY" "clangd=true flag=nil; Failed to load override: boom"
 }
 
 run_test_functions

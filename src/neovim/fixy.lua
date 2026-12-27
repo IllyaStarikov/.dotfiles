@@ -135,7 +135,7 @@ function M.format_buffer()
     end,
   })
 
-  -- Bring the buffer up to date with the formatted file
+  -- Bring the buffer up to date with the file that fixy worked on
   local function apply()
     if not vim.api.nvim_buf_is_loaded(bufnr) then
       return
@@ -148,11 +148,11 @@ function M.format_buffer()
         vim.notify("Formatted with fixy", vim.log.levels.INFO)
       end
     elseif content_changed then
-      -- The buffer has edits that the formatted file lacks. Keep it, and mark it modified so
+      -- The buffer has edits that the file lacks. Keep it, and mark it modified so
       -- that 'autoread' does not replace it either.
       vim.bo[bufnr].modified = true
       vim.notify(
-        "Formatted the file on disk, but the buffer has newer edits and was left alone",
+        "Fixy changed the file on disk, but the buffer has newer edits and was left alone",
         vim.log.levels.WARN
       )
     end
@@ -162,14 +162,14 @@ function M.format_buffer()
   local job_id = vim.fn.jobstart({ config.cmd, filepath }, {
     on_exit = function(_, exit_code, _)
       vim.schedule(function()
+        -- Also after a failure or a timeout: the steps before it may have changed the file.
+        local ok, err = pcall(apply)
+        if not ok then
+          vim.notify("Fixy: " .. tostring(err), vim.log.levels.ERROR)
+        end
         if timed_out then
           debug_log("Stopped the timed out format for buffer " .. bufnr)
-        elseif exit_code == 0 then
-          local ok, err = pcall(apply)
-          if not ok then
-            vim.notify("Fixy: " .. tostring(err), vim.log.levels.ERROR)
-          end
-        else
+        elseif exit_code ~= 0 then
           debug_log("Fixy formatting failed with exit code: " .. exit_code)
           if config.notify_on_error then
             vim.notify(
@@ -243,16 +243,6 @@ function M.disable_auto()
   config.enabled = false
   -- Always show disable notifications (user action)
   vim.notify("Fixy auto-format disabled", vim.log.levels.INFO)
-end
-
--- Get current status
-function M.status()
-  return config.enabled
-end
-
--- Get debug status
-function M.debug_status()
-  return config.debug
 end
 
 -- Toggle debug mode

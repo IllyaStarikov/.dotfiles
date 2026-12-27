@@ -2,9 +2,9 @@
 -- lsp.lua - Language Server Protocol configuration
 --
 -- DESCRIPTION:
---   Configures LSP servers for various programming languages. Integrates with
---   blink.cmp for completion and Mason for server management. Supports work-
---   specific overrides for Google and Garmin environments.
+--   Configures LSP servers for various programming languages and lists the ones
+--   that Mason installs. Integrates with blink.cmp for completion. Supports
+--   work-specific overrides for Google and Garmin environments.
 --
 -- SERVERS:
 --   Python:     pyright
@@ -17,7 +17,7 @@
 --   And more...
 --
 -- FEATURES:
---   - Automatic server installation via Mason
+--   - Automatic server installation via Mason (set up in plugins.lua)
 --   - Work-specific override support
 --   - Blink.cmp completion integration
 --   - Consistent keybindings across servers
@@ -98,58 +98,6 @@ local function setup_lsp()
 
   -- Use native vim.lsp.config API (Neovim 0.11+)
   -- nvim-lspconfig still provides default configs in lsp/ directory
-
-  -- 1. Setup Mason for LSP management
-  require("mason").setup({
-    ui = {
-      border = "rounded",
-      icons = {
-        package_installed = "✓",
-        package_pending = "➜",
-        package_uninstalled = "✗",
-      },
-    },
-  })
-
-  require("mason-lspconfig").setup({
-    -- Ensure these servers are installed
-    -- Note: sourcekit (Swift) must be installed via Xcode, not Mason
-    -- Note: solargraph (Ruby) may fail if system Ruby is too old
-    ensure_installed = {
-      -- keep-sorted start
-      "bashls", -- Bash/Shell
-      "clangd", -- C/C++
-      "cmake", -- CMake
-      "cssls", -- CSS
-      "dockerls", -- Docker
-      "emmet_ls", -- Emmet for HTML/CSS
-      "gopls", -- Go
-      "harper_ls", -- Grammar/style for prose (markdown, git commits)
-      "html", -- HTML
-      "jsonls", -- JSON
-      "lemminx", -- XML
-      "lua_ls", -- Lua
-      "marksman", -- Markdown
-      "perlnavigator", -- Perl
-      "pyright", -- Python
-      "rust_analyzer", -- Rust
-      -- "solargraph", -- Ruby (commented out - install via gem install solargraph instead)
-      -- sourcekit removed - not available in Mason, configured separately below
-      "taplo", -- TOML
-      "texlab", -- LaTeX
-      "ts_ls", -- TypeScript/JavaScript
-      "yamlls", -- YAML
-      "zls", -- Zig (can be used for assembly)
-      -- keep-sorted end
-    },
-    -- Disable automatic server setup to prevent duplicates.
-    -- (v2 of mason-lspconfig only knows ensure_installed and
-    -- automatic_enable; the old automatic_installation/handlers keys
-    -- were removed.)
-    automatic_enable = false,
-  })
-
-  -- 2. LSP server configurations (using native vim.lsp.config API)
 
   -- Configure diagnostics with virtual text (inline error messages)
   -- Only configure once to prevent duplicates
@@ -275,15 +223,6 @@ local function setup_lsp()
       client.server_capabilities.semanticTokensProvider = nil
     end
 
-    -- Configure inlay hints if supported
-    if vim.lsp.inlay_hint and client:supports_method("textDocument/inlayHint") then
-      pcall(function()
-        -- Disable inlay hints by default
-        -- Parameters: enable(boolean, filter_table)
-        vim.lsp.inlay_hint.enable(false, { bufnr = bufnr })
-      end)
-    end
-
     -- Enable document highlight on cursor hold
     if client.server_capabilities.documentHighlightProvider then
       local group = vim.api.nvim_create_augroup("lsp_document_highlight", { clear = false })
@@ -351,8 +290,8 @@ local function setup_lsp()
   -- Enable language servers only if they exist
   local servers = {
     pyright = {
-      -- The nearest Python project, else the repository. Never the home directory: it holds a
-      -- link to the global pyproject.toml. A list in root_markers cannot leave a directory out.
+      -- The nearest Python project, else the repository. Never the home directory: older setups
+      -- linked a pyproject.toml into it. A list in root_markers cannot leave a directory out.
       root_dir = function(bufnr, on_dir)
         local home = vim.uv.fs_realpath(vim.env.HOME)
         for _, markers in ipairs({
@@ -702,6 +641,36 @@ local M = {}
 
 -- Export setup function
 M.setup = setup_lsp
+
+-- The servers that Mason installs, by their nvim-lspconfig names. plugins.lua passes the list to
+-- mason-lspconfig once Neovim has started; loading Mason here would slow down every start.
+-- Two are left out: sourcekit (Swift) comes with Xcode, and solargraph (Ruby) is installed with
+-- "gem install solargraph", because Mason may fail to build it with an old system Ruby.
+M.mason_servers = {
+  -- keep-sorted start
+  "bashls", -- Bash/Shell
+  "clangd", -- C/C++
+  "cmake", -- CMake
+  "cssls", -- CSS
+  "dockerls", -- Docker
+  "emmet_ls", -- Emmet for HTML/CSS
+  "gopls", -- Go
+  "harper_ls", -- Grammar/style for prose (markdown, git commits)
+  "html", -- HTML
+  "jsonls", -- JSON
+  "lemminx", -- XML
+  "lua_ls", -- Lua
+  "marksman", -- Markdown
+  "perlnavigator", -- Perl
+  "pyright", -- Python
+  "rust_analyzer", -- Rust
+  "taplo", -- TOML
+  "texlab", -- LaTeX
+  "ts_ls", -- TypeScript/JavaScript
+  "yamlls", -- YAML
+  "zls", -- Zig (can be used for assembly)
+  -- keep-sorted end
+}
 
 -- Don't setup LSP immediately - let init.lua handle it after plugins are loaded
 -- setup_lsp()

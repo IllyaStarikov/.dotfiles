@@ -59,9 +59,9 @@ function M.setup()
         return "<Ignore>"
       end, { expr = true, desc = "Previous hunk" })
 
-      -- Actions
-      map({ "n", "v" }, "<leader>hs", ":Gitsigns stage_hunk<CR>", { desc = "Stage hunk" })
-      map({ "n", "v" }, "<leader>hr", ":Gitsigns reset_hunk<CR>", { desc = "Reset hunk" })
+      -- Actions. Not mode "v": it covers Select mode, where a typed space replaces the selection.
+      map({ "n", "x" }, "<leader>hs", ":Gitsigns stage_hunk<CR>", { desc = "Stage hunk" })
+      map({ "n", "x" }, "<leader>hr", ":Gitsigns reset_hunk<CR>", { desc = "Reset hunk" })
       map("n", "<leader>hS", gs.stage_buffer, { desc = "Stage buffer" })
       -- gitsigns v1+: `stage_hunk` now toggles, replacing `undo_stage_hunk`.
       map("n", "<leader>hu", gs.stage_hunk, { desc = "Unstage hunk" })
