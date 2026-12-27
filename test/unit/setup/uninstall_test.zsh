@@ -20,7 +20,7 @@ mkdir -p "$REPO"
 cp -R "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$REPO/"
 
 # The scripts must load the copied library, not the checkout's.
-unset DOTFILES XDG_CONFIG_HOME XDG_CACHE_HOME
+unset DOTFILES XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
 export DOTFILES_SKIP_THEME_CACHE=1
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
@@ -396,10 +396,11 @@ write_generated_files() {
   local file
   GENERATED=("$HOME"/.config/{starship.toml,alacritty/theme.toml,tmux/theme.conf}
     "$HOME/.config/theme/current-theme.sh" "$HOME"/.cache/{theme,zsh,nvim/colors}
+    "$HOME/.local/state/dotfiles"
     "$HOME"/.dotfiles-{cleanup,theme}-backups "$HOME/.dotfiles-setup-20260101_000000.log")
   for file in "$GENERATED[@]"; do
     case "$file" in
-      *.cache/* | *-backups) write_file "$file/content" "generated" ;;
+      *.cache/* | *-backups | */state/dotfiles) write_file "$file/content" "generated" ;;
       */current-theme.sh) write_file "$file" 'export MACOS_THEME="tokyonight_moon"' ;;
       *) write_file "$file" $'# Colors\n# Generated from template - do not edit directly' ;;
     esac
@@ -426,7 +427,7 @@ test_nothing_is_said_when_nothing_was_generated() {
   assert_not_contains "$(run_uninstall "$REPO")" "Left in place"
 }
 
-# One log for each run of install.sh adds up.
+# Older versions of install.sh left one log in the home directory for each run.
 test_many_setup_logs_take_one_line() {
   new_home
   write_file "$HOME/.dotfiles-setup-20260101_000000.log" "log"
@@ -443,7 +444,8 @@ test_purge_deletes_only_generated_files() {
   new_home
   write_generated_files
   local -a kept=("$HOME/.dotfiles.backups/20260101_000000/.zshrc" "$HOME/.config/tmux/mine.conf"
-    "$HOME/.config/alacritty/alacritty.toml" "$HOME/.cache/nvim/luac/x" "$HOME/.zcompdump")
+    "$HOME/.config/alacritty/alacritty.toml" "$HOME/.cache/nvim/luac/x" "$HOME/.zcompdump"
+    "$HOME/.local/state/nvim/shada/main.shada")
   local file output before
   for file in "$kept[@]"; do write_file "$file" "mine"; done
 
@@ -460,6 +462,33 @@ test_purge_deletes_only_generated_files() {
   done
   for file in "$kept[@]"; do assert_file_exists "$file"; done
   assert_not_contains "$output" "Left in place"
+}
+
+test_purge_follows_xdg_state_home() {
+  new_home
+  local -x XDG_STATE_HOME="$HOME/state"
+  local log="$XDG_STATE_HOME/dotfiles/setup-20260101_000000.log"
+  write_file "$log" "log"
+  assert_contains "$(run_uninstall "$REPO")" "$XDG_STATE_HOME/dotfiles"
+  assert_file_exists "$log"
+  run_uninstall "$REPO" --purge >/dev/null
+  [[ ! -e "$XDG_STATE_HOME/dotfiles" ]] || fail "the logs are still there"
+}
+
+# The directory of the logs has a name that people also give to the repository, and --purge
+# does not look for unsaved work.
+test_purge_keeps_a_repo_in_the_place_of_the_logs() {
+  local place
+  for place in dotfiles dotfiles/checkout; do
+    new_home
+    local repo="$HOME/.local/state/$place"
+    mkdir -p "$repo/src"
+    cp -R "$REPO/src/setup" "$REPO/src/lib" "$repo/src/"
+    assert_not_contains "$(run_uninstall "$repo" --purge --dry-run)" "Would delete" "$place"
+    run_uninstall "$repo" --purge >/dev/null
+    assert_success $? "$place"
+    assert_file_exists "$repo/src/setup/uninstall.sh" "$place was deleted"
+  done
 }
 
 # Files with the same names that the theme switcher did not write.

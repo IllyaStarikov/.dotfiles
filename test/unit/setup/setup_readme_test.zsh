@@ -78,6 +78,29 @@ test_documented_links_and_backup_directory() {
     "~/${saved[1]:h:h:t}" "backup directories in the README"
 }
 
+test_log_directory_and_its_limit_are_as_documented() {
+  local text dir limit
+  text="$(section install.sh | tr '\n' ' ')"
+  dir="$(print -r -- "$text" | sed -nE 's/.* a log to `~\/([^`]+)\/`.*/\1/p')"
+  limit="$(print -r -- "$text" | sed -nE 's/.* keeps the last ([0-9]+).*/\1/p')"
+  assert_not_empty "$dir" "the README should name the directory of the logs" || return
+  assert_not_empty "$limit" "the README should say how many logs are kept" || return
+
+  new_sandbox
+  mkdir -p "$SB_HOME/$dir"
+  touch "$SB_HOME/$dir"/setup-20200101_0000{10..40}.log
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "Log file: $SB_HOME/$dir/setup-"
+  local -a logs=("$SB_HOME/$dir"/*(DN))
+  assert_equals "${#logs[@]}" "$limit" "logs that are kept"
+
+  # The README says that the uninstaller knows the logs.
+  in_sandbox zsh -f "$SB_REPO/src/setup/uninstall.sh" --purge
+  assert_equals "$RC" 0 "$OUT_END"
+  [[ ! -e "$SB_HOME/$dir" ]] || fail "uninstall.sh --purge left the logs"
+}
+
 test_core_on_macos_is_as_documented() {
   local documented tool
   new_sandbox
@@ -141,6 +164,27 @@ test_work_machine_time_limits_are_as_documented() {
   assert_equals "$(calls | grep '^timeout .* install ')" \
     "$(printf "timeout $(( limit * 60 )) brew install %s\n" git coreutils)" \
     "the limit for each core package"
+}
+
+test_python_on_a_work_mac_is_as_documented() {
+  local pypy python link
+  prose_of 'Work Machine Detection' \
+    | sed -nE 's/.* installs PyPy as `([^`]+)`.* leaves `([^`]+)` alone.*/\1 \2/p' \
+    | read -r pypy python
+  assert_not_empty "$python" "the README should say what happens to Python" || return
+  new_sandbox
+  fake "$python"
+  fake brew "case \"\$*\" in
+    --prefix) echo /opt/homebrew ;;
+    'install $pypy') ln -s true '$SANDBOX/bin/$pypy' ;;
+  esac"
+  fake true
+  mkdir -p "$SB_HOME/.local/bin"
+  run_install_code macos full 'IS_WORK_MACHINE=true; setup_python'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "PyPy3 is installed as $pypy"
+  link="$SB_HOME/.local/bin/$python"
+  [[ ! -e "$link" && ! -L "$link" ]] || fail "$python was replaced by PyPy"
 }
 
 test_oldest_neovim_on_linux_is_as_documented() {

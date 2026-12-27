@@ -27,9 +27,9 @@ Automated installation system for dotfiles across macOS and Linux.
 
 ### install.sh
 
-Main installation script with platform detection. It writes a log to
-`~/.dotfiles-setup-<timestamp>.log`. A package that fails to install does not stop it: the end of
-the output names everything that failed, and the log has the reasons.
+Main installation script with platform detection. It writes a log to `~/.local/state/dotfiles/`
+(below `$XDG_STATE_HOME` if that is set) and keeps the last 10. A package that fails to install does
+not stop it: the end of the output names everything that failed, and the log has the reasons.
 
 **Options:**
 
@@ -40,7 +40,7 @@ the output names everything that failed, and the log has the reasons.
   dry run
 - `--skip-brew` - Skip Homebrew (work machines)
 - `--force-brew` - Cancel an earlier `--skip-brew`
-- `--verbose` - Detailed output
+- `--verbose` - Trace every command
 
 **Platforms:**
 
@@ -134,11 +134,15 @@ theme backups.
 ## Packages Installed
 
 A full install takes its package lists from [`config/packages.json`](../../config/packages.json),
-with one list for each group of Homebrew packages and one for each Linux package manager. On Linux
-it also installs Starship, lazygit, Alacritty, WezTerm, Rust, the tree-sitter CLI and fnm. If the
-packaged Neovim is older than 0.12, it adds the official release in `~/.local/opt` and links it as
-`~/.local/bin/nvim`. If the distribution has no gitleaks that is new enough for the pre-commit hook,
-it adds one in `~/.local/bin`. Fonts are installed on macOS only.
+with one list for each group of Homebrew packages and one for each Linux package manager. To leave a
+package out, delete it there. `jq` reads the file, so the installer gets it first where it is
+missing, and stops if the lists cannot be read. On a Mac with neither Homebrew nor `jq` it asks you
+to install [Homebrew](https://brew.sh) yourself.
+
+On Linux it also installs Starship, lazygit, Alacritty, WezTerm, Rust, the tree-sitter CLI and fnm.
+If the packaged Neovim is older than 0.12, it adds the official release in `~/.local/opt` and links
+it as `~/.local/bin/nvim`. If the distribution has no gitleaks that is new enough for the pre-commit
+hook, it adds one in `~/.local/bin`. Fonts are installed on macOS only.
 
 `--core` skips the language tools, Neovim plugins, macOS settings and git hooks, and installs fewer
 packages:
@@ -150,9 +154,10 @@ packages:
 
 `install.sh` asks `.dotfiles.private/bin/check-machine` which kind of machine this is. On a work
 machine Homebrew may take 30 seconds to update itself and 10 minutes for each core package with its
-dependencies ([`config/timeouts.json`](../../config/timeouts.json)), and Python is PyPy instead of
-being compiled. Homebrew is still used there unless you add `--skip-brew`. Work configs come from
-`.dotfiles.private/bin/setup`, which you run yourself afterwards.
+dependencies ([`config/timeouts.json`](../../config/timeouts.json)). On a work Mac it does not
+compile Python: it installs PyPy as `pypy3` and leaves `python3` alone. Homebrew is still used there
+unless you add `--skip-brew`. Work configs come from `.dotfiles.private/bin/setup`, which you run
+yourself afterwards.
 
 ## Safety Features
 

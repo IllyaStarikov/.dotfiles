@@ -46,7 +46,8 @@
 #              ~/.config/tmux/theme.conf if the theme switcher wrote them,
 #              ~/.config/theme/current-theme.sh, ~/.dotfiles-theme-backups
 #   Caches:    ~/.cache/theme, ~/.cache/zsh, ~/.cache/nvim/colors
-#   Setup:     ~/.dotfiles-setup-*.log, ~/.dotfiles-cleanup-backups
+#   Setup:     ~/.local/state/dotfiles (logs of install.sh), and from older versions
+#              ~/.dotfiles-setup-*.log and ~/.dotfiles-cleanup-backups
 #
 # SAFETY:
 #   - Only removes symlinks pointing to dotfiles repository
@@ -164,6 +165,7 @@ remove_remaining_links() {
 find_generated_files() {
   local config="${XDG_CONFIG_HOME:-$HOME/.config}"
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  local state="${XDG_STATE_HOME:-$HOME/.local/state}"
   local file
   local -a found=()
 
@@ -174,15 +176,18 @@ find_generated_files() {
   found+=(
     "$config/theme/current-theme.sh"
     "$cache"/{theme,zsh,nvim/colors}
+    "$state/dotfiles" # the logs of install.sh
     "$HOME/.dotfiles-theme-backups"
     "$HOME/.dotfiles-cleanup-backups" # made by older versions of update.sh
-    "$HOME"/.dotfiles-setup-*.log(N)
+    "$HOME"/.dotfiles-setup-*.log(N) # made by older versions of install.sh
   )
 
   generated=()
   for file in "$found[@]"; do
-    # A path that leads into the repository is not a separate file.
-    [[ -e "$file" && "${file:A}" != "${DOTFILES_DIR:A}"/* ]] && generated+=("$file")
+    # A path that leads into the repository is not a separate file, and one that holds the
+    # repository is not only generated.
+    [[ -e "$file" && "${file:A}" != "${DOTFILES_DIR:A}"/* \
+      && "${DOTFILES_DIR:A}/" != "${file:A}"/* ]] && generated+=("$file")
   done
 }
 
@@ -203,7 +208,8 @@ delete_generated_files() {
   done
 }
 
-# Name the generated files, with one line for the logs that install.sh piles up.
+# Name the generated files, with one line for the logs that older versions of install.sh
+# piled up.
 print_generated_files() {
   local -a logs=("${(@M)generated:#$HOME/.dotfiles-setup-*.log}")
   local -a lines=("$generated[@]")

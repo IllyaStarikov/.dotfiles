@@ -16,9 +16,6 @@ export XDG_CONFIG_HOME="$HOME/.config"
 export ZDOTDIR="$HOME"
 mkdir -p "$HOME"
 
-# These two still name a schema that is not in the repository.
-readonly KNOWN_MISSING_SCHEMAS=(packages.json urls.json)
-
 command -v jq >/dev/null || skip_file "jq is not installed"
 
 # The code under src/ without comment lines, where the readers of the files are.
@@ -101,7 +98,6 @@ test_every_ignored_path_of_fixy_exists() {
 test_schemas_exist() {
   local file schema
   for file in "$CONFIG"/*.json; do
-    (( ${KNOWN_MISSING_SCHEMAS[(Ie)${file:t}]} )) && continue
     schema="$(jq -r '."$schema" // empty' "$file")"
     [[ -z "$schema" || "$schema" == *://* ]] && continue
     assert_file_exists "$CONFIG/$schema" "the \$schema of ${file:t}"
