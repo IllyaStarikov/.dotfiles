@@ -9,6 +9,7 @@
 # Style guide: https://google.github.io/styleguide/shellguide.html
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
 if ! command -v nvim &>/dev/null; then
   echo "Skipped: nvim is not installed"
@@ -39,21 +40,10 @@ print '#!/bin/sh\nexit 7' >"$SANDBOX/no_network/curl"
 chmod +x "$SANDBOX/no_network/curl"
 export PATH="$SANDBOX/no_network:$PATH"
 
-# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
-# would download the right one into its directory, and note in the file version that it did.
+# The matcher in this copy belongs to another release. blink.cmp would download the right one, and
+# note in the file version that it did.
 MATCHER="$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release"
-mkdir -p "$MATCHER"
-touch "$MATCHER"/libblink_cmp_fuzzy.{dylib,so}
-print -n v1.0.0 >"$MATCHER/version"
-# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
-for plugin in "$LAZY_ROOT"/*(-/); do
-  mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
-  links=("$plugin"/*(DN))
-  links=("${(@)links:#*/blink.cmp/target}")
-  if (( ${#links} )); then
-    ln -s "${links[@]}" "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/"
-  fi
-done
+link_nvim_plugins "$LAZY_ROOT" "$XDG_DATA_HOME/nvim/lazy" || exit 1
 
 mkdir -p "$XDG_DATA_HOME/nvim/site"
 for name in parser queries; do
@@ -97,11 +87,7 @@ vim.lsp.enable = nothing
 -- temporary directory is nested deeply.
 vim.loader.enable = nothing
 -- With its other matcher, blink.cmp can write into the installed plugin.
-package.preload["plugins.completion"] = function()
-  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
-  options.fuzzy.implementation = "lua"
-  return options
-end
+dofile(vim.env.TEST_DIR .. "/lib/nvim_offline.lua").use_lua_matcher()
 
 if vim.env.PROBE_MASON == "real" then
   dofile(vim.env.SANDBOX .. "/before_mason.lua")
@@ -171,7 +157,6 @@ vim.cmd("qall!")
 LUA
 
 export SANDBOX
-typeset -A fact
 
 # Runs the Lua on stdin inside the booted configuration and fills `fact` with what it prints.
 # Usage: probe <personal|work|broken> <<'LUA' ... LUA
@@ -189,12 +174,6 @@ probe() {
     test_case "The probe runs to the end"
     fail "${fact[finished]-no result}: $(<"$SANDBOX/stderr")"
   fi
-}
-
-# Usage: expect_fact <description> <key> <value>
-expect_fact() {
-  test_case "$1"
-  assert_equals "${fact[$2]-(not reported)}" "$3" && pass
 }
 
 # =============================================================================
