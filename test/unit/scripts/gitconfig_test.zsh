@@ -44,16 +44,17 @@ test_settings_have_the_intended_values() {
 }
 
 # git ignores a misspelt key without a word. It does not list the keys of delta, nor all of a
-# filter's.
+# filter's. A setting for one URL has the name of the setting for every URL.
 test_git_knows_every_key() {
   local key pattern
   local -a known keys
   known=(${(fL)"$(git help --config)"})
   keys=(${(fL)"$(tracked --name-only --list)"})
   assert_greater_than $#known 100 "git help --config lists too little"
-  known=(${known//<[^>]##>/*})
-  known=("${(M)known[@]:#[a-z]##.*}" 'delta.*' 'filter.*')
+  known=(${${known:#*'.<url>.*'}//<[^>]##>/*})
+  known=("${(M)known[@]:#[a-z]##.*}" 'delta.*' 'filter.*.process' 'filter.*.required')
   for key in ${(u)keys}; do
+    [[ "$key" == (credential|http).*.* ]] && key="${key%%.*}.${key##*.}"
     for pattern in $known; do [[ "$key" == ${~pattern} ]] && continue 2; done
     fail "git has no setting $key"
   done
