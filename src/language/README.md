@@ -21,15 +21,14 @@ Files are symlinked to home directory during setup:
 
 ```bash
 ~/.clang-format
-~/.config/clangd/config.yaml
+~/Library/Preferences/clangd/config.yaml  # On macOS
+~/.config/clangd/config.yaml              # On Linux
 ~/.markdownlintrc
 ~/.ruff.toml
 ~/.isort.cfg
 ~/.config/black     # pyproject.toml; Black ignores one above the repository root
 ~/.latexmkrc
 ```
-
-On macOS clangd reads `~/Library/Preferences/clangd/config.yaml`, not `~/.config/clangd`.
 
 ### LaTeX shell escape
 
@@ -48,7 +47,7 @@ any document can run commands as you. Packages that need it have two ways to opt
 ### With Neovim
 
 - `:Format` runs fixy on the current file; nothing is formatted on save
-- clangd reads its user config (see the macOS path above); clang-tidy is turned off in `lsp.lua`
+- clangd reads its user config (see the paths above); clang-tidy is turned off in `lsp.lua`
 
 ### With fixy script
 

@@ -362,17 +362,26 @@ test_language_readme() {
   done
 }
 
-# A dry run prints every link and makes none.
+# A dry run prints every link and makes none. Some links exist on one system only, and the list
+# marks those with a comment. The list is checked for both systems.
 test_language_readme_links() {
-  local out linked listed
-  out="$(zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" --dry-run 2>&1)"
-  assert_equals "$?" 0 "symlinks.sh --dry-run should succeed: $out"
-  linked="$(print -r -- "$out" | awk -v home="$HOME/" -v configs="$LANGUAGE_DIR/" '
-    sub(/^ *From: +/, "") { ours = index($0, configs) == 1 }
-    sub(/^ *To: +/, "") && ours { print "~/" substr($0, length(home) + 1) }' | sort)"
-  assert_not_empty "$linked" "symlinks.sh should link the configs"
-  listed="$(sed -n 's/^\(~[^ ]*\).*/\1/p' "$LANGUAGE_DIR/README.md" | sort)"
-  assert_equals "$listed" "$linked" "README should list the links that symlinks.sh makes"
+  local system other out linked listed bin="$WORK/uname"
+  mkdir -p "$bin"
+  print -r -- $'#!/bin/sh\necho "$FAKE_SYSTEM"' >"$bin/uname"
+  chmod +x "$bin/uname"
+
+  for system other in Darwin Linux Linux macOS; do
+    out="$(FAKE_SYSTEM="$system" PATH="$bin:$PATH" \
+      zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" --dry-run 2>&1)"
+    assert_equals "$?" 0 "symlinks.sh --dry-run should succeed on $system: $out"
+    linked="$(print -r -- "$out" | awk -v home="$HOME/" -v configs="$LANGUAGE_DIR/" '
+      sub(/^ *From: +/, "") { ours = index($0, configs) == 1 }
+      sub(/^ *To: +/, "") && ours { print "~/" substr($0, length(home) + 1) }' | sort)"
+    assert_not_empty "$linked" "symlinks.sh should link the configs on $system"
+    listed="$(grep -v "# On $other\$" "$LANGUAGE_DIR/README.md" |
+      sed -n 's/^\(~[^ ]*\).*/\1/p' | sort)"
+    assert_equals "$listed" "$linked" "README should list the links that are made on $system"
+  done
 }
 
 run_test_functions
