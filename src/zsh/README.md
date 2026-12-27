@@ -155,8 +155,10 @@ This is the zsh equivalent of vim's `set backspace=indent,eol,start`.
 
 **Completions broken**: Run `rm -rf ~/.zcompdump* && exec zsh`
 
-**Completions of one directory missing**: If `~/.zcompdump-insecure` names it, run
-`chmod go-w` on that directory, then the command above
+**Completions of one directory missing**: `~/.zcompdump-insecure` names the directories that
+zsh does not trust. If others can write to it, run `chmod go-w` on that directory, then the
+command above. If it belongs to another user, such as the account that installed Homebrew,
+that does not help: zsh loads only completions that belong to you or to root.
 
 **Script runs another version than the prompt**: `zshenv` adds a directory to `PATH`
 only when it is missing, so scripts inherit the order that `zshrc` set up. Compare
