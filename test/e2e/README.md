@@ -9,7 +9,8 @@ These tests set up a new system from this repository and check the result.
 1. **System Information** - prints the system, the user and the shell
 2. **Prepare Environment** - makes the scripts executable
 3. **Run Setup Script** - `install.sh --core --skip-brew` succeeds
-4. **Verify Installations** - git, zsh, tmux and nvim are in `PATH`
+4. **Verify Installations** - git, zsh, tmux, nvim, starship, lazygit and gitleaks run.
+   `install.sh` only warns when it could not install one of them
 5. **Verify Symlinks** - `~/.zshrc`, `~/.gitconfig`, `~/.tmux.conf` and `~/.config/nvim` are links
    to the right files in this repository
 6. **Test Shell Configuration** - an interactive zsh starts without errors, has the aliases, and
@@ -25,7 +26,7 @@ These tests set up a new system from this repository and check the result.
 A failure in phase 3, 4 or 5 ends the run, because the later ones depend on them. The others run
 all the same, and the summary at the end counts the failures.
 
-Phases 9 and 10 stop their tests after 10 minutes each. The unit tests need almost 5 in CI.
+Phases 9 and 10 stop their tests after 10 minutes each. The unit tests need 3 to 7 in CI.
 
 Only the `--core` mode of `install.sh` is covered. Nothing runs the full installation, with
 the terminals, Python, Node, Go, Ruby, the Neovim plugins and the git hooks, on a new system:
@@ -70,7 +71,8 @@ docker run --rm --platform linux/amd64 -e CI=true -e E2E_TEST=true dotfiles-test
   (`e2e-tests`)
 - A bare Ubuntu 26.04 container with only `git`, which runs `bootstrap.sh --core` as root
   (`bootstrap`)
-- macOS with all Neovim plugins, only every night and by hand: `test/runner.zsh --stress --e2e`
+- macOS with all Neovim plugins, only every night and by hand: `test/runner.zsh --stress --e2e`,
+  then the tests of fixy, kitty and WezTerm with the formatters and terminals installed
   (`nightly-tests`)
 
 After the setup on macOS and on the bare Ubuntu, the same links as in phase 5 are checked, and

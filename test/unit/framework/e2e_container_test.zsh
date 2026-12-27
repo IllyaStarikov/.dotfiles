@@ -40,6 +40,7 @@ behave() {
 # Create a system on which every phase passes. Sets BOX, BOX_HOME and REPO.
 new_container() {
   local name
+  local -a tools=(tmux nvim starship lazygit gitleaks fd bat)
   BOX="$(mktemp -d "${TEST_TMP_DIR:A}/box.XXXX")"
   BOX_HOME="$BOX/home"
   REPO="$BOX_HOME/.dotfiles"
@@ -51,7 +52,7 @@ new_container() {
 alias gs='git status'" >"$REPO/src/zsh/zshrc"
   touch "$REPO/src/git/gitconfig" "$REPO/src/tmux.conf"
   ln -s "$TIMEOUT" "$BOX/bin/timeout"
-  for name in "$REPO/src/setup/install.sh" "$REPO/test/runner.zsh" "$BOX"/bin/{tmux,nvim,fd,bat}; do
+  for name in "$REPO/src/setup/install.sh" "$REPO/test/runner.zsh" "$BOX/bin/"$^tools; do
     ln -s "$FAKE" "$name"
   done
   behave install.sh "$LINKS"
@@ -127,6 +128,22 @@ test_a_failed_setup_ends_the_run_with_a_summary() {
   behave install.sh 'exit 1'
   expect_failed_phase "Run Setup Script" "Phases Failed: 1" "install.sh"
   assert_not_contains "$OUT" "Verify Installations" "nothing else can work"
+}
+
+# install.sh only warns when it could not install one of these.
+test_every_tool_of_the_setup_has_to_run() {
+  local tool
+  for tool in tmux nvim starship lazygit gitleaks; do
+    new_container
+    behave $tool 'echo "it is broken" >&2; exit 127'
+    expect_failed_phase "Verify Installations" "$tool does not run" "$tool"
+    assert_contains "$OUT" "it is broken" "$tool: the reason"
+  done
+
+  # What an older gitleaks says to the command of the pre-commit hook
+  new_container
+  behave gitleaks 'case "$1" in git) echo "unknown command"; exit 1 ;; esac'
+  expect_failed_phase "Verify Installations" "gitleaks does not run" "an old gitleaks"
 }
 
 test_failed_unit_tests_do_not_stop_the_later_phases() {
@@ -255,12 +272,13 @@ printf '\r\n%s' '$message' >&2"
   done
 
   new_container
-  behave nvim 'exit 1'
+  behave nvim '[ "$1" = --version ]'
   expect_failed_phase "Test Neovim" "does not start" "exit status 1"
 }
 
 # The rest uses the real configuration, which shows that the script accepts what zsh and Neovim
 # really print on a new system: only lazy.nvim is there, because nothing installs the plugins.
+# The prompt comes from the real starship where there is one.
 # Neovim creates files in its data directory, so it gets a copy of lazy.nvim.
 use_real_config() {
   new_container
@@ -268,6 +286,7 @@ use_real_config() {
   mkdir -p "$REPO/src/setup" "$BOX_HOME/.local/share/nvim/lazy"
   cp -R "$DOTFILES_DIR"/src/{zsh,git,neovim,lib,tmux.conf} "$REPO/src/"
   cp -RL "$LAZY_NVIM" "$BOX_HOME/.local/share/nvim/lazy/"
+  (( ! ${+commands[starship]} )) || ln -sf "${commands[starship]}" "$BOX/bin/starship"
   ln -s "$FAKE" "$REPO/src/setup/install.sh"
   behave install.sh "$LINKS
 ln -sfn \"\$DOTFILES_DIR/src/zsh/zshenv\" \"\$HOME/.zshenv\""

@@ -179,8 +179,6 @@ phase_run_setup() {
   print_debug "Running setup.sh with --core --skip-brew flags"
 
   # Run the setup script with core packages only (skip brew)
-  # Also skip Starship in Docker since it requires sudo to install to /usr/local/bin
-  export SKIP_STARSHIP=1
   if ./src/setup/install.sh --core --skip-brew; then
     print_success "Setup script completed"
     return 0
@@ -190,25 +188,30 @@ phase_run_setup() {
   fi
 }
 
+# install.sh ends with 0 when it could not install one of these, and only prints a warning.
 phase_verify_installations() {
-  local tools=(git zsh tmux nvim)
-  local missing=()
+  local check tool output failed=0
+  local -a checks=(
+    "git --version"
+    "zsh --version"
+    "tmux -V"
+    "nvim --version"
+    "starship --version"
+    "lazygit --version"
+    "gitleaks git --help" # what the pre-commit hook runs, and older versions do not have
+  )
 
-  for tool in $tools; do
-    if command -v "$tool" &>/dev/null; then
-      print_success "$tool installed: $(command -v "$tool")"
+  for check in "${checks[@]}"; do
+    tool="${check%% *}"
+    if output="$(${=check} 2>&1 </dev/null)"; then
+      print_success "$tool runs: $(command -v "$tool")"
     else
-      print_error "$tool not found"
-      missing+=("$tool")
+      print_error "$tool does not run: $output"
+      failed=1
     fi
   done
 
-  if [[ ${#missing[@]} -gt 0 ]]; then
-    print_error "Missing tools: ${missing[*]}"
-    return 1
-  fi
-
-  return 0
+  return "$failed"
 }
 
 phase_verify_symlinks() {
@@ -345,7 +348,7 @@ phase_run_functional_tests() {
 }
 
 # Run the tests of a category without a terminal and with a time limit. The limit is for a run
-# that hangs: the unit tests, the longer ones, need almost 5 minutes on a CI machine.
+# that hangs: the unit tests, the longer ones, need several minutes on a CI machine.
 # Usage: run_test_category <unit|functional>
 run_test_category() {
   local category="$1" limit=600 rc=0
