@@ -10,6 +10,7 @@ export TEST_DIR="${TEST_DIR:-${0:A:h}/../..}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
 
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 zmodload zsh/zpty zsh/zselect
 
 describe "Theme isolation: tests leave the live theme alone"
@@ -25,41 +26,44 @@ readonly SUITES=(
   integration/theme_picker_test
 )
 
-# tmux socket paths are limited to ~104 bytes, so keep this one short.
-readonly LIVE_TMUX_DIR="$(mktemp -d /tmp/theme-iso.XXXXXX)"
 typeset -A LIVE_TMUX # suite -> value of $TMUX inside its server
 typeset -A OUTPUT    # suite -> everything it wrote to its terminal
+typeset -a RUNNING   # suites that have not ended yet
 
+# Every suite gets a directory in the sandbox for its live tmux server.
+new_tmux_sandbox
+
+# Closing the terminal of a suite sends HUP to the suite and what it started. A
+# suite then stops its own tmux servers, and the sandbox is there until it has.
 cleanup_live() {
   local suite
-  for suite in "${(@k)LIVE_TMUX}"; do
-    # Name the socket: tmux falls back to /tmp, the live server, once TMUX_TMPDIR is gone.
-    env -u TMUX tmux -S "$LIVE_TMUX_DIR/$(id "$suite")/tmux-$UID/default" kill-server 2>/dev/null
+  owns_tmux_sandbox || return 0
+  for suite in "${RUNNING[@]}"; do
+    zpty -d "$(id "$suite")"
   done
-  rm -rf "$LIVE_TMUX_DIR"
+  RUNNING=()
+  stop_tmux_sandbox 20
 }
 trap cleanup_live EXIT
-# A signal ends the shell without running the EXIT trap unless it is trapped.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # The name of a suite in paths and of its pseudo-terminal
 id() { print -r -- "${SUITES[(Ie)$1]}"; }
 
 live_home() { print -r -- "$TEST_TMP_DIR/live/$(id "$1")"; }
 
+# The value of TMUX_TMPDIR for a suite
+live_tmux_dir() { print -r -- "$TMUX_SANDBOX/$(id "$1")"; }
+
 # Usage: live_tmux <suite> <tmux arguments...>
 live_tmux() {
-  local suite="$1"
+  local socket="$(live_tmux_dir "$1")/tmux-$UID/default"
   shift
-  env -u TMUX TMUX_TMPDIR="$LIVE_TMUX_DIR/$(id "$suite")" tmux "$@"
+  tmux -S "$socket" "$@"
 }
 
 start_live() {
   local suite="$1" home="$(live_home "$1")" file
-  mkdir -p "$home/.config"/{alacritty,kitty,theme,tmux,wezterm} "$home/bin" "$home/tmp" \
-    "$LIVE_TMUX_DIR/$(id "$suite")"
+  mkdir -p "$home/.config"/{alacritty,kitty,theme,tmux,wezterm} "$home/bin" "$home/tmp"
   for file in alacritty/theme.toml kitty/theme.conf theme/current-theme.sh \
     tmux/theme.conf wezterm/theme.lua wezterm/current-theme starship.toml; do
     echo "# the user's theme" >"$home/.config/$file"
@@ -73,6 +77,7 @@ exit 1" >"$home/bin/pgrep"
   chmod +x "$home/bin/pgrep"
   : >"$home/kitty.log"
 
+  mkdir -p -m 700 "$(live_tmux_dir "$suite")/tmux-$UID"
   command -v tmux >/dev/null 2>&1 || return 0
   if live_tmux "$suite" -f /dev/null new-session -d -s live 2>/dev/null; then
     LIVE_TMUX[$suite]="$(live_tmux "$suite" \
@@ -93,24 +98,24 @@ start_suite() {
   local suite="$1" home="$(live_home "$1")"
   zpty -b "$(id "$suite")" "env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME=${(q)home} \
     PATH=${(q)home}/bin:${(q)PATH} TEST_TMP_DIR=${(q)home}/tmp \
-    TMUX=${(q)LIVE_TMUX[$suite]:-} TMUX_TMPDIR=${(q)LIVE_TMUX_DIR}/$(id "$suite") \
+    TMUX=${(q)LIVE_TMUX[$suite]:-} TMUX_TMPDIR=${(q)"$(live_tmux_dir "$suite")"} \
     TEST_DIR=${(q)TEST_DIR:A} DOTFILES_DIR=${(q)DOTFILES_DIR:A} \
     zsh ${(q)TEST_DIR:A}/${(q)suite}.zsh </dev/null"
+  RUNNING+=("$suite")
 }
 
 # Collect the output of all suites until the last one has ended.
 wait_for_suites() {
-  local -a running=("${SUITES[@]}")
   local suite name chunk ended
-  while (( ${#running} )); do
-    for suite in "${running[@]}"; do
+  while (( ${#RUNNING} )); do
+    for suite in "${RUNNING[@]}"; do
       name="$(id "$suite")"
       # Look before reading, so that nothing written in between is lost.
       zpty -t "$name" && ended=0 || ended=1
       while zpty -rt "$name" chunk; do OUTPUT[$suite]+="$chunk"; done
       (( ended )) || continue
       zpty -d "$name"
-      running=("${(@)running:#$suite}")
+      RUNNING=("${(@)RUNNING:#$suite}")
     done
     zselect -t 5 # hundredths of a second
   done
@@ -161,4 +166,5 @@ done
 test_case "No suite writes into src/theme"
 assert_empty "$(find "$DOTFILES_DIR/src/theme" -newer "$TEST_TMP_DIR/started")" && pass
 
+cleanup_live
 run_tests

@@ -21,6 +21,7 @@ WORK="$(mktemp -d "$TEST_TMP_DIR/theme_generator.XXXXXX")"
 export HOME="$WORK/home"
 export XDG_CACHE_HOME="$HOME/.cache"
 mkdir -p "$HOME"
+touch "$WORK/started"
 
 export REAL_JQ="$(command -v jq)"
 readonly THEMES=(dracula/classic nord/default tokyonight/storm)
@@ -183,5 +184,9 @@ test_unknown_argument_changes_nothing() {
 }
 
 run_test_functions
+
+test_case "The committed themes were not written"
+assert_empty "$(find "$DOTFILES_DIR/src/theme" -newer "$WORK/started")" && pass
+
 rm -rf "$WORK"
 run_tests

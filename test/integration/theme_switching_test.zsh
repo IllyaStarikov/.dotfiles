@@ -6,6 +6,7 @@ export TEST_DIR="${TEST_DIR:-${0:A:h}/..}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
 
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
 describe "Theme switching integration tests"
 
@@ -15,6 +16,8 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 setup_test
+new_tmux_sandbox
+trap stop_tmux_sandbox EXIT
 sandbox_theme
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
@@ -25,42 +28,47 @@ print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stubs/pgrep"
 chmod +x "$TEST_TMP_DIR/stubs/pgrep"
 path=("$TEST_TMP_DIR/stubs" $path)
 
-# tmux socket paths are limited to ~104 bytes, so keep this one short.
-readonly SERVER_DIR="$(mktemp -d /tmp/theme-sw.XXXXXX)"
-
-stop_server() {
-  # Name the socket: tmux falls back to /tmp, the live server, once TMUX_TMPDIR is gone.
-  tmux -S "$SERVER_DIR/tmux-$UID/default" kill-server 2>/dev/null
-  rm -rf "$SERVER_DIR"
-}
-trap stop_server EXIT
-# A signal ends the shell without running the EXIT trap unless it is trapped.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 # Run the switcher. Sets REPLY to its output and STATUS to its exit code.
 switch_theme() {
   STATUS=0
   REPLY="$("$SWITCHER" "$@" 2>&1 </dev/null)" || STATUS=$?
 }
 
+# Print a checksum and the path of every config file.
 config_state() {
-  find "$XDG_CONFIG_HOME" -type f -exec cksum {} + | sort -k3
+  (cd "$XDG_CONFIG_HOME" && find . -type f -exec cksum {} + | sort -k3)
 }
 
 test_running_tmux_server_is_reloaded() {
   command -v tmux >/dev/null 2>&1 || { skip "tmux is not installed"; return; }
-  local -x TMUX_TMPDIR="$SERVER_DIR"
+  local -x TMUX_TMPDIR="$TMUX_SANDBOX" # where the switcher finds a running server
   local theme background
-  tmux -f /dev/null new-session -d -s theme || { fail "tmux did not start"; return; }
+  sandbox_tmux -f /dev/null new-session -d -s theme || { fail "tmux did not start"; return; }
   for theme in tokyonight_storm catppuccin_latte; do
     switch_theme "$theme"
     assert_equals "$STATUS" 0 "$REPLY"
     background="$(jq -r '.bg | ascii_downcase' \
       "$DOTFILES_DIR/src/theme/${theme%%_*}/${theme#*_}/colors.json")"
-    assert_contains "$(tmux show-options -gv window-style)" "bg=$background" "$theme"
+    assert_contains "$(sandbox_tmux show-options -gv window-style)" "bg=$background" "$theme"
   done
+}
+
+# Every file that a switch writes, and all of them have to differ between themes.
+test_switch_replaces_every_file() {
+  switch_theme tokyonight_storm
+  assert_equals "$STATUS" 0 "$REPLY"
+  local before="$(config_state)"
+  switch_theme catppuccin_latte
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_equals "$(config_state | awk '{ print $3 }')" "./alacritty/theme.toml
+./kitty/theme.conf
+./starship.toml
+./theme/current-theme.sh
+./tmux/theme.conf
+./wezterm/current-theme
+./wezterm/theme.lua" "Files written"
+  assert_empty "$(comm -12 <(print -r -- "$before" | sort) <(config_state | sort))" \
+    "Files still from the previous theme"
 }
 
 test_repeated_switch_changes_nothing() {
@@ -103,5 +111,6 @@ exec /bin/cp "$@"' >"$TEST_TMP_DIR/stubs/cp"
 }
 
 run_test_functions
+stop_tmux_sandbox
 cleanup_test
 run_tests
