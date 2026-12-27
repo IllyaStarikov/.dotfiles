@@ -224,7 +224,7 @@ setup_report_dir() {
     "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
     "version": "1.0.0",
     "dotfiles_dir": "$(sanitize "$DOTFILES_DIR")",
-    "hostname": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<HOSTNAME>" || uname -n | cut -d. -f1)",
+    "hostname": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<HOSTNAME>" || echo "$CURRENT_HOST")",
     "user": "$([[ $SANITIZE_OUTPUT -eq 1 ]] && echo "<USER>" || whoami)",
     "report_id": "${TIMESTAMP}",
     "options": {
