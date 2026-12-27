@@ -240,9 +240,11 @@ vim.fn.writefile({ "text" }, "open.txt")
 local ui = driver.start({ "open.txt" })
 local pid = ui.lua("return vim.fn.getpid()")
 ui.lua("vim.o.scrolloff = 0; vim.keymap.set('n', 'J', 'x')")
--- The server goes away while it runs the command, so do not wait for an answer.
-vim.rpcnotify(ui.chan, "nvim_command", "ReloadConfig")
-driver.wait_for("a new Neovim process", function()
+-- The restart ends the connection, so this request gets no answer. Closing the connection here
+-- could undo the command: Neovim drops what it has not run yet when a channel closes.
+local answered, reason = pcall(vim.rpcrequest, ui.chan, "nvim_command", "ReloadConfig")
+assert(not answered, "ReloadConfig finished without a restart")
+driver.wait_for("a new Neovim process after: " .. reason, function()
   local ok, now = pcall(function()
     pcall(vim.fn.chanclose, ui.chan)
     ui.connect()
