@@ -251,11 +251,12 @@ phase_test_shell_config() {
   fi
 
   # zsh carries on after an error in a startup file, so the exit status says nothing. It reports
-  # errors as "<file>:<line>: <message>". The one message left out only means that there is no
-  # terminal.
+  # errors as "<file>:<line>: <message>". The one message left out, "can't change option: zle",
+  # only means that there is no terminal. The ? stands for the apostrophe, which shfmt would take
+  # for the start of a string.
   errors=("${(@f)output}")
   errors=("${(@M)errors:#*:<->: *}")
-  errors=("${(@)errors:#*can't change option: zle}")
+  errors=("${(@)errors:#*can?t change option: zle}")
   if (( ${#errors} )); then
     print_error "The zsh configuration has errors:"
     print -rl -- "${errors[@]}"

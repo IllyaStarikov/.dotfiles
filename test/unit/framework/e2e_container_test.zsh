@@ -163,6 +163,14 @@ exec '$TIMEOUT' \"\$@\""
   assert_equals "${(j:, :)limits[1,2]}" "${(j:, :)limits[3,4]}" "without and with DEBUG"
 }
 
+# fixy formats the scripts with shfmt, which takes some valid zsh for a syntax error.
+test_shfmt_can_read_the_scripts() {
+  shfmt -ln zsh </dev/null &>/dev/null || { skip "there is no shfmt that reads zsh"; return }
+  local output
+  output="$(shfmt "$DOTFILES_DIR"/test/e2e/*.zsh 2>&1 >/dev/null)"
+  assert_success $? "$output"
+}
+
 test_debug_mode_works_without_the_variables_of_ci() {
   new_container
   run_container DEBUG=true env -u CI -u E2E_TEST
