@@ -48,7 +48,7 @@ new_sandbox keys
 sandbox_zsh -ic '
   print -r -- "RESULT main $(bindkey -lL main)"
   for entry in "viins ^X^E" "vicmd ^X^E" "vicmd v" "viins ^Q" "vicmd ^Q" "viins ^[." \
-    "viins ^?" "viins ^R" "viins ^T" "viins ^S"; do
+    "viins ^?" "viins ^R" "viins ^T" "viins ^S" "viins ^Xr"; do
     binding=(${=entry})
     print -r -- "RESULT $entry $(bindkey -M $binding[1] $binding[2])"
   done
@@ -72,6 +72,7 @@ test_case "Zsh multiline editing bindings work"
     'viins ^[. "^[." insert-last-word'
     'viins ^? "^?" backward-delete-char'
     'viins ^S "^S" history-incremental-search-forward'
+    'viins ^Xr "^Xr" reset-completion'
   )
   local binding failed_before=$FAILED
   for binding in "${bindings[@]}"; do

@@ -99,6 +99,10 @@ test_agent_link_is_created_in_a_new_home() {
   assert_empty "$(<"$SANDBOX/stderr")"
   assert_equals "$(readlink "$link")" "$SOCKETS/one"
   assert_equals "$(printf '%o' $(( $(zstat +mode "$SANDBOX/.ssh") & 8#777 )))" 700
+  # A link that is right stays, because ssh may be reading it at this moment.
+  local inode="$(zstat -L +inode "$link")"
+  sandbox_zsh -ic : >/dev/null
+  assert_equals "$(zstat -L +inode "$link")" "$inode" "the next shell made a new link"
   rm -rf "$SOCKETS"
 }
 
@@ -344,6 +348,77 @@ test_theme_switch_updates_fzf_and_returns_the_status() {
   assert_contains "$output" "RESULT day 0"
   assert_match "$output" 'RESULT child [^
 ]*--color=light --cycle'
+}
+
+# Replace the file of the current theme, as switch-theme.sh does.
+# Usage: write_theme <fzf color> <bat theme>
+write_theme() {
+  local file="$SANDBOX/.config/theme/current-theme.sh"
+  mkdir -p "${file:h}"
+  print -rl -- "export FZF_COLOR=$1" "export BAT_THEME=$2" >"$file.new"
+  mv -f "$file.new" "$file"
+}
+
+# Run an interactive shell that reads its commands from stdin, one per prompt.
+# "switch <arguments>" stands for write_theme in another shell.
+zsh_at_the_prompt() {
+  local SANDBOX_ENV=("${SANDBOX_ENV[@]}" SANDBOX="$SANDBOX")
+  {
+    print -r -- "switch() { ( $functions[write_theme] ) }"
+    cat
+  } | sandbox_env "$ZSH_BIN" -is 2>"$SANDBOX/stderr"
+}
+
+test_open_shells_follow_a_theme_switch() {
+  new_sandbox theme_follow
+  write_theme dark Night
+  local output
+  output="$(zsh_at_the_prompt <<'COMMANDS'
+print -r -- "RESULT start $BAT_THEME $FZF_DEFAULT_OPTS"
+switch light Day
+print -r -- "RESULT switched $BAT_THEME $FZF_DEFAULT_OPTS"
+BAT_THEME=mine
+print -r -- "RESULT unchanged $BAT_THEME"
+rm -r ~/.config/theme
+print -r -- "RESULT removed $BAT_THEME"
+COMMANDS
+)"
+  assert_match "$output" 'RESULT start Night [^
+]*--color=dark'
+  assert_match "$output" 'RESULT switched Day [^
+]*--color=light'
+  assert_contains "$output" "RESULT unchanged mine" "the file was loaded again"
+  assert_contains "$output" "RESULT removed mine"
+  assert_not_contains "$(<"$SANDBOX/stderr")" "current-theme.sh"
+}
+
+test_shell_with_a_local_theme_keeps_it() {
+  new_sandbox theme_keep_local
+  write_theme dark Night
+  make_stub "$SANDBOX/.dotfiles/src/theme/switch-theme.sh" '
+    [[ "$2" == storm ]] || exit 1
+    print "export FZF_COLOR=light BAT_THEME=Local"'
+  make_stub "$STUBS/theme" ''
+  local output
+  output="$(zsh_at_the_prompt <<'COMMANDS'
+theme-local bogus; print -r -- "RESULT bogus $?"
+switch light Day
+print -r -- "RESULT follows $BAT_THEME"
+theme-local storm; print -r -- "RESULT storm $?"
+switch dark Night
+print -r -- "RESULT keeps $BAT_THEME"
+theme night
+print -r -- "RESULT global $BAT_THEME"
+switch light Day
+print -r -- "RESULT follows again $BAT_THEME"
+COMMANDS
+)"
+  assert_contains "$output" "RESULT bogus 1"
+  assert_contains "$output" "RESULT follows Day" "a failed theme-local detached the shell"
+  assert_contains "$output" "RESULT storm 0"
+  assert_contains "$output" "RESULT keeps Local"
+  assert_contains "$output" "RESULT global Night"
+  assert_contains "$output" "RESULT follows again Day"
 }
 
 test_theme_local_updates_fzf() {

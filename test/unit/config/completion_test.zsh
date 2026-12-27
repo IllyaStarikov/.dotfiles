@@ -64,15 +64,19 @@ test_scripts_do_not_load_the_completion_system() {
   assert_equals "$(sandbox_zsh -c "$probe")" "0 0"
 }
 
-test_plugins_are_requested_in_order() {
-  new_sandbox completion_plugins
-  local zinit="$SANDBOX/.local/share/zinit/zinit.git"
-  mkdir -p "$zinit"
-  # Stands in for zinit: records the calls and whether compinit ran before them.
-  cat >"$zinit/zinit.zsh" <<'STUB'
+# Stands in for zinit: records the calls and whether compinit ran before them.
+make_zinit_stub() {
+  mkdir -p "$1"
+  cat >"$1/zinit.zsh" <<'STUB'
 zinit() { print -r -- "zinit $* [compinit=${+_comps}]" >>"$STUB_LOG" }
 zicdreplay() { print -r -- "zicdreplay [compinit=${+_comps}]" >>"$STUB_LOG" }
 STUB
+}
+
+test_plugins_are_requested_in_order() {
+  new_sandbox completion_plugins
+  make_zinit_stub "$SANDBOX/.local/share/zinit/zinit.git"
+  mkdir -p "$SANDBOX/.local/share/zinit/plugins/zsh-users---zsh-completions"
   sandbox_zsh -ic : >/dev/null
   assert_empty "$(sandbox_errors)"
 
@@ -85,6 +89,19 @@ zinit wait lucid for zdharma-continuum/fast-syntax-highlighting [compinit=1]
 zinit wait lucid atload!_zsh_autosuggest_start for zsh-users/zsh-autosuggestions [compinit=1]
 zinit ice wait0 lucid [compinit=1]
 zinit light agkozak/zsh-z [compinit=1]'
+}
+
+test_no_plugin_is_downloaded_when_that_is_turned_off() {
+  new_sandbox completion_no_download
+  # The zinit of another home, inherited from the shell that started this one.
+  local zinit="$SANDBOX/other/zinit.git"
+  make_zinit_stub "$zinit"
+  # The sandbox sets DOTFILES_SKIP_ZINIT_INSTALL and has no plugins.
+  local -a SANDBOX_ENV=(ZINIT_HOME="$zinit")
+  assert_contains "$(sandbox_zsh -f -c 'source "$HOME/.zshrc"; print "RESULT $ZINIT_HOME"')" \
+    "RESULT $zinit"
+  assert_empty "$(<"$SANDBOX/stderr")"
+  assert_empty "$(<"$SANDBOX/log")" "zinit would clone these plugins"
 }
 
 run_test_functions

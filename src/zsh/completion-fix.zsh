@@ -22,15 +22,17 @@ typeset -g _LAST_CMD_FAILED=0
 # Safe to call from any context (doesn't require ZLE)
 _cancel_async_autosuggest() {
   if [[ -n "${_ZSH_AUTOSUGGEST_ASYNC_FD:-}" ]]; then
-  zle -F "$_ZSH_AUTOSUGGEST_ASYNC_FD" 2>/dev/null
-  exec {_ZSH_AUTOSUGGEST_ASYNC_FD}<&- 2>/dev/null
-  unset _ZSH_AUTOSUGGEST_ASYNC_FD
+    zle -F "$_ZSH_AUTOSUGGEST_ASYNC_FD" 2>/dev/null
+    # The braces matter: a bare `exec ... 2>/dev/null` redirects stderr of this
+    # shell for good, and no later command could print an error.
+    { exec {_ZSH_AUTOSUGGEST_ASYNC_FD}<&- } 2>/dev/null
+    unset _ZSH_AUTOSUGGEST_ASYNC_FD
   fi
 
-  if [[ -n "${_ZSH_AUTOSUGGEST_CHILD_PID:-}" ]]; then
-  kill -TERM "$_ZSH_AUTOSUGGEST_CHILD_PID" 2>/dev/null
+  # Do not signal this process. It ends by itself when its pipe is closed, and
+  # the plugin keeps the PID after the process has ended, when another program
+  # may have it.
   unset _ZSH_AUTOSUGGEST_CHILD_PID
-  fi
 }
 
 # Reset ZLE display state (call only when ZLE is active)
@@ -127,7 +129,7 @@ fi
 
 # Register manual reset widget
 zle -N reset-completion _manual_zle_reset
-bindkey '^[c' reset-completion  # Alt+C (fallback)
+bindkey -M viins '^Xr' reset-completion  # Ctrl-X r (fzf uses Alt-C)
 
 # ============================================================================
 # Completion zstyles

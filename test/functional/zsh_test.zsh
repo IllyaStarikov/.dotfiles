@@ -21,8 +21,8 @@ sandbox_zsh -ic '
     DOTFILES PATH; do
     print -r -- "RESULT $name ${(P)name}"
   done
-  for name in autocd interactivecomments histignoredups sharehistory histreduceblanks \
-    globdots flowcontrol; do
+  for name in autocd interactivecomments histignoredups histignorespace sharehistory \
+    histreduceblanks globdots flowcontrol; do
     print -r -- "RESULT $name $options[$name]"
   done
   print -r -- "RESULT gs $aliases[gs]"
@@ -67,7 +67,8 @@ test_history_and_options() {
   assert_equals "${STATE[HISTSIZE]}" 100000
   assert_equals "${STATE[SAVEHIST]}" 100000
   local name
-  for name in autocd interactivecomments histignoredups sharehistory histreduceblanks globdots; do
+  for name in autocd interactivecomments histignoredups histignorespace sharehistory \
+    histreduceblanks globdots; do
     assert_equals "${STATE[$name]}" on "$name"
   done
   assert_equals "${STATE[flowcontrol]}" off "Ctrl-S and Ctrl-Q would not reach the line editor"
@@ -121,6 +122,16 @@ test_typing_at_a_terminal() {
     zpty -wn shell i
     wait_for_screen "$beam" "i did not enter insert mode" || return
     assert_not_contains "$SCREEN" "maximum nested function level"
+    # Ctrl-X r recovers a stuck line editor.
+    zpty -wn shell $'\x18r'
+    wait_for_screen "ZLE state reset" "Ctrl-X r did not reset the line editor" || return
+    # A command typed after a space stays out of the history, which all shells share.
+    zpty -wn shell $' echo leading-marker\r'
+    wait_for_screen "leading-marker*leading-marker*$beam" "the first echo did not run" || return
+    zpty -wn shell $'echo normal-marker\r'
+    wait_for_screen "normal-marker*normal-marker*$beam" "the second echo did not run" || return
+    assert_contains "$(<"$SANDBOX/.zsh_history")" "echo normal-marker"
+    assert_not_contains "$(<"$SANDBOX/.zsh_history")" "leading-marker"
   } always {
     zpty -d shell
   }

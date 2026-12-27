@@ -7,7 +7,8 @@ Fast, modern shell setup that starts in about 0.1 s, using Zinit and Starship.
 - `zshrc` - Main configuration with plugins
 - `zshenv` - Environment variables, also for scripts
 - `aliases.zsh` - Command aliases and small functions
-- `completion-fix.zsh` - Keeps completion and suggestions working after a failed command
+- `completion-fix.zsh` - Keeps completion and suggestions working after a failed command.
+  `Ctrl-X r` resets the line editor by hand.
 - `completions/` - Tab completion for the commands in `src/scripts` and `src/setup`
 
 The prompt comes from the Starship template in `src/theme/templates`.
@@ -31,6 +32,11 @@ The prompt comes from the Starship template in `src/theme/templates`.
 - **fzf pickers**: `Ctrl-R` fuzzy history, `Ctrl-T` fuzzy file insert,
   `ESC c` fuzzy cd — all backed by `fd` (honors .gitignore). `~/.zshrc.local` and the
   work config load later and can replace the `FZF_*` settings.
+- **History** is shared by all shells. A command typed after a space is left out, so
+  start the line with one when it contains a secret.
+- **Theme switches** reach every open shell at its next prompt (`bat`, `delta`, fzf and
+  the suggestion color). A shell that ran `theme-local` keeps its own theme until you run
+  `theme` in it.
 - **One ssh agent path**: `~/.ssh/ssh_auth_sock` links to the agent of the newest
   terminal, so old tmux panes keep working. A script with its own agent keeps that one.
 - **Starship prompt** with git integration

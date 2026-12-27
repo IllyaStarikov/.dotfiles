@@ -252,7 +252,11 @@ alias light="theme light"
 # Shell-local theme (for per-pane theming in tmux demos)
 # Usage: theme-local day  OR  theme-local moon
 theme-local() {
-  source <("$DOTFILES/src/theme/switch-theme.sh" --shell "$@")
+  local settings
+  settings="$("$DOTFILES/src/theme/switch-theme.sh" --shell "$@")" || return
+  eval "$settings"
+  # Tell zshrc not to load the global theme here again. `theme` undoes that.
+  typeset -g _dotfiles_theme_version=local
   # From zshrc. This file can also be loaded without it.
   if (( ${+functions[_dotfiles_fzf_color]} )); then _dotfiles_fzf_color; fi
 }

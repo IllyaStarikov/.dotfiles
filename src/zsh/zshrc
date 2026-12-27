@@ -16,6 +16,7 @@ fi
 setopt AUTO_CD              # cd by typing directory name
 setopt INTERACTIVE_COMMENTS # Allow comments in interactive mode
 setopt HIST_IGNORE_DUPS     # Don't record duplicate commands
+setopt HIST_IGNORE_SPACE    # A space before a command keeps it out of history
 setopt SHARE_HISTORY        # Share history between sessions
 setopt HIST_REDUCE_BLANKS   # Remove blanks from history
 setopt CORRECT              # Command correction
@@ -31,13 +32,16 @@ SAVEHIST=100000  # Default: 10000
 
 # Install zinit if not present (ZINIT_HOME exported in zshenv).
 # DOTFILES_SKIP_ZINIT_INSTALL=1 skips the network bootstrap (tests/CI source
-# this file under a sandboxed HOME and must not clone plugins mid-test).
+# this file under a sandboxed HOME and must not clone plugins mid-test). Then
+# zinit is only used when its plugins are there: it would download them.
 if [[ ! -d "$ZINIT_HOME" && -z "${DOTFILES_SKIP_ZINIT_INSTALL:-}" ]]; then
     print -P "%F{33}▓▒░ Installing zinit...%f"
     command mkdir -p "$(dirname "$ZINIT_HOME")"
     command git clone https://github.com/zdharma-continuum/zinit.git "$ZINIT_HOME"
 fi
-if [[ -f "${ZINIT_HOME}/zinit.zsh" ]]; then
+_zinit_plugins="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/plugins"
+if [[ -f "${ZINIT_HOME}/zinit.zsh" ]] && [[ -z "${DOTFILES_SKIP_ZINIT_INSTALL:-}" \
+    || -d "$_zinit_plugins/zsh-users---zsh-completions" ]]; then
     source "${ZINIT_HOME}/zinit.zsh"
 else
     # No zinit (skipped bootstrap or failed clone): stub what this file
@@ -45,6 +49,7 @@ else
     zinit() { : }
     zicdreplay() { : }
 fi
+unset _zinit_plugins
 
 # Essential Plugins Only
 
@@ -140,15 +145,35 @@ export LC_ALL=en_US.UTF-8
 export LESS='-R -S -M -i'
 
 # FZF configuration (color set dynamically based on theme)
-# Source theme early to get FZF_COLOR
-[[ -f "$HOME/.config/theme/current-theme.sh" ]] && source "$HOME/.config/theme/current-theme.sh"
-export FZF_DEFAULT_OPTS="--height 40% --layout=reverse --border --color=${FZF_COLOR:-dark}"
+export FZF_DEFAULT_OPTS="--height 40% --layout=reverse --border --color=dark"
 
 # Give fzf the colors of the current theme. Only the color changes, because
 # ~/.zshrc.local may have added options.
 _dotfiles_fzf_color() {
     export FZF_DEFAULT_OPTS="${FZF_DEFAULT_OPTS/--color=(dark|light)/--color=${FZF_COLOR:-dark}}"
 }
+
+# Load the current theme when its file is new to this shell. This also runs
+# before each prompt, so that open shells follow a switch made elsewhere.
+# _dotfiles_theme_version: which file was loaded. Empty means load it again, and
+# "local" that theme-local has given this shell a theme of its own.
+zmodload -F zsh/stat b:zstat
+typeset -g _dotfiles_theme_version=""
+_dotfiles_load_theme() {
+    [[ "$_dotfiles_theme_version" == local ]] && return
+    local theme_file="$HOME/.config/theme/current-theme.sh"
+    local -A file_info
+    zstat -H file_info "$theme_file" 2>/dev/null || return 0
+    # A switch replaces the file, so the inode tells apart two in one second.
+    local version="$file_info[inode] $file_info[mtime]"
+    [[ "$version" == "$_dotfiles_theme_version" ]] && return
+    _dotfiles_theme_version="$version"
+    source "$theme_file"
+    _dotfiles_fzf_color
+}
+_dotfiles_load_theme
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _dotfiles_load_theme
 
 # Key Bindings
 
@@ -327,7 +352,6 @@ zle -N zle-keymap-select _dotfiles-zle-keymap-select
 # full-screen apps aren't stuck with a beam (nvim sets its own regardless).
 _dotfiles-cursor-precmd() { print -n '\e[6 q' }
 _dotfiles-cursor-preexec() { print -n '\e[0 q' }
-autoload -Uz add-zsh-hook
 add-zsh-hook precmd _dotfiles-cursor-precmd
 add-zsh-hook preexec _dotfiles-cursor-preexec
 
@@ -376,11 +400,9 @@ theme() {
     command theme "$@"
     local exit_code=$?
 
-    # Source the updated theme environment in current shell
-    if [[ -f "$HOME/.config/theme/current-theme.sh" ]]; then
-        source "$HOME/.config/theme/current-theme.sh"
-    fi
-    _dotfiles_fzf_color
+    # Load the theme here as well, even if this shell had one of its own
+    _dotfiles_theme_version=""
+    _dotfiles_load_theme
     return $exit_code
 }
 
