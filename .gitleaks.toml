@@ -15,9 +15,10 @@ useDefault = true
 [[rules]]
 id = "dotfiles-assigned-key"
 description = "Key, token or password that is assigned to a name"
-# The only group is the value, because the first one is what --redact hides. In small letters, _key
-# is also the end of names such as cache_key and primary_key.
-regex = '''(?i)(?:(?:api|access|secret)[_\-\s]?key|(?-i:_KEY)|secret|password|passwd|token|bearer|auth)['"\s]*[:=]['"\s]*([\w.\-]{20,})'''
+# The only group is the value, because the first one is what --redact hides. The endings _KEY,
+# _KEY_2, _PASS and _PWD count only in capital letters: in small letters they also end names such
+# as cache_key and first_pass. The name can be a subscript, and := and => assign as well.
+regex = '''(?i)(?:(?:api|access|secret|private|encryption)[_\-\s]?key|(?-i:_(?:KEY(?:_?[0-9]+)?|PASS|PWD))|secret|password|passwd|token|bearer|auth)['"\]\s]*(?::=|=>|[:=])['"\s]*([\w.\-]{20,})'''
 entropy = 3.0
 
 # Letters without a digit are a name in the code or a placeholder, such as config.service.api_token.

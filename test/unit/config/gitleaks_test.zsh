@@ -49,8 +49,12 @@ test_keys_are_reported_wherever_they_are() {
   write_file hex/unquoted.env "SERVICE_API_KEY=$HEX"
   write_file hex/x.yaml "apiKey: '$HEX'"
   write_file hex/x.json "{ \"auth\": \"$HEX\" }"
-  for name in ACCESS_KEY AWS_SECRET_ACCESS_KEY CLIENT_SECRET SECRET_KEY SERVICE_KEY DB_PASSWORD \
-    passwd; do
+  write_file hex/subscript.lua "keys[\"api_key\"] = \"$HEX\""
+  write_file hex/x.go "token := \"$HEX\""
+  write_file hex/x.rb "{ \"password\" => \"$HEX\" }"
+  # No two of the names differ only in case: they are directories, also on a Mac.
+  for name in access_key AWS_SECRET_ACCESS_KEY CLIENT_SECRET secret_key private_key SERVICE_KEY \
+    OPENAI_KEY_2 DB_PASSWORD DB_PASS MYSQL_PWD passwd; do
     write_file "names/$name/hex.env" "$name=\"$HEX\""
     write_file "names/$name/word.env" "$name=\"${CHARS[1,20]}admin${CHARS[21,$#CHARS]}\""
   done
@@ -77,6 +81,7 @@ test_a_name_is_not_a_key() {
   write_file login.js "const password = settings.database.userPassword;"
   # Only a name in capital letters is a key whatever the word before _KEY is.
   write_file cache.py 'cache_key = "results-version-2-results"'
+  write_file pass.py 'first_pass = "results-version-2-results"'
   write_file sample.env "SERVICE_API_KEY=your-service-api-key-goes-here"
   write_file fake.py 'FAKE_KEY = "test-fake-service-key-1234567890"'
   write_file key.sh "SERVICE_API_KEY=$HEX"
