@@ -1,5 +1,4 @@
 {
-  "$schema": "./schemas/macos-defaults.schema.json",
   "NSGlobalDomain": {
     "KeyRepeat": {
       "type": "int",

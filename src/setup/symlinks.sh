@@ -10,13 +10,13 @@
 #   ./symlinks.sh [OPTIONS]
 #
 #   ./symlinks.sh           # Create all symlinks
-#   ./symlinks.sh --force   # Overwrite without prompting
 #   ./symlinks.sh --dry-run # Preview changes without applying
 #
 # OPTIONS:
-#   --force    - Overwrite existing files without confirmation
 #   --dry-run  - Show what would be done without making changes
 #   --verbose  - Show detailed output for each operation
+#   --force    - Accepted for compatibility. Changes nothing: the script never
+#                asks, and always backs up what it replaces
 #
 # SYMLINKS CREATED:
 #   Shell:     ~/.zshrc, ~/.zshenv
@@ -24,45 +24,47 @@
 #   Terminal:  ~/.config/alacritty/, ~/.config/wezterm/, ~/.config/kitty/, ~/.tmux.conf
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
 #   Tools:     ~/.ripgreprc, ~/.editorconfig (starship.toml is owned by the theme switcher)
+#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlint.json,
+#              ~/.ruff.toml, ~/.isort.cfg, ~/.config/black
 #
 # BACKUP:
-#   Existing files backed up to: ~/.dotfiles.backups/YYYYMMDD_HHMMSS/
+#   Existing files backed up to: ~/.dotfiles.backups/YYYYMMDD_HHMMSS/,
+#   at the path they had below the home directory. uninstall.sh --restore puts
+#   them back.
 #
 # EXAMPLES:
-#   ./symlinks.sh                  # Interactive setup
-#   ./symlinks.sh --force          # Non-interactive replacement
+#   ./symlinks.sh                  # Create or repair the links
 #   ./symlinks.sh --dry-run        # Preview mode
 #
 # SAFETY:
 #   - Backs up existing files before replacing
 #   - Checks if symlinks already point to correct location
-#   - Reports all actions taken
+#   - Reports all actions taken; exits 1 if any link could not be made
 
 set -uo pipefail # Don't exit on error, continue creating other symlinks
 
 # Configuration
 readonly SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
 readonly DOTFILES_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
-readonly BACKUP_DIR="$HOME/.dotfiles.backups/$(date +%Y%m%d_%H%M%S)"
+BACKUP_DIR="$HOME/.dotfiles.backups/$(date +%Y%m%d_%H%M%S)"
+# Two runs in the same second must not overwrite each other's backups.
+while [[ -e "$BACKUP_DIR" ]]; do BACKUP_DIR+="_"; done
+readonly BACKUP_DIR
 
 # Load library (provides colors: $RED, $GREEN, $YELLOW, $NC)
 source "${DOTFILES_DIR}/src/lib/init.zsh"
 
-# Load config library for reading JSON config files
-lib_load config 2>/dev/null || true
-
 # Flags
 DRY_RUN=false
-FORCE=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=true ;;
-    --force) FORCE=true ;;
+    --force) ;; # nothing to do, see the header
     --verbose) set -x ;;
     --help | -h)
-      head -40 "$0" | tail -38 | sed 's/^# //' | sed 's/^#//'
+      awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"
       exit 0
       ;;
     *)
@@ -78,6 +80,7 @@ done
 declare -i created=0
 declare -i skipped=0
 declare -i backed_up=0
+declare -i failed=0
 
 # Utility functions for colored output
 # Provide consistent user feedback across all operations
@@ -85,7 +88,9 @@ info() { echo -e "${GREEN}[✓]${NC} $1"; }
 warn() { echo -e "${YELLOW}[⚠]${NC} $1"; }
 error() { echo -e "${RED}[✗]${NC} $1" >&2; }
 
-# Create symlink with atomic backup to prevent data loss
+# Create symlink with atomic backup to prevent data loss. A link that is already
+# correct is left alone: removing it first would leave the machine without that
+# config if the script were interrupted.
 # Args:
 #   $1 - Source file path (must exist)
 #   $2 - Target symlink path
@@ -102,8 +107,8 @@ create_link() {
 
   # Validate source file exists before proceeding
   if [[ ! -e "$source" ]]; then
-    error "    ✗ Source not found: $source (skipping)"
-    ((skipped++))
+    error "    ✗ Source not found: $source"
+    ((failed++))
     return 1
   fi
 
@@ -122,14 +127,17 @@ create_link() {
       return 0
     fi
 
-    # Create backup with timestamp to prevent conflicts
-    mkdir -p "$BACKUP_DIR"
-    local backup_name="$(basename "$target")"
-    mv "$target" "$BACKUP_DIR/$backup_name" 2>/dev/null || {
-      error "    ✗ Failed to backup existing file to $BACKUP_DIR/$backup_name"
+    # Keep the path below HOME, and record it in the manifest: uninstall.sh
+    # --restore reads the original locations from there.
+    local rel="${target#$HOME/}"
+    local backup="$BACKUP_DIR/$rel"
+    if ! { mkdir -p "${backup:h}" && mv "$target" "$backup"; } 2>/dev/null; then
+      error "    ✗ Failed to backup existing file to $backup"
+      ((failed++))
       return 1
-    }
-    warn "    ⚠ Backed up existing file to $BACKUP_DIR/$backup_name"
+    fi
+    print -r -- "$rel" >>"$BACKUP_DIR/.manifest"
+    warn "    ⚠ Backed up existing file to $backup"
     ((backed_up++))
   fi
 
@@ -142,6 +150,7 @@ create_link() {
   # Ensure parent directory exists for target symlink
   mkdir -p "$(dirname "$target")" 2>/dev/null || {
     error "    ✗ Failed to create parent directory: $(dirname "$target")"
+    ((failed++))
     return 1
   }
 
@@ -151,6 +160,7 @@ create_link() {
     ((created++))
   else
     error "    ✗ Failed to create symlink from $source to $target"
+    ((failed++))
     return 1
   fi
   echo "" # Add spacing between items
@@ -183,71 +193,11 @@ main() {
   create_link "$DOTFILES_DIR/src/git/gitignore" "$HOME/.gitignore" "Global gitignore"
   create_link "$DOTFILES_DIR/src/git/gitmessage" "$HOME/.gitmessage" "Git commit template"
 
-  # Config directory items
-  mkdir -p "$HOME/.config"
-
   # Alacritty
-  mkdir -p "$HOME/.config/alacritty"
   create_link "$DOTFILES_DIR/src/alacritty.toml" "$HOME/.config/alacritty/alacritty.toml" "Alacritty config"
 
-  # Neovim - Link the entire neovim directory
-  # This preserves the exact structure needed by the config
-  if [[ -d "$DOTFILES_DIR/src/neovim" ]]; then
-    # Validate Neovim configuration structure integrity
-    # Broken symlinks can occur during development or git operations
-    if [[ -L "$DOTFILES_DIR/src/neovim/config" ]]; then
-      warn "Found symlink at $DOTFILES_DIR/src/neovim/config - this should be a directory!"
-      warn "Attempting to restore from git repository..."
-      rm -f "$DOTFILES_DIR/src/neovim/config" 2>/dev/null
-      (cd "$DOTFILES_DIR" && git checkout HEAD -- src/neovim/config/) || {
-        error "Could not restore config from git. Repository may be corrupted."
-        error "Manual fix: cd $DOTFILES_DIR && git checkout HEAD -- src/neovim/"
-      }
-    fi
-
-    # Backup existing symlinks for clean installation.
-    # Guarded by DRY_RUN: this block DELETES the live ~/.config/nvim, and in
-    # dry-run mode create_link below would not recreate it — an unguarded
-    # --dry-run used to destroy the live symlink (tests hit this).
-    if [[ -L "$HOME/.config/nvim" ]] \
-      && [[ "$(readlink "$HOME/.config/nvim")" == "$DOTFILES_DIR/src/neovim" ]]; then
-      # Already linked correctly — NEVER delete it. Removing a correct link
-      # just to recreate it opens a window (interrupt/kill between rm and ln)
-      # where the machine has no nvim config at all.
-      info "    Neovim already linked correctly"
-    elif $DRY_RUN; then
-      if [[ -e "$HOME/.config/nvim" || -L "$HOME/.config/nvim" ]]; then
-        warn "    [DRY RUN] Would backup and replace: $HOME/.config/nvim"
-      fi
-    elif [[ -L "$HOME/.config/nvim" ]]; then
-      mkdir -p "$BACKUP_DIR"
-      # Save symlink target for reference
-      readlink "$HOME/.config/nvim" >"$BACKUP_DIR/nvim-symlink-target-$(date +%Y%m%d_%H%M%S).txt"
-      rm -f "$HOME/.config/nvim"
-    elif [[ -d "$HOME/.config/nvim" ]]; then
-      # Backup existing nvim config if it's not a symlink
-      if [[ ! -L "$HOME/.config/nvim/init.lua" ]] || [[ ! -L "$HOME/.config/nvim/lua" ]]; then
-        mkdir -p "$BACKUP_DIR"
-        mv "$HOME/.config/nvim" "$BACKUP_DIR/nvim" 2>/dev/null
-        warn "Backed up existing nvim config to $BACKUP_DIR/nvim"
-      else
-        # Backup directory with symlinks from previous setup
-        mkdir -p "$BACKUP_DIR"
-        mv "$HOME/.config/nvim" "$BACKUP_DIR/nvim-symlinks-$(date +%Y%m%d_%H%M%S)" 2>/dev/null
-        warn "Backed up nvim symlinks directory to $BACKUP_DIR/"
-      fi
-    fi
-
-    # Create the symlink for the entire nvim directory
-    create_link "$DOTFILES_DIR/src/neovim" "$HOME/.config/nvim" "Neovim config (entire directory)"
-
-    # Spell files are now configured directly in Neovim options.lua to use private dotfiles
-  else
-    error "Neovim directory not found at $DOTFILES_DIR/src/neovim"
-    error "This may indicate a corrupted dotfiles repository or incorrect path detection."
-  fi
-
-  # Spell files are now handled via the neovim directory symlink above
+  # Neovim - the whole directory, which preserves the structure the config needs
+  create_link "$DOTFILES_DIR/src/neovim" "$HOME/.config/nvim" "Neovim config (entire directory)"
 
   # Starship
   # NO starship symlink: the theme switcher owns ~/.config/starship.toml
@@ -269,7 +219,6 @@ main() {
   # i3 window manager (Linux only — the config was previously tracked but
   # deployed by nothing, so fresh Linux installs silently got no i3 setup)
   if [[ "$(uname -s)" == "Linux" ]] && [[ -f "$DOTFILES_DIR/src/i3_config" ]]; then
-    mkdir -p "$HOME/.config/i3"
     create_link "$DOTFILES_DIR/src/i3_config" "$HOME/.config/i3/config" "i3 window manager config"
   fi
 
@@ -287,14 +236,31 @@ main() {
   create_link "$DOTFILES_DIR/src/language/clangd_config.yaml" "$HOME/.config/clangd/config.yaml" "Clangd LSP config"
   create_link "$DOTFILES_DIR/src/language/markdownlint.json" "$HOME/.markdownlint.json" "Markdownlint config"
   create_link "$DOTFILES_DIR/src/language/ruff.toml" "$HOME/.ruff.toml" "Ruff Python formatter/linter"
-  create_link "$DOTFILES_DIR/src/language/pyproject.toml" "$HOME/pyproject.toml" "Python project config"
+  create_link "$DOTFILES_DIR/src/language/isort.cfg" "$HOME/.isort.cfg" "isort import sorter"
+  create_link "$DOTFILES_DIR/src/language/pyproject.toml" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/black" "Black formatter (user-level config)"
 
-  # Scripts
-  mkdir -p "$HOME/.local/bin"
+  # A pyproject.toml in HOME makes uv treat every directory below it as part of
+  # one project, with its virtual environment in ~/.venv. Remove our old link.
+  local old_pyproject="$HOME/pyproject.toml"
+  if [[ -L "$old_pyproject" ]] \
+    && [[ "$(readlink "$old_pyproject")" == "$DOTFILES_DIR/src/language/pyproject.toml" ]]; then
+    if $DRY_RUN; then
+      warn "    [DRY RUN] Would remove obsolete symlink: $old_pyproject"
+    elif rm -f "$old_pyproject"; then
+      info "    ✓ Removed obsolete symlink: $old_pyproject"
+    else
+      error "    ✗ Failed to remove obsolete symlink: $old_pyproject"
+      ((failed++))
+    fi
+  fi
+
+  # Scripts. First remove our links to files that are gone or are not commands.
   local existing_link="" existing_target=""
   for existing_link in "$HOME/.local/bin"/*(N@); do
     existing_target="$(readlink "$existing_link")"
-    if [[ "$existing_target" == "$DOTFILES_DIR/src/scripts/"* && ! -e "$existing_link" ]]; then
+    if [[ "$existing_target" == "$DOTFILES_DIR/src/scripts/"* ]] \
+      && [[ ! -x "$existing_link" || "$existing_target" == *.md ]]; then
       if $DRY_RUN; then
         warn "    [DRY RUN] Would remove stale script symlink: $existing_link"
       else
@@ -308,6 +274,7 @@ main() {
     name=$(basename "$script")
     [[ "$name" == *.md ]] && continue
     [[ -x "$script" ]] || continue
+    # This includes common.sh, which other scripts source from ~/.local/bin.
     create_link "$script" "$HOME/.local/bin/$name" "Script: $name"
   done
 
@@ -345,14 +312,21 @@ main() {
   echo ""
   echo "════════════════════════════════════════════════════════════════════"
   echo "✨ Symlink Summary:"
-  echo "   Created: $created"
+  if $DRY_RUN; then
+    echo "   Would create: $created"
+  else
+    echo "   Created: $created"
+  fi
   echo "   Skipped: $skipped"
   echo "   Backed up: $backed_up"
+  echo "   Failed: $failed"
   if [[ $backed_up -gt 0 ]]; then
     echo ""
     echo "   Backups saved to: $BACKUP_DIR"
   fi
   echo "════════════════════════════════════════════════════════════════════"
+
+  ((failed == 0))
 }
 
 main "$@"

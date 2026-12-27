@@ -112,3 +112,5 @@ test_suite "symlinks.sh integrity" \
   test_symlinks_script_syntax \
   test_all_create_link_sources_exist \
   test_create_link_count_is_reasonable
+
+run_tests

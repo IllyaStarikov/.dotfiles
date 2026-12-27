@@ -3,7 +3,8 @@
 #
 # DESCRIPTION:
 #   Removes symbolic links created by symlinks.sh. Only removes symlinks
-#   that point to the dotfiles repository - never deletes actual files.
+#   that point to the dotfiles repository. With --full it then deletes the
+#   repository itself.
 #   Based on Google Shell Style Guide: https://google.github.io/styleguide/shellguide.html
 #
 # USAGE:
@@ -11,28 +12,35 @@
 #
 #   ./uninstall.sh             # Remove symlinks only
 #   ./uninstall.sh --restore   # Remove symlinks and restore from backup
-#   ./uninstall.sh --full      # Remove symlinks and ~/.dotfiles directory
+#   ./uninstall.sh --full      # Remove symlinks and delete the repository
 #   ./uninstall.sh --dry-run   # Preview what would be removed
 #
 # OPTIONS:
 #   --dry-run   Show what would be done without making changes
-#   --restore   After removing symlinks, restore from most recent backup
-#   --full      Also remove the ~/.dotfiles directory itself
+#   --restore   After removing symlinks, restore the newest backup of each file
+#   --full      Also delete the repository, with the private repo nested in it.
+#               Stops if either has uncommitted, stashed or unpushed work, and
+#               asks for confirmation
+#   --yes       Do not ask for confirmation (needed when there is no terminal)
+#   --force     Let --full delete work that exists nowhere else
 #   --help      Show this help message
 #
 # SYMLINKS REMOVED:
 #   Shell:     ~/.zshrc, ~/.zshenv, ~/.tmux.conf
 #   Editor:    ~/.config/nvim/
 #   Terminal:  ~/.config/alacritty/, ~/.config/wezterm/, ~/.config/kitty/
+#   Desktop:   ~/.config/i3/config
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
 #   Tools:     ~/.ripgreprc, ~/.editorconfig, ~/.config/starship.toml
-#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.markdownlint.json, ~/.ruff.toml
+#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.markdownlint.json, ~/.ruff.toml,
+#              ~/.isort.cfg, ~/.config/black
 #   Scripts:   ~/.local/bin/* (only symlinks to dotfiles)
 #
 # SAFETY:
 #   - Only removes symlinks pointing to dotfiles repository
-#   - Never deletes actual files or directories
 #   - Verifies symlink targets before removal
+#   - Never deletes files or directories, except the repository with --full
+#   - Never overwrites an existing file when restoring; backups are kept
 
 set -uo pipefail
 
@@ -52,11 +60,14 @@ source "${DOTFILES_DIR}/src/lib/init.zsh"
 DRY_RUN=false
 RESTORE=false
 FULL=false
+ASSUME_YES=false
+FORCE=false
 
 # Counters
 declare -i removed=0
 declare -i skipped=0
 declare -i restored=0
+declare -i failed=0
 
 # Utility functions
 info() { echo -e "${GREEN}[✓]${NC} $1"; }
@@ -66,7 +77,7 @@ dry() { echo -e "${BLUE}[DRY]${NC} $1"; }
 
 # Show help message
 show_help() {
-  head -35 "$SCRIPT_PATH" | tail -33 | sed 's/^# //' | sed 's/^#//'
+  awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$SCRIPT_PATH"
   exit 0
 }
 
@@ -85,7 +96,7 @@ remove_link() {
   # Skip if not a symlink
   if [[ ! -L "$target" ]]; then
     warn "Not a symlink (skipping): $target"
-    ((skipped++))
+    ((skipped += 1))
     return 1
   fi
 
@@ -94,81 +105,195 @@ remove_link() {
   link_target="$(readlink "$target")"
 
   # Only remove if it points to our dotfiles
-  if [[ "$link_target" != "$DOTFILES_DIR"* ]]; then
+  if [[ "$link_target" != "$DOTFILES_DIR"/* ]]; then
     warn "Not a dotfiles symlink (skipping): $target -> $link_target"
-    ((skipped++))
+    ((skipped += 1))
     return 1
   fi
 
   # Remove the symlink
   if $DRY_RUN; then
     dry "Would remove: $target -> $link_target"
-    ((removed++))
+    ((removed += 1))
+  elif rm -f "$target"; then
+    info "Removed: $target"
+    ((removed += 1))
   else
-    rm -f "$target" && {
-      info "Removed: $target"
-      ((removed++))
-    } || {
-      error "Failed to remove: $target"
-      return 1
-    }
+    error "Failed to remove: $target"
+    ((failed += 1))
+    return 1
   fi
 }
 
-# Find and restore from most recent backup
+# Find where an entry of a flat backup came from. Backups without a .manifest
+# hold every entry under its base name.
+# Args:
+#   $1 - Base name of the entry
+# Returns: 0 with the original path in REPLY, 1 if the entry has no known origin
+flat_backup_target() {
+  case "$1" in
+    nvim | wezterm | kitty | tmuxinator | starship.toml) REPLY="$HOME/.config/$1" ;;
+    alacritty.toml) REPLY="$HOME/.config/alacritty/alacritty.toml" ;;
+    config.yaml) REPLY="$HOME/.config/clangd/config.yaml" ;;
+    config) REPLY="$HOME/.config/i3/config" ;;
+    .* | pyproject.toml) REPLY="$HOME/$1" ;;
+    *)
+      [[ -e "$DOTFILES_DIR/src/scripts/$1" ]] || return 1
+      REPLY="$HOME/.local/bin/$1"
+      ;;
+  esac
+}
+
+# Copy one backup entry to its original path, unless a newer backup already
+# supplied that path. Uses the `seen` table of restore_backup.
+# Args:
+#   $1 - Backup entry
+#   $2 - Original path
+restore_entry() {
+  local entry="$1"
+  local target="$2"
+
+  [[ -e "$entry" || -L "$entry" ]] || return 0
+  [[ -z "${seen[$target]:-}" ]] || return 0
+  # A link into this repository is not an original; an older backup may have it.
+  [[ -L "$entry" && "$(readlink "$entry")" == "$DOTFILES_DIR"/* ]] && return 0
+  seen[$target]=1
+
+  if [[ -e "$target" || -L "$target" ]]; then
+    # A dry run leaves our own links in place; a real run has removed them.
+    if ! $DRY_RUN || [[ "$(readlink "$target")" != "$DOTFILES_DIR"/* ]]; then
+      warn "Already exists, not restored: $target (backup: $entry)"
+      ((skipped += 1))
+      return 0
+    fi
+  fi
+
+  if $DRY_RUN; then
+    dry "Would restore: $target (from $entry)"
+    ((restored += 1))
+  elif mkdir -p "${target:h}" && cp -RPp "$entry" "$target"; then
+    info "Restored: $target"
+    ((restored += 1))
+  else
+    error "Failed to restore: $target (backup: $entry)"
+    ((failed += 1))
+  fi
+}
+
+# Restore the newest backup of each file. symlinks.sh backs up only what that
+# run displaced, so the originals are spread over several backup directories.
 restore_backup() {
-  if [[ ! -d "$BACKUP_DIR" ]]; then
-    warn "No backup directory found at $BACKUP_DIR"
-    return 1
-  fi
-
-  # Find most recent backup
-  local latest
-  latest="$(ls -1t "$BACKUP_DIR" 2>/dev/null | head -1)"
-
-  if [[ -z "$latest" ]]; then
+  local -a backups=("$BACKUP_DIR"/*(N/On))
+  if ((${#backups[@]} == 0)); then
     warn "No backups found in $BACKUP_DIR"
-    return 1
+    return 0
   fi
 
-  local backup_path="$BACKUP_DIR/$latest"
   echo ""
-  info "Restoring from backup: $backup_path"
+  info "Restoring from backups in $BACKUP_DIR"
 
-  # Restore each file
-  for file in "$backup_path"/*; do
-    [[ -e "$file" ]] || continue
-    local basename
-    basename="$(basename "$file")"
-    local restore_target="$HOME/$basename"
-
-    # Handle .config items specially
-    if [[ "$basename" == "nvim" ]]; then
-      restore_target="$HOME/.config/nvim"
-    elif [[ "$basename" == "alacritty.toml" ]]; then
-      restore_target="$HOME/.config/alacritty/alacritty.toml"
-    elif [[ "$basename" == "starship.toml" ]]; then
-      restore_target="$HOME/.config/starship.toml"
-    elif [[ "$basename" == "wezterm" ]]; then
-      restore_target="$HOME/.config/wezterm"
-    elif [[ "$basename" == "kitty" ]]; then
-      restore_target="$HOME/.config/kitty"
+  local -A seen=()
+  local backup entry rel
+  for backup in "${backups[@]}"; do
+    if [[ -f "$backup/.manifest" ]]; then
+      # One path per line: relative to HOME, or absolute if it was elsewhere.
+      while IFS= read -r rel; do
+        if [[ "$rel" == /* ]]; then
+          restore_entry "$backup$rel" "$rel"
+        else
+          restore_entry "$backup/$rel" "$HOME/$rel"
+        fi
+      done <"$backup/.manifest"
+      continue
     fi
-
-    if $DRY_RUN; then
-      dry "Would restore: $file -> $restore_target"
-      ((restored++))
-    else
-      # Create parent directory if needed
-      mkdir -p "$(dirname "$restore_target")"
-      cp -r "$file" "$restore_target" && {
-        info "Restored: $restore_target"
-        ((restored++))
-      } || {
-        error "Failed to restore: $restore_target"
-      }
-    fi
+    for entry in "$backup"/*(DN); do
+      # Notes about an old Neovim link, not a config that can be put back.
+      [[ "${entry:t}" == nvim-symlink(s|-target)-* ]] && continue
+      if flat_backup_target "${entry:t}"; then
+        restore_entry "$entry" "$REPLY"
+      else
+        warn "Unknown original location, not restored: $entry"
+        ((skipped += 1))
+      fi
+    done
   done
+}
+
+# Print a heading and the first lines of a list, or nothing for an empty list.
+# Args:
+#   $1 - Heading
+#   $2 - Newline-separated list
+print_excerpt() {
+  local -a lines=("${(@f)2}")
+  [[ -n "$2" ]] || return 0
+  echo "  $1 (${#lines[@]}):"
+  printf '    %s\n' "${(@)lines[1,10]}"
+  if ((${#lines[@]} > 10)); then
+    echo "    ..."
+  fi
+}
+
+# Print the work in a git checkout that exists nowhere else. Prints a reason if
+# git cannot tell, so that empty output always means nothing would be lost.
+# Args:
+#   $1 - Directory of the checkout
+unsaved_work() {
+  local repo="$1"
+  local changes stashes commits
+
+  if [[ ! -e "$repo/.git" ]]; then
+    echo "  not a git checkout, so local changes cannot be detected"
+  elif changes="$(git -C "$repo" status --porcelain --untracked-files=normal \
+    --ignore-submodules=none 2>/dev/null)" \
+    && stashes="$(git -C "$repo" stash list 2>/dev/null)" \
+    && commits="$(git -C "$repo" rev-list --oneline HEAD --branches \
+      --not --remotes 2>/dev/null)"; then
+    print_excerpt "Uncommitted changes" "$changes"
+    print_excerpt "Stashes" "$stashes"
+    print_excerpt "Commits that are on no remote" "$commits"
+  else
+    echo "  git could not read this checkout, so local changes cannot be detected"
+  fi
+}
+
+# Decide whether --full may delete the repository. Runs before anything is
+# removed, so that a refusal leaves the machine as it was.
+# Returns: 0 to go ahead, 1 to stop
+confirm_full_removal() {
+  local repo work answer=""
+  local unsaved=false
+
+  for repo in "$DOTFILES_DIR" "$DOTFILES_DIR/.dotfiles.private"; do
+    [[ -d "$repo" ]] || continue
+    work="$(unsaved_work "$repo")"
+    [[ -n "$work" ]] || continue
+    unsaved=true
+    warn "Deleting $repo would lose:"
+    print -r -- "$work"
+  done
+
+  if $unsaved && ! $FORCE; then
+    if $DRY_RUN; then
+      warn "--full would stop here. Save this work first, or add --force to lose it."
+    else
+      error "Nothing was removed. Save this work first, or add --force to lose it."
+      return 1
+    fi
+  fi
+
+  if $DRY_RUN || $ASSUME_YES; then
+    return 0
+  fi
+  if [[ ! -t 0 ]]; then
+    error "Nothing was removed. --full asks for confirmation; without a terminal, add --yes."
+    return 1
+  fi
+  printf 'This deletes %s. Type %s to confirm: ' "$DOTFILES_DIR" "${DOTFILES_DIR:t}"
+  read -r answer
+  if [[ "$answer" != "${DOTFILES_DIR:t}" ]]; then
+    error "Not confirmed. Nothing was removed."
+    return 1
+  fi
 }
 
 # Main execution
@@ -179,6 +304,8 @@ main() {
       --dry-run) DRY_RUN=true ;;
       --restore) RESTORE=true ;;
       --full) FULL=true ;;
+      --yes) ASSUME_YES=true ;;
+      --force) FORCE=true ;;
       --help | -h) show_help ;;
       *)
         error "Unknown option: $1"
@@ -199,6 +326,11 @@ main() {
 
   info "Dotfiles directory: $DOTFILES_DIR"
   echo ""
+
+  if $FULL; then
+    confirm_full_removal || exit 1
+    echo ""
+  fi
 
   # Remove shell config symlinks
   echo "Removing shell configurations..."
@@ -221,6 +353,7 @@ main() {
   remove_link "$HOME/.config/wezterm"
   remove_link "$HOME/.config/kitty"
   remove_link "$HOME/.config/starship.toml"
+  remove_link "$HOME/.config/i3/config"
   echo ""
 
   # Remove tool config symlinks
@@ -232,21 +365,19 @@ main() {
   remove_link "$HOME/.config/clangd/config.yaml"
   remove_link "$HOME/.markdownlint.json"
   remove_link "$HOME/.ruff.toml"
-  remove_link "$HOME/pyproject.toml"
+  remove_link "$HOME/.isort.cfg"
+  remove_link "${XDG_CONFIG_HOME:-$HOME/.config}/black"
+  remove_link "$HOME/pyproject.toml" # created by older versions of symlinks.sh
   echo ""
 
   # Remove script symlinks
   echo "Removing script symlinks from ~/.local/bin/..."
-  if [[ -d "$HOME/.local/bin" ]]; then
-    for script in "$HOME/.local/bin"/*; do
-      [[ -L "$script" ]] || continue
-      local script_target
-      script_target="$(readlink "$script")"
-      if [[ "$script_target" == "$DOTFILES_DIR/src/scripts"* ]]; then
-        remove_link "$script"
-      fi
-    done
-  fi
+  local script
+  for script in "$HOME/.local/bin"/*(N@); do
+    if [[ "$(readlink "$script")" == "$DOTFILES_DIR/src/scripts/"* ]]; then
+      remove_link "$script"
+    fi
+  done
   echo ""
 
   # Remove tmuxinator if it's a symlink
@@ -257,14 +388,21 @@ main() {
     restore_backup
   fi
 
-  # Remove dotfiles directory if --full
+  # Remove dotfiles directory if --full, unless something above still needs it
   if $FULL; then
     echo ""
     if $DRY_RUN; then
       dry "Would remove directory: $DOTFILES_DIR"
+    elif ((failed > 0)); then
+      error "Not removing $DOTFILES_DIR because of the failures above"
     else
       warn "Removing dotfiles directory: $DOTFILES_DIR"
-      rm -rf "$DOTFILES_DIR" && info "Removed: $DOTFILES_DIR"
+      if rm -rf "$DOTFILES_DIR"; then
+        info "Removed: $DOTFILES_DIR"
+      else
+        error "Failed to remove: $DOTFILES_DIR"
+        ((failed += 1))
+      fi
     fi
   fi
 
@@ -275,8 +413,9 @@ main() {
   echo "   Removed: $removed symlinks"
   echo "   Skipped: $skipped"
   if $RESTORE; then
-    echo "   Restored: $restored files"
+    echo "   Restored: $restored"
   fi
+  echo "   Failed: $failed"
   if $DRY_RUN; then
     echo ""
     echo "   This was a dry run. Use without --dry-run to apply changes."
@@ -284,9 +423,11 @@ main() {
   if [[ -d "$BACKUP_DIR" ]] && ! $RESTORE; then
     echo ""
     echo "   Backups available at: $BACKUP_DIR"
-    echo "   Use --restore to restore from most recent backup"
+    echo "   Use --restore to put the newest backup of each file back"
   fi
   echo "════════════════════════════════════════════════════════════════════"
+
+  ((failed == 0))
 }
 
 main "$@"

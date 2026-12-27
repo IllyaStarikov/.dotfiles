@@ -1,250 +1,341 @@
 #!/usr/bin/env zsh
+# Tests for src/setup/symlinks.sh, which links the configs into the home directory.
+#
+# The script moves and replaces files in HOME, so every test starts with
+# fresh_home, which points HOME at an empty directory below TEST_TMP_DIR.
 
-# Unit tests for symlinks.sh symlink creation script
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
 
-# Tests handle errors explicitly
-
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-# Test suite for symlinks.sh
-describe "symlinks.sh symlink script"
+readonly PRISTINE_PATH="$PATH"
 
+# The links under test go to $HOME/.config, whatever the caller's environment says.
+unset XDG_CONFIG_HOME
+
+# With -f zsh does not read the ~/.zshenv that a first run has linked, which would
+# do work of its own in HOME.
 run_symlinks() {
-  DOTFILES_SKIP_THEME_CACHE=1 zsh "$DOTFILES_DIR/src/setup/symlinks.sh" "$@"
+  DOTFILES_SKIP_THEME_CACHE=1 zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" "$@" 2>&1 </dev/null
 }
 
-# Test: Script exists and is executable
-it "should exist and be executable" && {
-  local script_path="$DOTFILES_DIR/src/setup/symlinks.sh"
-
-  assert_file_exists "$script_path"
-  assert_file_executable "$script_path"
-}
-
-# Test: Dry run mode
-it "should support dry run mode" && {
-  local test_home="$TEST_TMP_DIR/test_dry_run"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  output=$(run_symlinks --dry-run 2>&1 || true)
-
-  if [[ "$output" == *"DRY RUN"* && ! -L "$test_home/.zshrc" ]]; then
-    pass "Dry run previewed changes without creating symlinks"
-  else
-    fail "Dry run should not create symlinks"
-  fi
-}
-
-# Test: Symlink creation
-it "should create symlinks to dotfiles" && {
-  local test_home="$TEST_TMP_DIR/test_symlinks"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  # Run symlink creation
-  run_symlinks 2>&1 || true
-
-  # Check key symlinks
-  local created=0
-  [[ -L "$test_home/.zshrc" ]] && ((created++))
-  [[ -L "$test_home/.gitconfig" ]] && ((created++))
-  [[ -L "$test_home/.tmux.conf" ]] && ((created++))
-
-  if [[ $created -gt 0 ]]; then
-    pass "Created $created symlinks"
-  else
-    fail "No symlinks created"
-  fi
-}
-
-# Test: Backup existing files
-it "should backup existing files before symlinking" && {
-  local test_home="$TEST_TMP_DIR/test_backup"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-  local backup_root="$test_home/.dotfiles.backups"
-
-  # Create existing file
-  echo "original content" >"$test_home/.zshrc"
-  original_hash=$(shasum "$test_home/.zshrc" | cut -d' ' -f1)
-
-  # Run symlink creation
-  run_symlinks 2>&1 || true
-
-  # Check if backup was created
-  if [[ -d "$backup_root" ]]; then
-    # Find backup file
-    backup_file=$(find "$backup_root" -name ".zshrc" -type f 2>/dev/null | head -1)
-    if [[ -n "$backup_file" ]] && [[ -f "$backup_file" ]]; then
-      backup_hash=$(shasum "$backup_file" | cut -d' ' -f1)
-      if [[ "$original_hash" == "$backup_hash" ]]; then
-        pass "Original file backed up correctly"
-      else
-        fail "Backup file content doesn't match original"
-      fi
+# One line for each entry below a directory: links with their target, files with
+# a checksum.
+snapshot_dir() {
+  local entry
+  for entry in "$1"/**/*(DN); do
+    if [[ -L "$entry" ]]; then
+      print -r -- "$entry -> $(readlink "$entry")"
+    elif [[ -f "$entry" ]]; then
+      print -r -- "$entry $(cksum <"$entry")"
     else
-      fail "Backup file not found"
-    fi
-  else
-    fail "Backup directory not created"
-  fi
-}
-
-# Test: Handle broken symlinks
-it "should replace broken symlinks" && {
-  local test_home="$TEST_TMP_DIR/test_broken"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  # Create broken symlink
-  ln -s "/nonexistent/path" "$test_home/.zshrc"
-
-  # Run symlink creation
-  run_symlinks 2>&1 || true
-
-  # Check if symlink was replaced
-  if [[ -L "$test_home/.zshrc" ]]; then
-    target=$(readlink "$test_home/.zshrc")
-    if [[ "$target" == *"dotfiles"* ]]; then
-      pass "Broken symlink replaced"
-    else
-      fail "Symlink not pointing to dotfiles"
-    fi
-  else
-    fail "Symlink not created"
-  fi
-}
-
-# Test: Directory creation
-it "should create necessary directories" && {
-  local test_home="$TEST_TMP_DIR/test_dirs"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  # Run symlink creation
-  run_symlinks 2>&1 || true
-
-  # Check if config directories were created
-  local dirs_created=0
-  [[ -d "$test_home/.config" ]] && ((dirs_created++))
-  [[ -d "$test_home/.config/nvim" ]] && ((dirs_created++))
-  [[ -d "$test_home/.config/alacritty" ]] && ((dirs_created++))
-
-  if [[ $dirs_created -gt 0 ]]; then
-    pass "Created $dirs_created directories"
-  else
-    fail "No directories created"
-  fi
-}
-
-# Test: Symlink validation
-it "should validate symlink targets exist" && {
-  local test_home="$TEST_TMP_DIR/test_validate"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  # Run symlink creation
-  run_symlinks 2>&1 || true
-
-  # Check that symlinks point to existing files
-  local valid_links=0
-  local invalid_links=0
-
-  for link in "$test_home"/.* "$test_home"/.config/*; do
-    if [[ -L "$link" ]]; then
-      target=$(readlink "$link")
-      if [[ -e "$target" ]]; then
-        ((valid_links++))
-      else
-        ((invalid_links++))
-      fi
+      print -r -- "$entry"
     fi
   done
+}
 
-  if [[ $invalid_links -eq 0 ]] && [[ $valid_links -gt 0 ]]; then
-    pass "All $valid_links symlinks are valid"
-  else
-    fail "$invalid_links invalid symlinks found"
+# Start a test in an empty private HOME.
+fresh_home() {
+  export HOME="$TEST_TMP_DIR/symlinks/$1"
+  export PATH="$PRISTINE_PATH"
+  rm -rf "$HOME"
+  mkdir -p "$HOME"
+}
+
+# Make `uname` report the given system.
+fake_system() {
+  local bin="$TEST_TMP_DIR/symlinks/bin-$1"
+  mkdir -p "$bin"
+  print -r -- '#!/bin/sh'$'\n'"echo $1" >"$bin/uname"
+  chmod +x "$bin/uname"
+  export PATH="$bin:$PRISTINE_PATH"
+}
+
+# Every link the script must make on the given system, as "path -> source", with
+# the path relative to HOME and the source relative to the repo. The list is
+# written out here and not read from symlinks.sh, so that a line deleted there
+# shows up as a missing link.
+expected_links() {
+  local -a links=(
+    ".zshrc -> src/zsh/zshrc"
+    ".zshenv -> src/zsh/zshenv"
+    ".tmux.conf -> src/tmux.conf"
+    ".gitconfig -> src/git/gitconfig"
+    ".gitignore -> src/git/gitignore"
+    ".gitmessage -> src/git/gitmessage"
+    ".config/alacritty/alacritty.toml -> src/alacritty.toml"
+    ".config/nvim -> src/neovim"
+    ".config/wezterm -> src/wezterm"
+    ".config/kitty -> src/kitty"
+    ".ripgreprc -> src/ripgreprc"
+    ".editorconfig -> src/editorconfig"
+    ".latexmkrc -> src/language/latexmkrc"
+    ".clang-format -> src/language/.clang-format"
+    ".config/clangd/config.yaml -> src/language/clangd_config.yaml"
+    ".markdownlint.json -> src/language/markdownlint.json"
+    ".ruff.toml -> src/language/ruff.toml"
+    ".isort.cfg -> src/language/isort.cfg"
+    ".config/black -> src/language/pyproject.toml"
+  )
+  [[ "$1" == Linux ]] && links+=(".config/i3/config -> src/i3_config")
+  [[ -d "$DOTFILES_DIR/src/tmuxinator" ]] && links+=(".config/tmuxinator -> src/tmuxinator")
+  local script
+  for script in "$DOTFILES_DIR/src/scripts"/*(N*); do
+    [[ "$script" == *.md ]] || links+=(".local/bin/${script:t} -> src/scripts/${script:t}")
+  done
+  print -rl -- "${(@o)links}"
+}
+
+# Every link below HOME in the same form. A source outside the repo stays absolute.
+actual_links() {
+  local link source
+  local -a links=()
+  for link in "$HOME"/**/*(DN@); do
+    source="$(readlink "$link")"
+    links+=("${link#$HOME/} -> ${source#$DOTFILES_DIR/}")
+  done
+  print -rl -- "${(@o)links}"
+}
+
+# =============================================================================
+# Options
+# =============================================================================
+
+test_help_describes_the_options() {
+  fresh_home help
+  local output option
+  output=$(run_symlinks --help)
+  assert_success $?
+  for option in USAGE --dry-run --force --verbose; do
+    assert_contains "$output" "$option"
+  done
+  assert_not_contains "$output" "Unknown option"
+  assert_empty "$(snapshot_dir "$HOME")" "--help changed HOME"
+}
+
+test_unknown_option_changes_nothing() {
+  fresh_home unknown_option
+  local output
+  output=$(run_symlinks --no-such-option)
+  assert_failure $?
+  assert_contains "$output" "Unknown option: --no-such-option"
+  assert_empty "$(snapshot_dir "$HOME")"
+}
+
+test_dry_run_creates_nothing_in_an_empty_home() {
+  fresh_home dry_run_empty
+  local output
+  output=$(run_symlinks --dry-run)
+  assert_success $?
+  assert_contains "$output" "Would link"
+  assert_match "$output" "Would create: [1-9]"
+  assert_not_contains "$output" "Created:"
+  assert_empty "$(snapshot_dir "$HOME")"
+}
+
+# A link to the Neovim config that is replaced by a dry run would take the
+# editor's config away, so the foreign link here is that one.
+test_dry_run_changes_nothing_in_a_used_home() {
+  fresh_home dry_run
+  mkdir -p "$HOME/.config" "$HOME/.local/bin"
+  echo "mine" >"$HOME/.zshrc"
+  ln -s /elsewhere/nvim "$HOME/.config/nvim"
+  ln -s "$DOTFILES_DIR/src/git/gitconfig" "$HOME/.gitconfig"
+  ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$HOME/pyproject.toml"
+  ln -s "$DOTFILES_DIR/src/scripts/retired-script" "$HOME/.local/bin/retired-script"
+  local before output
+  before=$(snapshot_dir "$HOME")
+  output=$(run_symlinks --dry-run)
+  assert_success $?
+  assert_contains "$output" "Would backup and replace: $HOME/.config/nvim"
+  assert_not_contains "$output" "Would backup and replace: $HOME/.gitconfig"
+  assert_equals "$(snapshot_dir "$HOME")" "$before" "a dry run changed HOME"
+}
+
+# =============================================================================
+# Creating links
+# =============================================================================
+
+test_makes_exactly_the_expected_links() {
+  local system output differences
+  for system in Darwin Linux; do
+    fresh_home "manifest_$system"
+    fake_system "$system"
+    output=$(run_symlinks)
+    assert_success $? "symlinks.sh failed on $system"
+    assert_contains "$output" "Failed: 0"
+    differences=$(diff <(expected_links "$system") <(actual_links))
+    assert_empty "$differences" \
+      "wrong links on $system (< missing, > unexpected):"$'\n'"$differences"
+  done
+  export PATH="$PRISTINE_PATH"
+}
+
+test_second_run_leaves_correct_links_alone() {
+  fresh_home rerun
+  local output inode before
+  output=$(run_symlinks)
+  assert_success $?
+  inode=$(ls -di "$HOME/.config/nvim" | awk '{print $1}')
+  before=$(snapshot_dir "$HOME")
+  output=$(run_symlinks)
+  assert_success $?
+  assert_contains "$output" "Created: 0"
+  assert_contains "$output" "Backed up: 0"
+  assert_contains "$output" "Failed: 0"
+  assert_equals "$(ls -di "$HOME/.config/nvim" | awk '{print $1}')" "$inode" \
+    "the Neovim link was replaced"
+  assert_equals "$(snapshot_dir "$HOME")" "$before"
+}
+
+test_replaces_a_broken_link() {
+  fresh_home broken_link
+  ln -s /nonexistent/path "$HOME/.zshrc"
+  run_symlinks >/dev/null
+  assert_success $?
+  assert_equals "$(readlink "$HOME/.zshrc")" "$DOTFILES_DIR/src/zsh/zshrc"
+}
+
+test_prunes_only_its_own_stale_script_links() {
+  fresh_home stale_scripts
+  local bin="$HOME/.local/bin"
+  mkdir -p "$bin"
+  echo "keep" >"$HOME/tool"
+  ln -s "$DOTFILES_DIR/src/scripts/retired-script" "$bin/retired-script"
+  # In the repository, but not a command
+  ln -s "$DOTFILES_DIR/src/scripts/README.md" "$bin/README.md"
+  ln -s /nonexistent/tool "$bin/foreign-broken"
+  ln -s "$HOME/tool" "$bin/foreign-valid"
+  run_symlinks >/dev/null
+  assert_success $?
+  [[ ! -L "$bin/retired-script" ]] || fail "the stale link is still there"
+  [[ ! -L "$bin/README.md" ]] || fail "the link to README.md is still there"
+  assert_equals "$(readlink "$bin/foreign-broken")" "/nonexistent/tool"
+  assert_equals "$(readlink "$bin/foreign-valid")" "$HOME/tool"
+}
+
+# Several scripts source common.sh from the directory they are called in.
+test_scripts_run_through_their_links() {
+  fresh_home run_scripts
+  run_symlinks >/dev/null
+  assert_success $?
+  local script output
+  for script in fetch-quotes fixy install-ruby-lsp scratchpad; do
+    output=$(zsh -f "$HOME/.local/bin/$script" --help 2>&1 </dev/null)
+    assert_success $? "$script --help: $output"
+    assert_not_contains "$output" "no such file" "$script"
+  done
+}
+
+# =============================================================================
+# Backups
+# =============================================================================
+
+test_backs_up_an_existing_file() {
+  local option
+  for option in "" --force; do
+    fresh_home "backup$option"
+    echo "original content" >"$HOME/.zshrc"
+    run_symlinks ${option:+"$option"} >/dev/null
+    assert_success $?
+    local -a saved=("$HOME"/.dotfiles.backups/*/.zshrc(N))
+    assert_equals "${#saved[@]}" 1 "the file should be in the backup"
+    assert_equals "$(<"${saved[1]:-/dev/null}")" "original content"
+    assert_equals "$(readlink "$HOME/.zshrc")" "$DOTFILES_DIR/src/zsh/zshrc"
+  done
+}
+
+test_backs_up_an_existing_neovim_directory() {
+  fresh_home nvim_directory
+  mkdir -p "$HOME/.config/nvim"
+  echo "mine" >"$HOME/.config/nvim/init.lua"
+  local output
+  output=$(run_symlinks)
+  assert_contains "$output" "Backed up: 1"
+  assert_contains "$output" "Backups saved to:"
+  local -a saved=("$HOME"/.dotfiles.backups/*/.config/nvim/init.lua(N))
+  assert_equals "${#saved[@]}" 1 "the directory should be in the backup"
+  assert_equals "$(<"${saved[1]:-/dev/null}")" "mine"
+  assert_equals "$(readlink "$HOME/.config/nvim")" "$DOTFILES_DIR/src/neovim"
+}
+
+test_backs_up_a_foreign_neovim_link() {
+  fresh_home nvim_foreign_link
+  mkdir -p "$HOME/.config"
+  ln -s /elsewhere/nvim "$HOME/.config/nvim"
+  local output
+  output=$(run_symlinks)
+  assert_contains "$output" "Backed up: 1"
+  local -a saved=("$HOME"/.dotfiles.backups/*/.config/nvim(N@))
+  assert_equals "${#saved[@]}" 1 "the link itself should be in the backup"
+  assert_equals "$(readlink "${saved[1]:-/nonexistent}")" "/elsewhere/nvim"
+  assert_equals "$(readlink "$HOME/.config/nvim")" "$DOTFILES_DIR/src/neovim"
+}
+
+# =============================================================================
+# Failures
+# =============================================================================
+
+test_exits_non_zero_when_links_cannot_be_created() {
+  (( EUID == 0 )) && { skip "root can write to a read-only directory"; return }
+  fresh_home read_only
+  chmod 555 "$HOME"
+  local output rc
+  output=$(run_symlinks)
+  rc=$?
+  chmod 755 "$HOME"
+  assert_failure "$rc"
+  assert_match "$output" "Failed: [1-9]"
+}
+
+test_missing_source_is_a_failure_but_the_rest_is_linked() {
+  fresh_home missing_source
+  local copy="$TEST_TMP_DIR/symlinks/repo" output
+  rm -rf "$copy"
+  mkdir -p "$copy"
+  cp -R "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$copy/"
+  rm "$copy/src/ripgreprc"
+  output=$(DOTFILES_DIR="$copy" run_symlinks)
+  assert_failure $?
+  assert_contains "$output" "Source not found: $copy/src/ripgreprc"
+  assert_contains "$output" "Failed: 1"
+  # Linked after ripgreprc.
+  assert_equals "$(readlink "$HOME/.editorconfig")" "$copy/src/editorconfig"
+  rm -rf "$copy"
+}
+
+# =============================================================================
+# HOME must not look like a Python project
+# =============================================================================
+
+test_old_pyproject_link_is_removed() {
+  fresh_home old_pyproject
+  ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$HOME/pyproject.toml"
+  run_symlinks >/dev/null
+  assert_success $?
+  [[ ! -L "$HOME/pyproject.toml" ]] || fail "the old link is still there"
+
+  if command -v uv >/dev/null 2>&1; then
+    mkdir -p "$HOME/project/deep"
+    (cd "$HOME/project/deep" && uv run --offline --no-config python -c pass) >/dev/null 2>&1
+    [[ ! -e "$HOME/.venv" && ! -e "$HOME/uv.lock" ]] || fail "uv treated HOME as a project"
   fi
 }
 
-# Test: Help message
-it "should display help message" && {
-  output=$(run_symlinks --help 2>&1 || true)
+test_other_pyproject_files_are_left_alone() {
+  fresh_home own_pyproject
+  echo "mine" >"$HOME/pyproject.toml"
+  run_symlinks >/dev/null
+  assert_equals "$(<"$HOME/pyproject.toml")" "mine"
 
-  if [[ "$output" == *"Usage"* || "$output" == *"usage"* || "$output" == *"symlink"* ]]; then
-    pass "Help output includes usage information"
-  else
-    fail "Help output should include usage information"
-  fi
+  fresh_home foreign_pyproject
+  ln -s /elsewhere/pyproject.toml "$HOME/pyproject.toml"
+  run_symlinks >/dev/null
+  assert_equals "$(readlink "$HOME/pyproject.toml")" "/elsewhere/pyproject.toml"
 }
 
-# Test: Force mode
-it "should support force mode to overwrite without backup" && {
-  local test_home="$TEST_TMP_DIR/test_force"
-  mkdir -p "$test_home"
-
-  export HOME="$test_home"
-
-  # Create existing file
-  echo "will be overwritten" >"$test_home/.zshrc"
-
-  # Run with force flag
-  output=$(run_symlinks --force 2>&1 || true)
-
-  # Check symlink was created
-  if [[ -L "$test_home/.zshrc" ]]; then
-    pass "Force mode overwrote existing file"
-  else
-    fail "Symlink not created in force mode"
-  fi
-}
-
-# Test: Prune stale script symlinks in ~/.local/bin without touching third-party links
-it "should prune broken dotfiles script symlinks in ~/.local/bin" && {
-  local test_home="$TEST_TMP_DIR/test_stale_scripts"
-  mkdir -p "$test_home/.local/bin" "$test_home/external"
-  echo "keep" >"$test_home/external/tool"
-
-  export HOME="$test_home"
-
-  # Broken symlink into $DOTFILES_DIR/src/scripts/ (simulates retired displaysleep)
-  ln -s "$DOTFILES_DIR/src/scripts/retired-nonexistent-script" \
-    "$test_home/.local/bin/retired-nonexistent-script"
-  # External symlink (must NOT be removed even if broken)
-  ln -s "/nonexistent/external-tool" "$test_home/.local/bin/external-broken"
-  ln -s "$test_home/external/tool" "$test_home/.local/bin/external-valid"
-
-  # Dry-run must leave the stale symlink untouched
-  run_symlinks --dry-run >/dev/null 2>&1 || true
-  if [[ ! -L "$test_home/.local/bin/retired-nonexistent-script" ]]; then
-    fail "Dry run should not delete stale script symlink"
-  else
-    # Real run should prune stale dotfiles script link, link disp, and keep external links
-    run_symlinks >/dev/null 2>&1 || true
-    if [[ ! -L "$test_home/.local/bin/retired-nonexistent-script" ]] \
-      && [[ -L "$test_home/.local/bin/disp" ]] \
-      && [[ -L "$test_home/.local/bin/external-broken" ]] \
-      && [[ -L "$test_home/.local/bin/external-valid" ]]; then
-      pass "Stale dotfiles script symlink pruned and external links preserved"
-    else
-      fail "Stale script cleanup or external link preservation failed"
-    fi
-  fi
-}
-
-# Run tests
+run_test_functions
+rm -rf "$TEST_TMP_DIR/symlinks"
 run_tests
-exit $?
