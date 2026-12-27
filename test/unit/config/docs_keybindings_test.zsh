@@ -203,8 +203,13 @@ keymaps_of() {
 
 # Fill BOUND with "keymap sequence" -> widget for all keys, and OWN with the ones that differ
 # from plain zsh. The two shells are the configured one and one with only "bindkey -v". Both leave
-# out /etc/zshrc, which binds more keys on some systems.
+# out /etc/zshrc, which binds more keys on some systems. The configured one gets a terminal: zshrc
+# loads the keys of fzf only where there is a line editor.
+#
+# HAS_FZF says whether that shell can have the keys of fzf, not whether it has them. If they are
+# missing although fzf is there, the rows of the page must fail and not be left out.
 typeset -A BOUND OWN
+typeset -i HAS_FZF=0
 load_shell_keys() {
   local keymap sequence widget which binding
   local -A plain=()
@@ -213,13 +218,12 @@ load_shell_keys() {
       for line in "${(@f)$(bindkey -M $map)}"; do
         print -r -- "KEY $1 $map ${(Q)line% *} ${line##* }"
       done
-    done
-    print -r -- "FZF ${+widgets[fzf-file-widget]}"'
+    done'
   new_sandbox docs_keybindings
   {
     sandbox_zsh -f -c "bindkey -v; $list" zsh plain
-    sandbox_zsh -d -ic "$list" zsh ours
-  } | grep -aoE '(KEY|FZF) .*' >"$SANDBOX/bindings"
+    sandbox_terminal_zsh -d -ic "$list" zsh ours
+  } | grep -ao 'KEY .*' >"$SANDBOX/bindings"
   while read -r which keymap sequence widget; do
     binding="$keymap $sequence"
     if [[ "$which" == plain ]]; then
@@ -230,7 +234,7 @@ load_shell_keys() {
     # Plain characters need no words.
     [[ "$widget" == (self-insert|"${plain[$binding]:-}") ]] || OWN[$binding]="$widget"
   done < <(sed -n 's/^KEY //p' "$SANDBOX/bindings")
-  HAS_FZF=$(sed -n '$s/^FZF //p' "$SANDBOX/bindings")
+  sandbox_env fzf --zsh >/dev/null 2>&1 && HAS_FZF=1
   (( $#BOUND > 100 )) || fail "the keys of the shell could not be read: $(sandbox_errors)"
 }
 load_shell_keys
@@ -239,9 +243,10 @@ test_shell_keys_run_what_the_page_says() {
   local section key text widget keymap sequence binding
   local -a reply
   local -i checked=0
+  (( HAS_FZF )) || skip "rows of fzf keys: fzf is not installed, or has no --zsh option"
   key_rows shell.md | while IFS=$TAB read -r section key text widget; do
     for keymap in $(keymaps_of "$section"); do
-      [[ "$widget" == fzf-* && "$HAS_FZF" == 0 ]] && continue
+      [[ "$widget" == fzf-* ]] && (( ! HAS_FZF )) && continue
       sequences_of "$key"
       for sequence in $reply; do
         checked+=1
