@@ -1,7 +1,10 @@
 #!/usr/bin/env zsh
-# The test files that execute setup scripts must stay inside their temp dir, and must work
-# when started without the runner. Each one runs here with none of the runner's variables and
-# with a decoy HOME that holds a Neovim link, and the decoy must not change.
+# The test files listed below execute setup scripts. They must stay inside their temp dir, and
+# must work when started without the runner. Each one runs here with none of the runner's
+# variables and with a decoy HOME that holds a Neovim link, and the decoy must not change.
+# Others that execute setup scripts are not listed: symlinks_test.zsh and uninstall_test.zsh
+# set a private HOME themselves, and the install, update and README tests give every script
+# the HOME of a sandbox.
 
 source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 

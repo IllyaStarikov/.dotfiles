@@ -1,5 +1,5 @@
 {
-  "_comment": "Installer URLs. The flat string form (.installers.<name>) is the canonical URL — pinned to a specific commit/tag where possible. The matching .installers.<name>_sha256 sibling holds the sha256 of the script at that URL, OR is null for Rust, whose installer changes at that address with each release of rustup. The one of Starship is for macOS only. The L7 helper at src/lib/installer.zsh reads both and either verifies before exec or falls back to TLS-min only.",
+  "_comment": "Installer URLs. The flat string form (.installers.<name>) is the canonical URL — pinned to a specific commit/tag where possible. The matching .installers.<name>_sha256 sibling holds the sha256 of the script at that URL, OR is null for Rust, whose installer changes at that address with each release of rustup. The one of Starship is for macOS only. src/lib/installer.zsh reads both and either verifies before exec or falls back to TLS-min only.",
   "installers": {
     "homebrew": "https://raw.githubusercontent.com/Homebrew/install/5753984d1eb214c40e86489416be2d38972f836a/install.sh",
     "homebrew_sha256": "f3e91784ffeda32bc397de7acc1154724cc47522a459c9ac656cca176eeba457",
