@@ -257,6 +257,8 @@ test_searches_cover_what_the_page_says() {
     (( $#titles )) || { titles=("${cells[@]}"); continue; }
     command="$cells[1]"
     output="$(cd "$project" && sandbox_zsh -f -c "source ~/.zshenv; $command")"
+    # GNU grep names a binary file with a match on stderr. No other message there is a find.
+    output+=$'\n'"$(sandbox_errors | grep '^grep: .*: binary file matches$')"
     assert_contains "$output" plain/word.txt "$command" || continue
     for (( column = 2; column <= $#titles; column++ )); do
       checked+=1
