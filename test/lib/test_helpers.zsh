@@ -8,19 +8,25 @@ typeset -g __TEST_LIB="${${(%):-%x}:A:h}"
 export TEST_DIR="${${TEST_DIR:-${__TEST_LIB:h}}:a}"
 export DOTFILES_DIR="${${DOTFILES_DIR:-${TEST_DIR:h}}:a}"
 
+# Let a signal end the file with `exit`, because zsh runs the EXIT trap and the exit hooks, which
+# remove directories, only then. The runner stops a file with timeout(1), which sends TERM twice,
+# and only the first signal counts. A trap must not replace itself with `trap ""` for that: when
+# the second signal is handled inside the first one, zsh 5.9 goes on with a trap that is gone, and
+# crashes. A second call keeps the count.
+exit_on_signals() {
+  typeset -gi __SIGNALS
+  trap '(( __SIGNALS++ )) || exit 129' HUP
+  trap '(( __SIGNALS++ )) || exit 130' INT
+  trap '(( __SIGNALS++ )) || exit 143' TERM
+}
+
 # Such a file also gets a temporary directory, which is removed when this process ends.
 zmodload zsh/system
 if [[ -z "${TEST_TMP_DIR:-}" ]]; then
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-test.XXXXXX")" || exit 1
   TEST_TMP_DIR="${TEST_TMP_DIR:A}"
   typeset -gr __OWN_TMP_DIR="$TEST_TMP_DIR" __TMP_DIR_OWNER="$sysparams[pid]"
-  # zsh runs its exit hooks, one of which removes the directory, only when it exits by itself.
-  # timeout(1) sends TERM twice, and the second one must not end the hooks. The traps count the
-  # signals and do not replace themselves with `trap ""`: when the second one is handled inside
-  # the first one, zsh 5.9 goes on with a trap that is gone, and crashes.
-  typeset -gi __SIGNALS=0
-  trap '(( __SIGNALS++ )) || exit 130' INT
-  trap '(( __SIGNALS++ )) || exit 143' TERM
+  exit_on_signals
 fi
 export TEST_TMP_DIR="${TEST_TMP_DIR:a}"
 
@@ -77,6 +83,7 @@ source "${DOTFILES}/src/lib/init.zsh" 2>/dev/null || {
 # hooks: subshells, and the child of zpty, where ZSH_SUBSHELL is the same as here.
 _remove_own_tmp_dir() {
   [[ "${__TMP_DIR_OWNER:-}" == "$sysparams[pid]" ]] || return 0
+  trap '' HUP INT TERM # also for rm, which a signal to the process group would stop
   # A tmux server may still use a socket in there. When the directory is gone, its programs
   # would talk to the live server instead.
   local -a sockets=("$__OWN_TMP_DIR"/**/*(DN=))

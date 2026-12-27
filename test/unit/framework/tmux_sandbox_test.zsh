@@ -198,6 +198,22 @@ SCRIPT
   done
 }
 
+# A test file that is started directly has a TEST_TMP_DIR of its own, which its exit hooks remove.
+test_a_signal_after_the_sandbox_still_runs_the_exit_hooks() {
+  local ended="$TEST_TMP_DIR/ended"
+  mkdir "$ended"
+  cat >"$ended.zsh" <<'SCRIPT'
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
+new_tmux_sandbox
+stop_tmux_sandbox
+kill -TERM $$
+SCRIPT
+  env -u TEST_TMP_DIR TMPDIR="$ended" TMUX_TMPDIR="$TMUX_SANDBOX" zsh -f "$ended.zsh"
+  assert_equals $? 143 "Exit status"
+  assert_empty "$(print -r -- "$ended"/*(N))" "Left behind"
+}
+
 run_test_functions
 stop_tmux_sandbox
 cleanup_test

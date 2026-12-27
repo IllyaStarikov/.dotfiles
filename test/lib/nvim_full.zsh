@@ -53,13 +53,7 @@ nvim_full_setup() {
   # The shims of pyenv, among them formatters, look for their installation in HOME.
   [[ -z "${PYENV_ROOT:-}" && -d "$HOME/.pyenv" ]] && export PYENV_ROOT="$HOME/.pyenv"
 
-  # The runner stops a file with SIGTERM, and zsh runs the EXIT trap only when it exits by itself.
-  # timeout(1) sends the signal twice, and only the first one counts. A trap must not replace itself
-  # with `trap ""` for that: when the second signal is handled inside the first one, zsh 5.9 goes on
-  # with a trap that is gone, and crashes.
-  typeset -gi NVIM_FULL_SIGNALS=0
-  trap '(( NVIM_FULL_SIGNALS++ )) || exit 130' INT
-  trap '(( NVIM_FULL_SIGNALS++ )) || exit 143' TERM
+  exit_on_signals # so that the EXIT trap of the file removes the directory
 
   # Short on purpose: the name of an undo file is the whole path of the edited file.
   NVIM_FULL="$(mktemp -d /tmp/nvim-full.XXXXXX)" || return 1
@@ -96,7 +90,7 @@ nvim_full_setup() {
 }
 
 nvim_full_cleanup() {
-  trap '' INT TERM # also for rm, which a signal to the process group would stop
+  trap '' HUP INT TERM # also for rm, which a signal to the process group would stop
   [[ "${NVIM_FULL:-}" == */nvim-full.* ]] && rm -rf "$NVIM_FULL"
 }
 

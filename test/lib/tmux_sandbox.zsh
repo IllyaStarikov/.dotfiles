@@ -39,14 +39,7 @@ new_tmux_sandbox() {
   mkdir -m 700 "${TMUX_SOCKET:h}" && mkfifo "$TMUX_SANDBOX/alive" || exit 1
   exec {TMUX_SANDBOX_PIPE}<>"$TMUX_SANDBOX/alive"
 
-  # A signal ends the shell without running the EXIT trap unless it is trapped.
-  # timeout(1) sends TERM twice, and only the first one counts. A trap must not
-  # replace itself with `trap ""` for that: when the second signal is handled
-  # inside the first one, zsh 5.9 goes on with a trap that is gone, and crashes.
-  TMUX_SANDBOX_SIGNALS=0
-  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 129' HUP
-  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 130' INT
-  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 143' TERM
+  exit_on_signals # so that the EXIT trap of the file calls stop_tmux_sandbox
 }
 
 # True when TMUX_SANDBOX names a directory that new_tmux_sandbox has made. Ask
@@ -113,5 +106,5 @@ stop_tmux_sandbox() {
     fail "Processes of this test are still running, so $TMUX_SANDBOX was not removed"
   fi
   TMUX_SANDBOX="" TMUX_SOCKET=""
-  trap - HUP INT TERM
+  exit_on_signals # test_helpers.zsh may have a TEST_TMP_DIR to remove
 }

@@ -88,13 +88,14 @@ test_a_file_that_is_stopped_removes_its_directory() {
 
 # timeout(1) signals a file twice. When both signals arrive while zsh is busy, here with a long
 # expansion, it runs the trap for the second one inside the trap for the first one. In a function,
-# both of them run to their end.
+# both of them run to their end. The loop ends by itself, because a background job starts with INT
+# ignored: without a trap for it, nothing would stop the file.
 test_two_signals_at_once_remove_the_directory() {
   local -a path=("$TEST_TMP_DIR/bin" $path)
   local output="$TEST_TMP_DIR/busy" signal expected directory file rc
   local -i tries
   write_probe 'print -r -- "$NVIM_FULL"' \
-    'test_busy() { while true; do : {1..1000000}; done; }' test_busy
+    'test_busy() { while (( SECONDS < 10 )); do : {1..1000000}; done; }' 'SECONDS=0; test_busy'
   for signal expected in INT 130 TERM 143; do
     rm -f "$output"
     DOTFILES_DIR="$CHECKOUT" XDG_DATA_HOME="$DATA" zsh "$PROBE" >"$output" 2>&1 </dev/null &
@@ -122,7 +123,7 @@ test_a_signal_during_the_cleanup_does_not_stop_it() {
 kill -s "$SIGNAL" "$PPID" "$$"
 exec /bin/rm "$@"
 SH
-  for signal expected in INT 130 TERM 143; do
+  for signal expected in HUP 129 INT 130 TERM 143; do
     SIGNAL=$signal probe "" 0 'print -r -- "$NVIM_FULL"' \
       'path=("$TEST_TMP_DIR/signaled" $path)' 'kill -s "$SIGNAL" $$'
     assert_equals "$RC" "$expected" "Exit status after two SIG$signal"

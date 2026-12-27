@@ -113,7 +113,7 @@ exec /bin/rm "$@"
 SH
   write_probe 'print -r -- "$NVIM_SANDBOX"' 'path=("$TEST_TMP_DIR/signaled" $path)' \
     'kill -s "$SIGNAL" $$'
-  for signal expected in INT 130 TERM 143; do
+  for signal expected in HUP 129 INT 130 TERM 143; do
     output="$(SIGNAL=$signal zsh "$PROBE" 2>&1 </dev/null)"
     rc=$?
     assert_equals "$rc" "$expected" "Exit status after two SIG$signal"

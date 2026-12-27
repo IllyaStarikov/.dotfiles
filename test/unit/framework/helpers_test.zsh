@@ -307,7 +307,7 @@ for ending in 'trap "[[ -d \$TEST_TMP_DIR ]] || print too early" EXIT; exit 0|0'
 done
 
 # zsh runs no exit hooks when a signal ends it.
-for signal in INT:130 TERM:143; do
+for signal in HUP:129 INT:130 TERM:143; do
   start_directly -- "kill -${signal%:*} \$\$" 'print "still running"'
   check "SIG${signal%:*} ends the file with status ${signal#*:}, and it is removed as well" \
     eval '(( PROBE_RC == ${signal#*:} )) && ! says "still running" && [[ ! -e "$USED_TMP_DIR" ]]'
@@ -329,6 +329,39 @@ done
 start_directly LC_ALL=en_US.UTF-8 LC_CTYPE=C -- \
   'assert_equals "${LC_ALL-unset} $LC_CTYPE $LC_COLLATE" "unset en_US.UTF-8 C"'
 check "it sorts by bytes, and LC_ALL only sets the character set" test "$PROBE_RC" -eq 0
+
+# timeout(1) also signals the process group, and so the rm that removes the directory. The many
+# files give the second signal the time to arrive while rm runs.
+test_case "it is removed also when the second signal reaches rm"
+if (( ${+commands[timeout]} + ${+commands[gtimeout]} )); then
+  cat >"$CHECKOUT/test/unit/a_test.zsh" <<'SCRIPT'
+source "${0:A:h:h}/lib/test_helpers.zsh"
+print -r -- "$TEST_TMP_DIR"
+: >{1..20000}
+(
+  trap "" TERM
+  sleep 0.1
+  kill -TERM $$
+  while files=(*(N)) && (( ${#files} == 20000 && SECONDS < 20 )); do :; done
+  kill -TERM -- -$PPID # the group of timeout, in which this process is
+) &
+busy() { while (( SECONDS < 20 )); do : {1..1000000}; done; }
+busy
+SCRIPT
+  USED_TMP_DIR="$(env -u TEST_TMP_DIR TMPDIR="$WORK/tmpdir" \
+    ${commands[timeout]:-$commands[gtimeout]} --kill-after=5 30 \
+    zsh "$CHECKOUT/test/unit/a_test.zsh" 2>/dev/null </dev/null)"
+  PROBE_RC=$? PROBE_OUT="" COUNTS="used $USED_TMP_DIR"
+  if (( PROBE_RC == 143 )) && [[ "$USED_TMP_DIR" == "${WORK:A}"/tmpdir/?* && ! -e "$USED_TMP_DIR" ]]
+  then
+    pass
+  else
+    (( BROKEN += 1 ))
+    fail "exit status $PROBE_RC, $COUNTS"
+  fi
+else
+  skip "neither timeout nor gtimeout is installed"
+fi
 
 # tmux falls back to /tmp, the live server, when the directory of its socket is gone.
 start_directly -- 'zmodload zsh/net/socket; mkdir tmux-1; cd tmux-1; zsocket -l default'

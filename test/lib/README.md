@@ -55,10 +55,9 @@ fi
 
 This sets `TEST_DIR`, `DOTFILES_DIR` and `TEST_TMP_DIR`, unless the runner has done so, and
 changes to `TEST_TMP_DIR`. A `TEST_TMP_DIR` that it made is removed when the file ends, after
-an EXIT trap of the file, also with Ctrl-C or SIGTERM. A file that sets its own traps for
-these signals has to call `exit` in them, for the first signal only: `timeout` sends two. Such a
-trap counts them, because one that replaces itself with `trap ""` can crash zsh. The directory
-stays when there is a tmux socket in it.
+an EXIT trap of the file, also with Ctrl-C, SIGHUP or SIGTERM. A file that sets its own traps for
+these signals has to call `exit` in them, for the first signal only: `timeout` sends two. Call
+`exit_on_signals` for traps that do that. The directory stays when there is a tmux socket in it.
 
 ## Core Functions
 
@@ -131,6 +130,7 @@ failure, as skipped when it calls `skip` or returns 77, and otherwise as failed.
 ```bash
 setup_test                           # Empty TEST_TMP_DIR
 cleanup_test                         # The same, at the end
+exit_on_signals                      # Run the EXIT trap also after Ctrl-C, SIGHUP or SIGTERM
 stand_in "$dir/git" <<<'echo "$*"'   # Make a program that runs these shell commands
 system_tools_without "$dir" jq       # Fill $dir, a PATH with the system's tools but jq and tmux
 snapshot_dir "$HOME"                 # Print what is in there, to compare it after a change

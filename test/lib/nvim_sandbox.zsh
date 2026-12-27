@@ -15,13 +15,7 @@ nvim_sandbox_init() {
     return 77
   fi
 
-  # The runner stops a file with SIGTERM, and zsh runs the EXIT trap, which removes the directory,
-  # only when it exits by itself. timeout(1) sends the signal twice, and only the first one counts.
-  # A trap must not replace itself with `trap ""` for that: when the second signal is handled inside
-  # the first one, zsh 5.9 goes on with a trap that is gone, and crashes.
-  typeset -gi NVIM_SANDBOX_SIGNALS=0
-  trap '(( NVIM_SANDBOX_SIGNALS++ )) || exit 130' INT
-  trap '(( NVIM_SANDBOX_SIGNALS++ )) || exit 143' TERM
+  exit_on_signals # so that the EXIT trap of the file removes the directory
 
   # Short on purpose: Unix socket paths are limited to about 100 characters.
   NVIM_SANDBOX="$(mktemp -d /tmp/nvim-sandbox.XXXXXX)" || return 1
@@ -87,7 +81,7 @@ LUA
 }
 
 nvim_sandbox_cleanup() {
-  trap '' INT TERM # also for rm, which a signal to the process group would stop
+  trap '' HUP INT TERM # also for rm, which a signal to the process group would stop
   [[ "${NVIM_SANDBOX:-}" == */nvim-sandbox.* ]] && rm -rf "$NVIM_SANDBOX"
 }
 
