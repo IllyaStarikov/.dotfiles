@@ -6,6 +6,7 @@ export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h:h}}"
 export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-scripts-test-$$}"
 mkdir -p "$TEST_TMP_DIR"
 source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+zmodload -F zsh/files b:ln b:mkdir # as commands, these would be hundreds of processes
 
 readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitscripts.XXXXXX")"
 # Assembled here, because the repo's own secret scan would stop on the whole string.
@@ -20,17 +21,30 @@ unset GIT_CONFIG_GLOBAL GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE SSH_AUTH_SOCK DOTFI
 unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 
 typeset ROOT CHECKOUT OUT
-typeset -i RC
+typeset -i RC CASES=0
+
+# The files of every checkout below. They are copied once and hard-linked from here, because
+# macOS checks a script before its first run, which takes about a second on a busy machine: a
+# link is the file that was checked, a copy is a new one. A test may replace or remove such a
+# file, but not write into it, because the other tests share it.
+readonly TEMPLATE="$WORK/template"
+mkdir -p "$TEMPLATE/src/scripts"
+cp -R "$DOTFILES_DIR/src/git" "$DOTFILES_DIR/src/lib" "$TEMPLATE/src/"
+cp "$DOTFILES_DIR/src/scripts/common.sh" "$TEMPLATE/src/scripts/"
 
 # Start over with an empty HOME and a checkout that is not at ~/.dotfiles.
 fresh() {
-  ROOT="$(mktemp -d "$WORK/case.XXXXXX")"
+  local file
+  ROOT="$WORK/case.$((++CASES))"
   CHECKOUT="$ROOT/checkout"
   export HOME="$ROOT/home"
   export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
-  mkdir -p "$HOME" "$CHECKOUT/src/scripts"
-  cp -R "$DOTFILES_DIR/src/git" "$DOTFILES_DIR/src/lib" "$CHECKOUT/src/"
-  cp "$DOTFILES_DIR/src/scripts/common.sh" "$CHECKOUT/src/scripts/"
+  mkdir -p "$HOME"
+  for file in "$TEMPLATE"/**/*(.D); do
+    file="${file#$TEMPLATE/}"
+    mkdir -p "$CHECKOUT/${file:h}"
+    ln "$TEMPLATE/$file" "$CHECKOUT/$file"
+  done
   git init -q "$CHECKOUT"
 }
 
@@ -284,8 +298,15 @@ restore_identity() {
   export GIT_COMMITTER_NAME=Tester GIT_COMMITTER_EMAIL=tester@example.invalid
 }
 
-# Usage: make_key <file name>
-make_key() { ssh-keygen -q -t ed25519 -N '' -C "$1" -f "$HOME/.ssh/$1"; }
+# Usage: make_key <file name>   Links a key pair that is generated once.
+make_key() {
+  local key="$WORK/keys/$1"
+  if [[ ! -f "$key" ]]; then
+    mkdir -p "$WORK/keys"
+    ssh-keygen -q -t ed25519 -N '' -C "$1" -f "$key"
+  fi
+  ln "$key" "$key.pub" "$HOME/.ssh/"
+}
 
 # Usage: run_signing [answer]...   Types the answers, one per line, and then ends the input.
 run_signing() {
@@ -367,16 +388,17 @@ test_signing_setup_offers_every_public_key() {
 
 test_signing_setup_asks_again_after_an_invalid_selection() {
   local answer
+  local -a invalid=('' 0 3 -1 abc 1x)
   {
     signing_home
     make_key id_ed25519
     make_key github_work
-    for answer in '' 0 3 -1 abc 1x; do
-      run_signing "$answer"
-      assert_failure $RC "'$answer' and then the end of the input"
-      assert_contains "$OUT" "Invalid selection" "answer '$answer'"
-      [[ ! -e "$HOME/.gitconfig.local" ]] || fail "'$answer' changed the git config"
+    run_signing "${invalid[@]}"
+    assert_failure $RC "invalid answers and then the end of the input"
+    for answer in "${invalid[@]}"; do
+      assert_contains "$OUT" "Invalid selection: '$answer'"
     done
+    [[ ! -e "$HOME/.gitconfig.local" ]] || fail "an invalid answer changed the git config"
 
     run_signing abc 2
     assert_success $RC "$OUT"
