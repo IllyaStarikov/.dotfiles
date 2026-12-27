@@ -1,3 +1,8 @@
+# Global ignore file: applies to every repository on this machine, and ripgrep, fd, fzf and
+# Telescope hide what it matches. List only files that are never source in any project (OS and
+# editor noise, caches, compiled objects, secrets). Build directories, lock files and other
+# project layout (build/, lib/, bin/, *.lock) belong in that project's own .gitignore.
+
 # macOS system files
 # keep-sorted start
 .DS_Store
@@ -16,10 +21,7 @@ ehthumbs.db
 *.un~
 *~
 .netrwhist
-.vim/
-.vscode/
 Session.vim
-tags
 tags.lock
 tags.temp
 # keep-sorted end
@@ -31,8 +33,6 @@ tags.temp
 .pnp.*
 .pnpm-store/
 .yarn/
-build/
-dist/
 node_modules/
 # keep-sorted end
 
@@ -67,17 +67,14 @@ node_modules/
 *.cb2
 *.dpth
 *.dvi
-*.eps
 *.fdb_latexmk
 *.figlist
 *.fls
-*.fmt
 *.fot
 *.glg
 *.glo
 *.gls
 *.glsdefs
-*.ist
 *.latexmain
 *.loa
 *.loe
@@ -87,20 +84,17 @@ node_modules/
 *.lzs
 *.lzo
 *.maf
-*.md5
 *.mlf
 *.mlt
 *.mtc[0-9]*
 *.nav
 *.out
 *.pdfsync
-*.ps
 *.pytxcode
 *.run.xml
 *.slf[0-9]*
 *.slt[0-9]*
 *.snm
-*.sta
 *.stc[0-9]*
 *.synctex
 *.synctex(busy)
@@ -122,14 +116,10 @@ pythontex-files-*/
 *.cover
 *.egg
 *.egg-info/
-*.manifest
-*.mo
-*.pot
 *.py,cover
 *.py[cod]
 *.sage.py
 *.so
-*.spec
 .cache
 .coverage
 .coverage.*
@@ -157,12 +147,10 @@ pythontex-files-*/
 .uv/
 .venv
 .webassets-cache
-/site
 __pycache__/
 __pypackages__/
 celerybeat-schedule
 celerybeat.pid
-cover/
 coverage.xml
 cython_debug/
 db.sqlite3
@@ -170,59 +158,35 @@ db.sqlite3-journal
 develop-eggs/
 dmypy.json
 docs/_build/
-downloads/
-eggs/
-ENV/
 env.bak/
-env/
 htmlcov/
-instance/
-ipython_config.py
-lib/
-lib64/
-local_settings.py
-MANIFEST
 nosetests.xml
-parts/
 pip-delete-this-directory.txt
 pip-log.txt
 profile_default/
-sdist/
 share/python-wheels/
-target/
-var/
 venv.bak/
 venv/
-wheels/
 # keep-sorted end
 
 # C/C++ build artifacts
 # keep-sorted start
 *.a
-*.app
 *.aps
 *.cachefile
-*.cbp
-*.cmd
-*.d
 *.dll
 *.dSYM/
 *.dylib
 *.elf
 *.exe
-*.exp
 *.gch
-*.hex
 *.i*86
 *.idb
 *.ilk
 *.ko
 *.la
 *.lai
-*.lib
 *.lo
-*.map
-*.mod*
 *.ncb
 *.o
 *.obj
@@ -231,43 +195,25 @@ wheels/
 *.pch
 *.pdb
 *.rsuser
-*.sdf
-*.sln
 *.sln.docstates
 *.slo
 *.so.*
 *.su
 *.suo
-*.user
 *.userosscache
 *.VC.db
 *.VC.VC.opendb
-*.vcxproj
-*.vcxproj.filters
 *.vcxproj.user
 *.x86_64
 .cache/
 .ccls-cache/
-.cproject
-.project
-.settings/
 .tmp_versions/
 .vs/
-[Aa][Rr][Mm]/
-[Aa][Rr][Mm]64/
-[Bb]in/
-[Ll]og/
-[Ll]ogs/
-[Oo]bj/
-_deps
-bld/
-build-*/
 CMakeCache.txt
 CMakeFiles
 CMakeLists.txt.user
 CMakeScripts
 cmake_install.cmake
-compile_commands.json
 CTestTestfile.cmake
 dkms.conf
 install_manifest.txt
@@ -275,15 +221,11 @@ ipch/
 Mkfile.old
 Module.symvers
 modules.order
-Testing
-x64/
-x86/
 # keep-sorted end
 
 # Rust build artifacts
 # keep-sorted start
 **/*.rs.bk
-/target/
 # keep-sorted end
 
 # Ruby artifacts
@@ -291,9 +233,7 @@ x86/
 *.gem
 .bundle/
 .rbenv-version
-.ruby-version
 .rvmrc
-Gemfile.lock
 vendor/bundle/
 # keep-sorted end
 
@@ -331,12 +271,6 @@ secrets/
 tmux-client-*.log
 tmux-server-*.log
 # keep-sorted end
-
-# Lock files (except those explicitly needed)
-# NOTE: Order matters — *.lock must come first, negations override after
-*.lock
-!Cargo.lock
-!yarn.lock
 
 # History files
 # keep-sorted start

@@ -10,57 +10,103 @@ readonly SCRIPT_NAME="$(basename "$0")"
 DOTFILES_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 source "${DOTFILES_ROOT}/src/scripts/common.sh"
 
-# Configuration
-DOTFILES_DIR="${HOME}/.dotfiles"
-HOOKS_SRC_DIR="${DOTFILES_DIR}/src/git"
-GIT_HOOKS_DIR="${DOTFILES_DIR}/.git/hooks"
+# The hooks always come from the checkout this script is in, whatever repo they go to.
+readonly HOOKS_SRC_DIR="$SCRIPT_DIR"
 
-# Main execution
+# Ask git for a directory of a repo. Works when .git is a file (submodules, worktrees).
+# Usage: git_path <repo> <rev-parse arguments>
+git_path() {
+  local dir
+  dir="$(git -C "$1" rev-parse --path-format=absolute "${@:2}" 2>/dev/null)" || return 1
+  print -r -- "${dir:A}"
+}
+
+# A hook that points into a linked worktree dangles once the worktree is removed, and git skips
+# a dangling hook without a word.
+in_linked_worktree() {
+  local git_dir common_dir
+  git_dir="$(git_path "$1" --git-dir)" || return 1
+  common_dir="$(git_path "$1" --git-common-dir)" || return 1
+  [[ "$git_dir" != "$common_dir" ]]
+}
+
+# Link one hook into a hooks directory. A symlink, not a copy, so that edits to the source hook
+# take effect at once: a copied secret scan goes stale and keeps running its old checks.
+link_hook() {
+  local hook="$1" dest="$2/${${1:t}%-hook}"
+
+  echo -n "Installing ${dest:t}... "
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    local backup="${dest}.backup"
+    [[ -e "$backup" ]] && backup+=".$(date +%Y%m%d_%H%M%S)"
+    mv "$dest" "$backup" || return 1
+    echo -n "(old hook kept as ${backup:t}) "
+  fi
+  chmod +x "$hook" && ln -sf "$hook" "$dest" || return 1
+  print_color green "✓"
+}
+
+# Install every hook into one repo.
+install_into() {
+  local repo="$1" hooks_dir common_dir hook
+
+  if ! hooks_dir="$(git_path "$repo" --git-path hooks)" \
+    || ! common_dir="$(git_path "$repo" --git-common-dir)"; then
+    print_color red "Error: ${repo} is not a git repository"
+    return 1
+  fi
+
+  print_color blue "${repo}"
+  if [[ "$hooks_dir" != "$common_dir"/* ]]; then
+    print_color yellow "Skipped: core.hooksPath points to ${hooks_dir}"
+    print_color yellow "Other repositories may share that directory."
+    print_color yellow "Link ${HOOKS_SRC_DIR}/*-hook there yourself if you want them everywhere."
+    return 0
+  fi
+
+  mkdir -p "$hooks_dir" || return 1
+  for hook in "${hooks[@]}"; do
+    link_hook "$hook" "$hooks_dir" || {
+      print_color red "Error: could not install ${hook:t} into ${hooks_dir}"
+      return 1
+    }
+  done
+}
+
+# Usage: main [repo]...
 main() {
+  local -a hooks repos
+  local repo private="${DOTFILES_ROOT}/.dotfiles.private"
+  local -i failed=0
+
   print_color blue "🪝 Installing Git Hooks"
   print_color blue "====================="
   echo
-  
-  # Check if we're in a git repository
-  if [[ ! -d "${DOTFILES_DIR}/.git" ]]; then
-    print_color red "Error: ${DOTFILES_DIR} is not a git repository"
-    exit 1
-  fi
-  
-  # Create hooks directory
-  mkdir -p "${GIT_HOOKS_DIR}"
-  
-  # Install hooks from src/hooks directory
-  if [[ -d "${HOOKS_SRC_DIR}" ]]; then
-    local installed=0
-    
-    for hook in "${HOOKS_SRC_DIR}"/*-hook; do
-      if [[ -f "${hook}" ]]; then
-        local hook_name="$(basename "${hook}" -hook)"
-        local dest="${GIT_HOOKS_DIR}/${hook_name}"
-        
-        echo -n "Installing ${hook_name}... "
 
-        # Symlink (not copy) so edits to the source hook take effect
-        # immediately — a cp-installed hook once went stale for months and
-        # kept running a fail-open version of the secret scan.
-        ln -sf "${hook}" "${dest}"
-        chmod +x "${hook}"
-
-        print_color green "✓"
-        ((installed++))
-      fi
-    done
-    
-    if [[ ${installed} -eq 0 ]]; then
-      print_color yellow "No hooks found in ${HOOKS_SRC_DIR}"
-    else
-      echo
-      print_color green "✅ Installed ${installed} git hooks"
-    fi
-  else
-    print_color yellow "Hooks directory not found: ${HOOKS_SRC_DIR}"
+  hooks=("${HOOKS_SRC_DIR}"/*-hook(N.))
+  if (( ${#hooks} == 0 )); then
+    print_color red "No hooks found in ${HOOKS_SRC_DIR}"
+    return 1
   fi
+  if in_linked_worktree "$DOTFILES_ROOT"; then
+    print_color red "Error: ${DOTFILES_ROOT} is a linked worktree; run this from the main checkout"
+    return 1
+  fi
+
+  repos=("$@")
+  if (( ${#repos} == 0 )); then
+    repos=("$DOTFILES_ROOT")
+    # A plain directory of that name would resolve to the dotfiles repo around it.
+    [[ "$(git_path "$private" --show-toplevel)" == "${private:A}" ]] && repos+=("$private")
+  fi
+
+  for repo in "${repos[@]}"; do
+    install_into "$repo" || failed+=1
+  done
+
+  echo
+  (( failed == 0 )) || return 1
+  print_color green "✅ Done"
 }
 
 # Show usage
@@ -68,12 +114,12 @@ usage() {
   cat << EOF
 Usage: $SCRIPT_NAME [OPTIONS]
 
-Install git hooks for the dotfiles repository.
-Works on both macOS and Linux.
+Link the git hooks of this checkout into the dotfiles repository and, when it is
+there, the private repository inside it. Works on both macOS and Linux.
 
 OPTIONS:
-  -h, --help    Show this help
-  -d, --dir     Git directory (default: ~/.dotfiles)
+  -h, --help        Show this help
+  -d, --dir REPO    Install into REPO instead (repeat for several repositories)
 
 HOOKS INSTALLED:
   - pre-commit: Gitleaks secret scan (blocks commits containing secrets)
@@ -82,6 +128,7 @@ EOF
 }
 
 # Parse arguments
+typeset -a targets
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help)
@@ -89,9 +136,12 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     -d|--dir)
-      DOTFILES_DIR="$2"
-      GIT_HOOKS_DIR="${DOTFILES_DIR}/.git/hooks"
-      HOOKS_SRC_DIR="${DOTFILES_DIR}/src/git"
+      if [[ -z "${2:-}" ]]; then
+        print_color red "Option $1 needs a repository"
+        usage
+        exit 2
+      fi
+      targets+=("$2")
       shift 2
       ;;
     *)
@@ -102,4 +152,4 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-main "$@"
+main "${targets[@]}"

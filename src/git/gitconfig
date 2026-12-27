@@ -8,10 +8,15 @@
 
 [core]
     editor = nvim
-    pager = delta
+    # less when delta is not installed: a pager that git cannot start breaks log, diff and show
+    pager = command -v delta >/dev/null 2>&1 && exec delta || exec less
     excludesfile = ~/.gitignore
     # Performance: cache untracked files info, speeds up git status by 10-50%
-    untrackedCache = true  # Default: false
+    untrackedCache = true  # Default: keep (uses the cache only where an index already has one)
+
+[interactive]
+    # Highlight the hunks of `git add -p` like other diffs, and leave them plain without delta
+    diffFilter = command -v delta >/dev/null 2>&1 && exec delta --color-only || exec cat
 
 [init]
     defaultBranch = main
@@ -28,13 +33,13 @@
     # Enhanced conflict markers showing common ancestor
     conflictstyle = zdiff3  # Default: merge (shows before/after/ancestor)
     # Handle more file renames in merge operations
-    renameLimit = 10000     # Default: 1000 (prevents "too many files" errors)
+    renameLimit = 10000     # Default: diff.renameLimit, or 7000 when that is unset too
 
 [diff]
     # Better diff algorithm for code changes
     algorithm = histogram   # Default: myers (produces more readable diffs)
     # Handle more file renames in diff operations
-    renameLimit = 10000     # Default: 400 (prevents rename detection failures)
+    renameLimit = 10000     # Default: 1000 (prevents rename detection failures)
 
 [commit]
     template = ~/.gitmessage
@@ -76,12 +81,8 @@
 
 # Performance optimizations for large repositories
 [pack]
-    # Use all available CPU cores for packing objects
-    threads = 0          # Default: 1 (0 = auto-detect cores)
     # Limit memory per packing thread
     windowMemory = 256m  # Default: unlimited (prevents OOM on large repos)
-    # Split packs at 2GB for GitHub compatibility
-    packSizeLimit = 2g   # Default: unlimited (GitHub's maximum)
 
 # GitHub CLI credential helper
 [credential "https://github.com"]
@@ -92,15 +93,13 @@
 [gpg]
     format = ssh
 
-# Security: verify object integrity during transfers
+# Public keys that `git log --show-signature` trusts (setup-git-signing adds yours)
+[gpg "ssh"]
+    allowedSignersFile = ~/.ssh/allowed_signers
+
+# Security: verify object integrity during transfers, both fetch and receive
 [transfer]
     fsckobjects = true  # Default: false (detects corruption early)
-
-[receive]
-    fsckobjects = true  # Default: false (verify on receive)
-
-[fetch]
-    fsckobjects = true  # Default: false (verify on fetch)
 
 # Garbage collection tuning for better performance
 [gc]
@@ -113,3 +112,8 @@
     smudge = git-lfs smudge -- %f
     process = git-lfs filter-process
     required = true
+
+# Settings of this machine only: identity, signing key, credentials. Keep this section last, so
+# that the local file overrides everything above. A missing file is fine.
+[include]
+    path = ~/.gitconfig.local

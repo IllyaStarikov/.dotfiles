@@ -5,11 +5,11 @@ Modern Git setup with SSH signing, delta diffs, and security-first defaults.
 ## Files
 
 - `gitconfig` - Main configuration
-- `gitignore` - Global ignore patterns
-- `gitmessage` - Commit template
-- `install-git-hooks` - Hook installer
-- `pre-commit-hook` - Validation script (includes Gitleaks secret scanning)
-- `setup-git-signing` - GPG/SSH setup
+- `gitignore` - Global ignore patterns: machine noise and secrets, never project files
+- `gitmessage` - Commit template: a free first line for the subject, then hints as comments
+- `install-git-hooks` - Links the hook into this repo and the private repo inside it
+- `pre-commit-hook` - Gitleaks secret scan (needs gitleaks 8.19 or newer)
+- `setup-git-signing` - SSH signing setup for one machine
 
 ## Quick Setup
 
@@ -17,6 +17,23 @@ Modern Git setup with SSH signing, delta diffs, and security-first defaults.
 ./src/git/install-git-hooks        # Install hooks
 ./src/git/setup-git-signing        # Configure SSH signing
 ```
+
+`install-git-hooks -d <repo>` installs into another repository instead. A hook that is already
+there and is not a symlink is kept as `pre-commit.backup`.
+
+## Machine-Local Settings
+
+`~/.gitconfig` is a symlink to the tracked `gitconfig`. Its last section includes
+`~/.gitconfig.local`, which overrides anything above it and is never tracked:
+
+```bash
+git config --file ~/.gitconfig.local user.email me@work.example
+git config --file ~/.gitconfig.local commit.gpgsign false  # a machine without an SSH key
+```
+
+`git config --global` follows the symlink and writes to the tracked file. That includes other
+tools that call it, such as `gh auth setup-git` and `git lfs install`: check `git diff` after
+running one, and move what it added to `~/.gitconfig.local`.
 
 ## Key Features
 
@@ -29,7 +46,7 @@ git s     # status -sb
 git l     # log --oneline --graph --decorate -20
 git undo  # reset --soft HEAD~1
 git amend # commit --amend --no-edit
-git wip   # add -A && commit -m 'WIP'
+git wip   # add -A && git commit -m 'WIP'
 ```
 
 Shell shortcuts (`gs`, `ga`, `gc`, `gp`, `gl`, `gpl`, ...) are separate zsh
@@ -42,7 +59,14 @@ aliases in `src/zsh/aliases.zsh`.
     format = ssh
 [user]
     signingkey = ~/.ssh/id_rsa.pub
+[gpg "ssh"]
+    allowedSignersFile = ~/.ssh/allowed_signers
 ```
+
+`setup-git-signing` lists the public keys in `~/.ssh`, writes the chosen one to
+`~/.gitconfig.local`, and adds it to `~/.ssh/allowed_signers`, which `git log --show-signature`
+needs to verify a commit. Entries that are already in that file stay. `--key <file>` selects a key
+without a question.
 
 10x easier than GPG - no key expiration, already have SSH keys.
 
@@ -52,17 +76,21 @@ Beautiful side-by-side diffs with syntax highlighting:
 
 ```ini
 [core]
-    pager = delta
+    pager = command -v delta >/dev/null 2>&1 && exec delta || exec less
+[interactive]
+    diffFilter = command -v delta >/dev/null 2>&1 && exec delta --color-only || exec cat
 [delta]
     side-by-side = true
     line-numbers = true
 ```
 
+`git add -p` gets the colours only: it needs every line of the hunk to stay where it is.
+
 ### Security Settings
 
 ```ini
 [transfer]
-    fsckobjects = true  # Validate all objects
+    fsckobjects = true  # Validate all objects, on fetch and on receive
 [commit]
     gpgsign = true      # Sign all commits
 ```
@@ -73,16 +101,24 @@ Beautiful side-by-side diffs with syntax highlighting:
 
 **Keep aliases minimal** - Had 50+, nobody remembered them.
 
-**Don't hardcode paths** - Hooks check multiple config locations.
+**Don't hardcode paths** - The installer links the hook of the checkout it is in, and the hook
+reads the `.gitleaks.toml` of the repo it runs in, or the gitleaks defaults.
+
+**Leave packing to git** - It already uses every core, and `pack.packSizeLimit` only splits local
+packs, which slows lookups. It has no effect on a push.
 
 **Use zdiff3 for merges** - Shows common ancestor, clearer than diff3.
 
 ## Common Issues
 
-**Gitleaks blocking commits**: False positive? Use Gitleaks default configuration or create `.gitleaks.toml` in project root.
+**Gitleaks blocking commits**: False positive? Add a `gitleaks:allow` comment to the line, add the
+printed fingerprint to `.gitleaksignore`, or extend the allowlist in the repo's `.gitleaks.toml`.
+Without gitleaks every commit is refused: `brew install gitleaks`.
 
-**Delta not working**: Install with `brew install git-delta`.
+**Diffs are plain**: git falls back to `less`, and `git add -p` to plain hunks,
+without delta. Install it: `brew install git-delta`.
 
-**SSH signing fails**: Run `./setup-git-signing` to configure.
+**Commits fail with "Couldn't load public key"**: Run `./setup-git-signing`. Without a key on the
+machine, it prints the command that turns signing off there.
 
 See [GitHub SSH Signing Docs](https://docs.github.com/en/authentication/managing-commit-signature-verification/telling-git-about-your-signing-key) for more details.

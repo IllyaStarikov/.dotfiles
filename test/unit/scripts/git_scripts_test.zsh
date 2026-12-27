@@ -1,192 +1,472 @@
 #!/usr/bin/env zsh
-# Git scripts unit tests
+# Tests for the scripts in src/git: the hook installer, the secret scan and the signing setup.
+# They run from a copy of the repo, in throwaway repositories and a private HOME.
 
-# Setup test environment
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/test-$$}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-scripts-test-$$}"
+mkdir -p "$TEST_TMP_DIR"
+source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
 
-# Source test helpers
-source "${DOTFILES_DIR}/test/lib/test_helpers.zsh"
+readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitscripts.XXXXXX")"
+# Assembled here, because the repo's own secret scan would stop on the whole string.
+readonly FAKE_SECRET="ghp_""aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zC3"
 
-# Test install-git-hooks script
-test_install_git_hooks() {
-  local script="$DOTFILES_DIR/src/git/install-git-hooks"
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Tester GIT_AUTHOR_EMAIL=tester@example.invalid
+export GIT_COMMITTER_NAME=Tester GIT_COMMITTER_EMAIL=tester@example.invalid
+unset GIT_CONFIG_GLOBAL GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE SSH_AUTH_SOCK DOTFILES
+unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 
-  # Check script exists and is executable
-  if [[ ! -f "$script" ]]; then
-    fail "install-git-hooks script not found"
-    return 1
-  fi
+typeset ROOT CHECKOUT OUT
+typeset -i RC
 
-  if [[ ! -x "$script" ]]; then
-    fail "install-git-hooks script not executable"
-    return 1
-  fi
-
-  # Check shebang is zsh
-  local shebang=$(head -1 "$script")
-  if [[ "$shebang" != "#!/usr/bin/env zsh" ]]; then
-    fail "install-git-hooks should use zsh shebang, found: $shebang"
-    return 1
-  fi
-
-  # Check syntax
-  if ! zsh -n "$script" 2>/dev/null; then
-    fail "install-git-hooks has syntax errors"
-    return 1
-  fi
-
-  pass "install-git-hooks script valid"
+# Start over with an empty HOME and a checkout that is not at ~/.dotfiles.
+fresh() {
+  ROOT="$(mktemp -d "$WORK/case.XXXXXX")"
+  CHECKOUT="$ROOT/checkout"
+  export HOME="$ROOT/home"
+  export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+  mkdir -p "$HOME" "$CHECKOUT/src/scripts"
+  cp -R "$DOTFILES_DIR/src/git" "$DOTFILES_DIR/src/lib" "$CHECKOUT/src/"
+  cp "$DOTFILES_DIR/src/scripts/common.sh" "$CHECKOUT/src/scripts/"
+  git init -q "$CHECKOUT"
 }
 
-# Test setup-git-signing script
-test_setup_git_signing() {
-  local script="$DOTFILES_DIR/src/git/setup-git-signing"
-
-  # Check script exists and is executable
-  if [[ ! -f "$script" ]]; then
-    fail "setup-git-signing script not found"
-    return 1
-  fi
-
-  if [[ ! -x "$script" ]]; then
-    fail "setup-git-signing script not executable"
-    return 1
-  fi
-
-  # Check shebang is zsh
-  local shebang=$(head -1 "$script")
-  if [[ "$shebang" != "#!/usr/bin/env zsh" ]]; then
-    fail "setup-git-signing should use zsh shebang, found: $shebang"
-    return 1
-  fi
-
-  # Check syntax
-  if ! zsh -n "$script" 2>/dev/null; then
-    fail "setup-git-signing has syntax errors"
-    return 1
-  fi
-
-  pass "setup-git-signing script valid"
+# Usage: run <command>...   Sets OUT and RC. The limits end a script that loops for ever.
+run() {
+  RC=0
+  OUT="$(ulimit -t 5; setopt pipefail; "$@" 2>&1 </dev/null | head -c 100000)" || RC=$?
 }
 
-# Test pre-commit-hook script
-test_pre_commit_hook() {
-  local script="$DOTFILES_DIR/src/git/pre-commit-hook"
-
-  # Check script exists and is executable
-  if [[ ! -f "$script" ]]; then
-    fail "pre-commit-hook script not found"
-    return 1
-  fi
-
-  if [[ ! -x "$script" ]]; then
-    fail "pre-commit-hook script not executable"
-    return 1
-  fi
-
-  # Check shebang is zsh
-  local shebang=$(head -1 "$script")
-  if [[ "$shebang" != "#!/usr/bin/env zsh" ]]; then
-    fail "pre-commit-hook should use zsh shebang, found: $shebang"
-    return 1
-  fi
-
-  # Check syntax
-  if ! zsh -n "$script" 2>/dev/null; then
-    fail "pre-commit-hook has syntax errors"
-    return 1
-  fi
-
-  # Check required commands are present
-  if ! grep -q "gitleaks" "$script"; then
-    fail "pre-commit-hook should use gitleaks for security scanning"
-    return 1
-  fi
-
-  pass "pre-commit-hook script valid"
+# Usage: try_commit <repo> <file> <text>
+try_commit() {
+  mkdir -p "$1/${2:h}"
+  print -r -- "$3" >"$1/$2"
+  git -C "$1" add -f -- "$2"
+  run git -C "$1" commit -m change
 }
 
-# Test git configuration files
-test_git_config_files() {
-  local gitconfig="$DOTFILES_DIR/src/git/gitconfig"
-  local gitignore="$DOTFILES_DIR/src/git/gitignore"
-  local gitmessage="$DOTFILES_DIR/src/git/gitmessage"
-
-  # Check gitconfig exists
-  if [[ ! -f "$gitconfig" ]]; then
-    fail "gitconfig not found"
-    return 1
-  fi
-
-  # Check gitignore exists
-  if [[ ! -f "$gitignore" ]]; then
-    fail "gitignore not found"
-    return 1
-  fi
-
-  # Check gitmessage exists
-  if [[ ! -f "$gitmessage" ]]; then
-    fail "gitmessage not found"
-    return 1
-  fi
-
-  # Validate gitconfig structure
-  if ! grep -q "\[user\]" "$gitconfig"; then
-    fail "gitconfig missing [user] section"
-    return 1
-  fi
-
-  if ! grep -q "\[core\]" "$gitconfig"; then
-    fail "gitconfig missing [core] section"
-    return 1
-  fi
-
-  pass "Git configuration files valid"
+# Usage: assert_hook_links_to_checkout <hooks directory>
+assert_hook_links_to_checkout() {
+  assert_symlink_exists "$1/pre-commit" \
+    && assert_equals "$(readlink "$1/pre-commit")" "$CHECKOUT/src/git/pre-commit-hook"
 }
 
-# Test git hooks installation
-test_git_hooks_installation() {
-  # Create temporary git repo for testing
-  local test_repo="$TEST_TMP_DIR/test-repo"
-  mkdir -p "$test_repo"
-  cd "$test_repo" || return 1
-
-  # Initialize git repo
-  git init --quiet
-
-  # Try to install hooks (dry run)
-  local script="$DOTFILES_DIR/src/git/install-git-hooks"
-  if [[ -x "$script" ]]; then
-    # Check script can be sourced/executed without errors
-    if zsh -c "cd '$test_repo' && '$script' --dry-run" 2>/dev/null; then
-      pass "Git hooks can be installed (dry run)"
-    else
-      # Script might not have --dry-run, just check syntax
-      pass "Git hooks script syntax valid"
-    fi
-  else
-    warn "install-git-hooks not executable, skipping installation test"
-  fi
-
-  cd - >/dev/null
+# A private repo as it is on a real machine: nested, its .git a file, with an old copied hook.
+nested_private_repo() {
+  PRIVATE="$CHECKOUT/.dotfiles.private"
+  PRIVATE_HOOKS="$CHECKOUT/.git/modules/private/hooks"
+  mkdir -p "$CHECKOUT/.git/modules"
+  git init -q --separate-git-dir "$CHECKOUT/.git/modules/private" "$PRIVATE"
+  mkdir -p "$PRIVATE_HOOKS"
+  print -rl -- '#!/bin/sh' 'exit 0' >"$PRIVATE_HOOKS/pre-commit"
+  chmod +x "$PRIVATE_HOOKS/pre-commit"
 }
 
-# Main test execution
-main() {
-  setup_test
-
-  echo "━━━ Git scripts unit tests ━━━"
-
-  run_test "install-git-hooks script validation" test_install_git_hooks
-  run_test "setup-git-signing script validation" test_setup_git_signing
-  run_test "pre-commit-hook script validation" test_pre_commit_hook
-  run_test "Git configuration files" test_git_config_files
-  run_test "Git hooks installation" test_git_hooks_installation
-
-  cleanup_test
+# A PATH that has what the hook needs except the scanner.
+path_without_gitleaks() {
+  local tool bin="$ROOT/bin"
+  mkdir -p "$bin"
+  for tool in git zsh env; do ln -sf "$(whence -p $tool)" "$bin/$tool"; done
+  print -r -- "$bin"
 }
 
-main "$@"
-# Return success
-exit 0
+needs_gitleaks() {
+  command -v gitleaks >/dev/null || { skip "gitleaks is not installed"; return 1; }
+}
+
+test_installer_links_the_hook_into_its_own_checkout() {
+  fresh
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_success $RC "$OUT"
+  assert_hook_links_to_checkout "$CHECKOUT/.git/hooks"
+}
+
+test_installer_covers_the_private_repo() {
+  local PRIVATE PRIVATE_HOOKS
+  fresh
+  nested_private_repo
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_success $RC "$OUT"
+  assert_hook_links_to_checkout "$CHECKOUT/.git/hooks"
+  assert_hook_links_to_checkout "$PRIVATE_HOOKS"
+  assert_equals "$(cat "$PRIVATE_HOOKS"/pre-commit.backup*(N) </dev/null)" $'#!/bin/sh\nexit 0' \
+    "the hook that was there is kept"
+
+  print hello >"$PRIVATE/notes.txt"
+  git -C "$PRIVATE" add notes.txt
+  run env PATH="$(path_without_gitleaks)" git -C "$PRIVATE" commit -m change
+  assert_failure $RC "a commit without gitleaks must be refused"
+  assert_contains "$OUT" "gitleaks is not installed"
+}
+
+test_private_repo_commits_are_scanned() {
+  needs_gitleaks || return 0
+  local PRIVATE PRIVATE_HOOKS
+  fresh
+  nested_private_repo
+  run "$CHECKOUT/src/git/install-git-hooks"
+  try_commit "$PRIVATE" notes.txt "$FAKE_SECRET"
+  assert_failure $RC "$OUT"
+}
+
+test_installer_ignores_a_private_directory_that_is_no_repo() {
+  fresh
+  mkdir "$CHECKOUT/.dotfiles.private"
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_success $RC "$OUT"
+  assert_hook_links_to_checkout "$CHECKOUT/.git/hooks"
+}
+
+test_installer_runs_twice() {
+  fresh
+  run "$CHECKOUT/src/git/install-git-hooks"
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_success $RC "$OUT"
+  assert_hook_links_to_checkout "$CHECKOUT/.git/hooks"
+  assert_empty "$(print -rl -- "$CHECKOUT"/.git/hooks/pre-commit.backup*(N))"
+}
+
+test_dir_option_selects_the_target_repos() {
+  fresh
+  git init -q "$ROOT/one"
+  git init -q "$ROOT/two"
+  run "$CHECKOUT/src/git/install-git-hooks" -d "$ROOT/one" --dir "$ROOT/two"
+  assert_success $RC "$OUT"
+  assert_hook_links_to_checkout "$ROOT/one/.git/hooks"
+  assert_hook_links_to_checkout "$ROOT/two/.git/hooks"
+  [[ ! -e "$CHECKOUT/.git/hooks/pre-commit" ]] || fail "-d must not touch the checkout itself"
+}
+
+test_dir_option_without_a_value_is_a_usage_error() {
+  fresh
+  run "$CHECKOUT/src/git/install-git-hooks" -d
+  assert_equals $RC 2 "${OUT[1,300]}"
+  assert_contains "$OUT" "Usage:"
+}
+
+test_installer_fails_outside_a_repo() {
+  fresh
+  mkdir "$ROOT/plain"
+  run "$CHECKOUT/src/git/install-git-hooks" -d "$ROOT/plain"
+  assert_failure $RC
+  assert_contains "$OUT" "not a git repository"
+}
+
+test_installer_leaves_a_shared_hooks_directory_alone() {
+  fresh
+  mkdir "$ROOT/shared"
+  git -C "$CHECKOUT" config core.hooksPath "$ROOT/shared"
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_contains "$OUT" "core.hooksPath"
+  assert_empty "$(ls -A "$ROOT/shared")"
+}
+
+test_installer_refuses_to_link_into_a_linked_worktree() {
+  fresh
+  git -C "$CHECKOUT" add src
+  git -C "$CHECKOUT" commit -qm start
+  git -C "$CHECKOUT" worktree add -q "$ROOT/worktree"
+  run "$ROOT/worktree/src/git/install-git-hooks"
+  assert_failure $RC "removing the worktree would leave a dangling hook, which git skips"
+  assert_contains "$OUT" "linked worktree"
+  [[ ! -L "$CHECKOUT/.git/hooks/pre-commit" ]] || fail "a hook was installed"
+}
+
+test_installer_fails_when_there_is_no_hook_to_install() {
+  fresh
+  rm "$CHECKOUT/src/git/pre-commit-hook"
+  run "$CHECKOUT/src/git/install-git-hooks"
+  assert_failure $RC
+  assert_contains "$OUT" "No hooks found"
+}
+
+# A repo whose only hook is the tracked secret scan.
+scanned_repo() {
+  fresh
+  REPO="$ROOT/repo"
+  git init -q "$REPO"
+  mkdir -p "$REPO/.git/hooks"
+  ln -s "$CHECKOUT/src/git/pre-commit-hook" "$REPO/.git/hooks/pre-commit"
+}
+
+# Where gitleaks is not installed the scans below are skipped; this covers the hook's own part.
+test_scan_result_decides_whether_the_commit_is_made() {
+  local REPO stub_path
+  scanned_repo
+  stub_path="$(path_without_gitleaks)"
+  print -rl -- '#!/bin/sh' '[ "$STUB" = clean ] && exit 0' '[ "$STUB" = broken ] && exit 1' \
+    'while [ "$1" != --exit-code ]; do shift; done' 'exit "$2"' >"$stub_path/gitleaks"
+  chmod +x "$stub_path/gitleaks"
+
+  STUB=leaks PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
+  assert_failure $RC "$OUT"
+  assert_contains "$OUT" "secrets detected"
+  STUB=broken PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
+  assert_failure $RC "$OUT"
+  assert_contains "$OUT" "could not scan"
+  git -C "$REPO" rev-parse -q --verify HEAD >/dev/null && fail "a refused commit was made"
+  STUB=clean PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
+  assert_success $RC "$OUT"
+}
+
+test_scan_passes_a_clean_commit() {
+  needs_gitleaks || return 0
+  local REPO
+  scanned_repo
+  try_commit "$REPO" notes.txt hello
+  assert_success $RC "$OUT"
+}
+
+test_scan_blocks_a_secret_without_printing_it() {
+  needs_gitleaks || return 0
+  local REPO
+  scanned_repo
+  try_commit "$REPO" notes.txt "$FAKE_SECRET"
+  assert_failure $RC "$OUT"
+  git -C "$REPO" rev-parse -q --verify HEAD >/dev/null && fail "the commit was made"
+  assert_not_contains "$OUT" "$FAKE_SECRET"
+  assert_contains "$OUT" REDACTED
+  assert_contains "$OUT" Fingerprint:
+  assert_contains "$OUT" notes.txt
+}
+
+test_scan_honours_the_documented_exceptions() {
+  needs_gitleaks || return 0
+  local REPO fingerprint
+  scanned_repo
+  try_commit "$REPO" allowed.txt "$FAKE_SECRET # gitleaks:allow"
+  assert_success $RC "$OUT"
+
+  try_commit "$REPO" listed.txt "$FAKE_SECRET"
+  assert_failure $RC "$OUT"
+  fingerprint="$(print -r -- "$OUT" | sed -n 's/^Fingerprint: *//p')"
+  print -r -- "$fingerprint" >"$REPO/.gitleaksignore"
+  run git -C "$REPO" commit -m listed
+  assert_success $RC "$OUT"
+}
+
+test_scan_uses_the_config_of_the_repo_it_runs_in() {
+  needs_gitleaks || return 0
+  local REPO
+  scanned_repo
+  print -rl -- '[extend]' 'useDefault = true' >"$ROOT/other.toml"
+  print -rl -- '[extend]' 'useDefault = true' '[allowlist]' "paths = ['''fixtures/''']" \
+    >"$REPO/.gitleaks.toml"
+  GITLEAKS_CONFIG="$ROOT/other.toml" try_commit "$REPO" fixtures/a.txt "$FAKE_SECRET"
+  assert_success $RC "$OUT"
+}
+
+test_scan_that_cannot_run_blocks_the_commit_and_says_so() {
+  needs_gitleaks || return 0
+  local REPO
+  scanned_repo
+  print -r -- 'not toml [' >"$REPO/.gitleaks.toml"
+  try_commit "$REPO" notes.txt hello
+  assert_failure $RC "$OUT"
+  assert_not_contains "$OUT" "secrets detected"
+}
+
+# HOME with the git config linked the way symlinks.sh does it.
+signing_home() {
+  fresh
+  ln -s "$CHECKOUT/src/git/gitconfig" "$HOME/.gitconfig"
+  mkdir -m 700 "$HOME/.ssh"
+  unset GIT_{AUTHOR,COMMITTER}_{NAME,EMAIL}
+}
+
+restore_identity() {
+  export GIT_AUTHOR_NAME=Tester GIT_AUTHOR_EMAIL=tester@example.invalid
+  export GIT_COMMITTER_NAME=Tester GIT_COMMITTER_EMAIL=tester@example.invalid
+}
+
+# Usage: make_key <file name>
+make_key() { ssh-keygen -q -t ed25519 -N '' -C "$1" -f "$HOME/.ssh/$1"; }
+
+# Usage: run_signing [answer]...   Types the answers, one per line, and then ends the input.
+run_signing() {
+  RC=0
+  OUT="$(ulimit -t 5; print -rl -- "$@" | "$CHECKOUT/src/git/setup-git-signing" 2>&1)" || RC=$?
+}
+
+test_signing_setup_gives_verifiable_commits() {
+  local signers old='someone@example.invalid ssh-ed25519 AAAAexample'
+  {
+    signing_home
+    make_key id_ed25519
+    print -rn -- "$old" >"$HOME/.ssh/allowed_signers"
+    run_signing
+    assert_success $RC "$OUT"
+    run_signing
+    assert_success $RC "$OUT"
+
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/id_ed25519.pub"
+    signers=(${(f)"$(<$HOME/.ssh/allowed_signers)"})
+    assert_equals $#signers 2 "one line per key, however often the script runs"
+    assert_equals "$signers[1]" "$old"
+
+    git init -q "$ROOT/signed"
+    run git -C "$ROOT/signed" commit -q --allow-empty -m signed
+    assert_success $RC "$OUT"
+    run git -C "$ROOT/signed" log -1 '--format=%G?'
+    assert_equals "$OUT" G
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_leaves_the_tracked_config_alone() {
+  {
+    signing_home
+    make_key id_ed25519
+    run_signing
+    cmp -s "$CHECKOUT/src/git/gitconfig" "$DOTFILES_DIR/src/git/gitconfig" \
+      || fail "setup-git-signing rewrote the tracked gitconfig"
+    assert_equals "$(git config --file "$HOME/.gitconfig.local" user.signingkey)" \
+      "$HOME/.ssh/id_ed25519.pub"
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_uses_the_email_of_this_machine() {
+  {
+    signing_home
+    make_key id_ed25519
+    git config --file "$HOME/.gitconfig.local" user.email work@machine.invalid
+    run_signing
+    assert_success $RC "$OUT"
+    assert_match "$(<$HOME/.ssh/allowed_signers)" '^work@machine\.invalid '
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_offers_every_public_key() {
+  {
+    signing_home
+    make_key id_ed25519
+    make_key github_work
+    print "not a key" >"$HOME/.ssh/notes.pub"
+    run_signing 2
+    assert_success $RC "$OUT"
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/github_work.pub"
+    assert_not_contains "$OUT" notes.pub
+
+    run_signing 7
+    assert_failure $RC "a number that is not in the list"
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/github_work.pub"
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_asks_again_after_an_invalid_selection() {
+  local answer
+  {
+    signing_home
+    make_key id_ed25519
+    make_key github_work
+    for answer in '' 0 3 -1 abc 1x; do
+      run_signing "$answer"
+      assert_failure $RC "'$answer' and then the end of the input"
+      assert_contains "$OUT" "Invalid selection" "answer '$answer'"
+      [[ ! -e "$HOME/.gitconfig.local" ]] || fail "'$answer' changed the git config"
+    done
+
+    run_signing abc 2
+    assert_success $RC "$OUT"
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/github_work.pub"
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_asks_for_a_missing_email_before_it_changes_anything() {
+  {
+    signing_home
+    make_key id_ed25519
+    git config --file "$CHECKOUT/src/git/gitconfig" --unset user.email
+
+    run_signing ''
+    assert_failure $RC "no email was given"
+    [[ ! -e "$HOME/.gitconfig.local" ]] || fail "the git config was changed without an email"
+    [[ ! -e "$HOME/.ssh/allowed_signers" ]] || fail "a signer without an email was added"
+
+    run_signing '' typed@machine.invalid
+    assert_success $RC "$OUT"
+    assert_match "$(<$HOME/.ssh/allowed_signers)" '^typed@machine\.invalid '
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_lists_the_key_in_use_first() {
+  {
+    signing_home
+    make_key id_ed25519
+    make_key github_work
+    git config --file "$HOME/.gitconfig.local" user.signingkey '~/.ssh/github_work.pub'
+    run_signing 1
+    assert_success $RC "$OUT"
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/github_work.pub"
+    assert_equals "$(print -r -- "$OUT" | grep -c '^  [0-9]*\. ')" 2 "each key is listed once"
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_takes_the_key_as_an_option() {
+  local script
+  {
+    signing_home
+    script="$CHECKOUT/src/git/setup-git-signing"
+    make_key id_ed25519
+    make_key github_work
+    cd "$HOME/.ssh"
+    run "$script" --key github_work.pub
+    cd "$WORK"
+    assert_success $RC "$OUT"
+    assert_equals "$(git config user.signingkey)" "$HOME/.ssh/github_work.pub"
+
+    rm "$HOME/.gitconfig.local"
+    run "$script" --key "$HOME/.ssh/id_ed25519"
+    assert_failure $RC "a private key is not a public key"
+    assert_contains "$OUT" "Not a public key"
+    run "$script" --key
+    assert_equals $RC 2 "$OUT"
+    run "$script" --nonsense
+    assert_equals $RC 2 "$OUT"
+    run "$script" --help
+    assert_success $RC "$OUT"
+    assert_contains "$OUT" "--key"
+    [[ ! -e "$HOME/.gitconfig.local" ]] || fail "the git config was changed"
+  } always {
+    cd "$WORK"
+    restore_identity
+  }
+}
+
+test_a_machine_without_a_key_is_told_how_to_commit() {
+  local advice
+  {
+    signing_home
+    run_signing
+    assert_failure $RC
+    advice="$(print -r -- "$OUT" | grep 'git config --file')"
+    assert_not_empty "$advice" "$OUT"
+
+    git init -q "$ROOT/unsigned"
+    eval "$advice"
+    run git -C "$ROOT/unsigned" commit -q --allow-empty -m unsigned
+    assert_success $RC "$OUT"
+  } always {
+    restore_identity
+  }
+}
+
+run_test_functions
+cd /
+rm -rf "$WORK"
+run_tests
+exit $?

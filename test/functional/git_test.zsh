@@ -1,78 +1,105 @@
 #!/usr/bin/env zsh
-# Functional tests for Git configuration
+# Everyday git work with the tracked configuration linked into a private HOME, as symlinks.sh
+# links it: branch, commit through an alias, push to a new remote, pull, resolve a conflict.
 
-# Tests handle errors explicitly
+export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-functional-test-$$}"
+mkdir -p "$TEST_TMP_DIR"
+source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
+readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/git.XXXXXX")"
+export HOME="$WORK/home" GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=true
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+unset GIT_CONFIG_GLOBAL GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+mkdir -p "$HOME"
+for name in gitconfig gitignore gitmessage; do
+  ln -s "$DOTFILES_DIR/src/git/$name" "$HOME/.$name"
+done
+# This HOME has no SSH key.
+git config --file "$HOME/.gitconfig.local" commit.gpgsign false
 
-source "$TEST_DIR/lib/test_helpers.zsh"
-
-describe "Git configuration functional tests"
-
-setup_test
-
-it "gitconfig should exist" && {
-  assert_file_exists "$DOTFILES_DIR/src/git/gitconfig"
-  pass
+# Usage: ok <command>...   Fails with the command's output when it does not succeed.
+ok() {
+  local output rc=0
+  output="$("$@" 2>&1 </dev/null)" || rc=$?
+  assert_success $rc "$*: $output"
 }
 
-it "should configure user information" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "user" && \
-  assert_contains "$git_content" "email" && pass || fail "Missing user configuration"
+# Usage: fresh_clone   Sets REPO, a clone of a new bare remote with one pushed commit.
+fresh_clone() {
+  local root
+  root="$(mktemp -d "$WORK/case.XXXXXX")"
+  REMOTE="$root/remote.git" REPO="$root/repo"
+  ok git init -q --bare "$REMOTE"
+  ok git init -q "$REPO"
+  cd "$REPO"
+  ok git remote add origin "$REMOTE"
+  print base >file
+  ok git aa
+  ok git cm start
 }
 
-it "should set up aliases" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "alias" && pass || fail "Missing alias section"
+test_first_push_needs_no_upstream_option() {
+  local REPO REMOTE
+  fresh_clone
+  ok git p
+  assert_equals "$(git rev-parse --abbrev-ref '@{upstream}')" origin/main
 }
 
-it "should configure core settings" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "core" && pass || fail "Missing core section"
+test_pull_keeps_history_linear() {
+  local REPO REMOTE
+  fresh_clone
+  ok git p
+  ok git clone -q "$REMOTE" "$REPO-other"
+  print theirs >"$REPO-other/theirs"
+  ok git -C "$REPO-other" aa
+  ok git -C "$REPO-other" cm theirs
+  ok git -C "$REPO-other" p
+  print ours >ours
+  ok git aa
+  ok git cm ours
+  ok git pl
+  assert_equals "$(git log --format=%s)" $'ours\ntheirs\nstart'
 }
 
-it "should set up global gitignore" && {
-  assert_file_exists "$DOTFILES_DIR/src/git/gitignore"
-  local gitignore_content=$(cat "$DOTFILES_DIR/src/git/gitignore")
-  assert_contains "$gitignore_content" ".DS_Store" && pass || fail "gitignore missing expected patterns"
+test_conflicts_show_the_common_ancestor() {
+  local REPO REMOTE
+  fresh_clone
+  ok git co -b side
+  print side >file
+  ok git cm side -a
+  ok git main
+  print main >file
+  ok git cm main -a
+  git merge side >/dev/null 2>&1 && fail "the branches should conflict"
+  assert_match "$(<file)" $'\\|{7}[^\n]*\nbase\n======='
 }
 
-it "should configure diff tool" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "diff" && pass || fail "Missing diff section"
+test_undo_and_amend_keep_the_work() {
+  local REPO REMOTE
+  fresh_clone
+  print more >more
+  ok git aa
+  ok git cm more
+  ok git undo
+  assert_equals "$(git log --format=%s)" start
+  assert_equals "$(git s | tail -1)" "A  more"
+  assert_match "$(git l)" '^\* [0-9a-f]+ \(HEAD -> main\) start$'
+  ok git amend
+  assert_equals "$(git ls-files)" $'file\nmore'
 }
 
-it "should configure merge tool" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "merge" && pass || fail "Missing merge section"
+test_wip_commits_everything_but_machine_noise() {
+  local REPO REMOTE
+  fresh_clone
+  mkdir lib
+  touch lib/code .DS_Store
+  ok git wip
+  assert_equals "$(git show --format=%s --name-only | xargs)" "WIP lib/code"
 }
 
-it "should configure push behavior" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "push" && pass || fail "Missing push section"
-}
-
-it "should set up pull behavior" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "pull" && pass || fail "Missing pull section"
-}
-
-it "should configure credential handling" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  assert_contains "$git_content" "credential" && pass || fail "Missing credential section"
-}
-
-it "should set up GPG signing if configured" && {
-  local git_content=$(cat "$DOTFILES_DIR/src/git/gitconfig")
-  if [[ "$git_content" == *"signingkey"* ]]; then
-    assert_contains "$git_content" "gpgsign"
-    pass
-  else
-    skip "GPG signing not configured"
-  fi
-}
-
-cleanup_test
-echo -e "\n${GREEN}Git functional tests completed${NC}"
+run_test_functions
+cd /
+rm -rf "$WORK"
+run_tests
+exit $?

@@ -9,48 +9,132 @@ YELLOW='\033[0;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
+usage() {
+    cat << EOF
+Usage: ${ZSH_ARGZERO:t} [OPTIONS]
+
+Sign commits with an SSH key on this machine. Asks which key when there are several.
+
+OPTIONS:
+  -h, --help        Show this help
+  -k, --key FILE    Use this public key and do not ask
+EOF
+}
+
+# True for a file that holds a public key, and not a certificate.
+is_public_key() {
+    [[ -f "$1" && "$1" != *-cert.pub ]] && grep -qE '^(ssh|ecdsa|sk)-' "$1"
+}
+
+SELECTED_KEY=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -k|--key)
+            if [[ -z "${2:-}" ]]; then
+                echo -e "${RED}Option $1 needs a file${NC}" >&2
+                usage >&2
+                exit 2
+            fi
+            SELECTED_KEY="${2:a}"
+            if ! is_public_key "$SELECTED_KEY"; then
+                echo -e "${RED}Not a public key: $SELECTED_KEY${NC}" >&2
+                exit 1
+            fi
+            shift 2
+            ;;
+        *)
+            echo -e "${RED}Unknown option: $1${NC}" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
 echo "🔐 Git Commit Signing Setup"
 echo "=========================="
 echo ""
 
-# Check for existing SSH keys
-echo "Looking for SSH keys..."
-SSH_KEYS=()
-if [[ -f "$HOME/.ssh/id_ed25519.pub" ]]; then
-    SSH_KEYS+=("$HOME/.ssh/id_ed25519.pub")
-fi
-if [[ -f "$HOME/.ssh/id_rsa.pub" ]]; then
-    SSH_KEYS+=("$HOME/.ssh/id_rsa.pub")
-fi
+# Settings for this machine only. ~/.gitconfig is a symlink to the tracked file, which
+# `git config --global` would rewrite; the tracked file includes this one last.
+LOCAL_CONFIG="$HOME/.gitconfig.local"
 
-if [[ ${#SSH_KEYS[@]} -eq 0 ]]; then
-    echo -e "${RED}No SSH keys found!${NC}"
-    echo "Please generate an SSH key first:"
-    echo "  ssh-keygen -t ed25519 -C \"your.email@example.com\""
-    exit 1
-fi
+# Set SELECTED_KEY to one of the public keys in ~/.ssh.
+select_key() {
+    local key key_num current i
+    local -a ssh_keys
+    local -aU candidates
 
-echo -e "${GREEN}Found SSH keys:${NC}"
-for i in {1..${#SSH_KEYS[@]}}; do
-    echo "  ${i}. ${SSH_KEYS[$i]}"
-done
+    # The key in use first, then the default names, then any other public key
+    echo "Looking for SSH keys..."
+    current="$(git config --global --includes --type=path user.signingkey || true)"
+    candidates=(
+        "$current" "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub" "$HOME"/.ssh/*.pub(N)
+    )
+    for key in "${candidates[@]}"; do
+        if is_public_key "$key"; then
+            ssh_keys+=("$key")
+        fi
+    done
 
-# Select key
-if [[ ${#SSH_KEYS[@]} -eq 1 ]]; then
-    SELECTED_KEY="${SSH_KEYS[1]}"
-    echo -e "${YELLOW}Using the only available key: $SELECTED_KEY${NC}"
-else
+    if [[ ${#ssh_keys[@]} -eq 0 ]]; then
+        echo -e "${RED}No SSH keys found!${NC}"
+        echo "Please generate an SSH key first:"
+        echo "  ssh-keygen -t ed25519 -C \"your.email@example.com\""
+        echo ""
+        echo "Or commit without signatures on this machine:"
+        echo "  git config --file ~/.gitconfig.local commit.gpgsign false"
+        exit 1
+    fi
+
+    echo -e "${GREEN}Found SSH keys:${NC}"
+    for i in {1..${#ssh_keys[@]}}; do
+        echo "  ${i}. ${ssh_keys[$i]}"
+    done
+
+    if [[ ${#ssh_keys[@]} -eq 1 ]]; then
+        SELECTED_KEY="${ssh_keys[1]}"
+        echo -e "${YELLOW}Using the only available key: $SELECTED_KEY${NC}"
+        return
+    fi
+
     echo ""
-    read "KEY_NUM?Select key number (1-${#SSH_KEYS[@]}): "
-    SELECTED_KEY="${SSH_KEYS[$KEY_NUM]}"
+    while true; do
+        # A failed read is the end of the input: asking again would never end
+        read -r "key_num?Select key number (1-${#ssh_keys[@]}): " || exit 1
+        if [[ "$key_num" == <1-> ]] && (( key_num <= ${#ssh_keys[@]} )); then
+            break
+        fi
+        echo -e "${RED}Invalid selection: '$key_num'${NC}"
+    done
+    SELECTED_KEY="${ssh_keys[$key_num]}"
+}
+
+if [[ -z "$SELECTED_KEY" ]]; then
+    select_key
 fi
+
+# Get the global email, not one that the current directory's repo sets for itself. Ask for it
+# before anything is written: commits signed without an allowed signer cannot be verified.
+EMAIL="$(git config --global --includes user.email || true)"
+while [[ -z "$EMAIL" ]]; do
+    read -r "EMAIL?Enter your email address: " || exit 1
+done
 
 # Configure git
 echo ""
 echo "Configuring Git to use SSH signing..."
-git config --global gpg.format ssh
-git config --global user.signingkey "$SELECTED_KEY"
-git config --global commit.gpgsign true
+git config --file "$LOCAL_CONFIG" gpg.format ssh
+git config --file "$LOCAL_CONFIG" user.signingkey "$SELECTED_KEY"
+git config --file "$LOCAL_CONFIG" commit.gpgsign true
+if [[ "$(git config --global --includes user.signingkey)" != "$SELECTED_KEY" ]]; then
+    echo -e "${RED}git does not read $LOCAL_CONFIG.${NC}"
+    echo "Link the tracked configuration first: src/setup/symlinks.sh"
+    exit 1
+fi
 
 # Add to allowed signers
 ALLOWED_SIGNERS="$HOME/.ssh/allowed_signers"
@@ -58,16 +142,15 @@ echo ""
 echo "Setting up allowed signers file..."
 mkdir -p "$(dirname "$ALLOWED_SIGNERS")"
 
-# Get email from git config
-EMAIL=$(git config --global user.email)
-if [[ -z "$EMAIL" ]]; then
-    read "EMAIL?Enter your email address: "
+# Add the key to the allowed signers once, and keep the entries that are there
+SIGNER="$EMAIL namespaces=\"git\" $(<"$SELECTED_KEY")"
+if ! grep -qxF -- "$SIGNER" "$ALLOWED_SIGNERS" 2>/dev/null; then
+    # The last line of a file edited by hand may lack its newline
+    if [[ -s "$ALLOWED_SIGNERS" && -n "$(tail -c 1 "$ALLOWED_SIGNERS")" ]]; then
+        echo >> "$ALLOWED_SIGNERS"
+    fi
+    print -r -- "$SIGNER" >> "$ALLOWED_SIGNERS"
 fi
-
-# Add key to allowed signers
-KEY_CONTENT=$(cat "$SELECTED_KEY")
-echo "$EMAIL $KEY_CONTENT" > "$ALLOWED_SIGNERS"
-git config --global gpg.ssh.allowedSignersFile "$ALLOWED_SIGNERS"
 
 echo ""
 echo -e "${GREEN}✅ Git commit signing configured!${NC}"
