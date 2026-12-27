@@ -9,7 +9,7 @@ When checking code for errors, always use these tools in order:
 **Lua files:**
 
 1. `luac -p <file>` - Syntax validation (catches parse errors only)
-2. `stylua --check <file>` - Formatting validation (2-space indent, no tabs)
+2. `stylua --check --config-path src/language/stylua.toml <file>` - Formatting validation (2-space indent, no tabs)
 3. For semantic errors (unused variables, wrong API usage, type mismatches), these CLI tools won't help. Ask the user to check lua_ls diagnostics in Neovim, or test the code by running it.
 
 **Important Lua gotchas CLI tools won't catch:**
@@ -23,11 +23,11 @@ When checking code for errors, always use these tools in order:
 **When to suppress vs fix lua_ls errors:**
 
 - **Fix first**: Always try to fix the actual issue before suppressing
-  - API changed? Update the code (e.g., which-key v3 no longer uses `setup()`)
+  - API changed? Update the code (e.g., which-key v3 deprecates `register()` in favor of `add()`)
   - Deprecated function? Use the replacement
   - Wrong usage? Fix the code
 - **Suppress only when**: The code is correct but lua_ls can't verify it
-  - Type inference limitations: `(vim.uv or vim.loop).fs_stat` - lua_ls can't infer conditional types
+  - Type inference limitations: `vim.iter(wins):map(function(win) ... end)` - lua_ls loses the type of `win`
   - Missing/wrong type definitions: Some plugins (conform.nvim, etc.) have incorrect annotations
   - Intentional overrides: `vim.notify = function()` requires `duplicate-set-field`
 - **CRITICAL - Always Google/WebSearch first**: Before ANY suppression, you MUST use WebSearch to verify the plugin/API documentation. Every single time. No exceptions. You could be wrong - suppression might hide a real bug or outdated API usage. Search for "<plugin> setup arguments" or "<function> signature" to verify.
@@ -40,8 +40,8 @@ When checking code for errors, always use these tools in order:
 
 **Python files:**
 
-1. `ruff check <file>` - Linting (catches most issues)
-2. `ruff format --check <file>` - Formatting
+1. `ruff check --config src/language/ruff.toml <file>` - Linting (catches most issues)
+2. `ruff format --check --config src/language/ruff.toml <file>` - Formatting
 
 **Always run stylua on Lua files after making changes** - the codebase uses 2-space indentation.
 
@@ -56,7 +56,7 @@ When checking code for errors, always use these tools in order:
 
 ## Important: README Documentation
 
-**ALWAYS read the README.md file in any directory before performing actions in that directory.** Each directory contains a README that documents:
+**ALWAYS read the README.md file in any directory before performing actions in that directory.** Most directories contain a README that documents:
 
 - Directory purpose and structure
 - Configuration details
@@ -71,7 +71,7 @@ When making changes to any directory, **update its README.md** to reflect those 
 This is a comprehensive dotfiles repository serving dual purposes:
 
 1. **Personal configuration management** - Complete development environment with enterprise-level testing
-2. **Web publishing** - GitHub Pages site at `https://illyastarikov.github.io/.dotfiles/` (the `dotfiles.starikov.io` custom domain is currently unconfigured — no CNAME on the repo, cert error for visitors)
+2. **Web publishing** - GitHub Pages site; the tracked `CNAME` sets its domain, `dotfiles.starikov.io`
 
 ## Key Commands
 
@@ -95,20 +95,28 @@ This is a comprehensive dotfiles repository serving dual purposes:
 ```bash
 # Main test runner with comprehensive test suite
 ./test/runner.zsh            # Run standard test suite (unit + functional)
-./test/runner.zsh --quick    # Unit tests only (~30s, 62 tests)
+./test/runner.zsh --quick    # Unit tests only
 ./test/runner.zsh --unit     # Unit tests only
 ./test/runner.zsh --functional    # Functional tests
 ./test/runner.zsh --integration   # Integration tests
 ./test/runner.zsh --performance   # Performance regression tests
 ./test/runner.zsh --workflows     # GitHub Actions workflow validation
 ./test/runner.zsh --full     # unit + functional + integration + perf + workflows
-./test/runner.zsh --all      # Full + smoke + e2e + security + stress (~3 minutes)
+./test/runner.zsh --all      # Full + smoke + e2e + security + stress
+./test/runner.zsh -j N       # Run up to N test files at the same time
 
 # Run specific test files
 ./test/runner.zsh unit/nvim/init_zsh_test.zsh   # Single unit test
 ./test/runner.zsh functional/nvim           # All Neovim functional tests
 ./test/runner.zsh integration/setup         # Setup integration tests
+./test/runner.zsh unit/framework            # The runner, the test helpers and the tmux guard
+
+# Download every Neovim plugin at its pinned commit; no option includes this one
+NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
 ```
+
+Read "Tests and tmux" in `test/README.md` before you write or run a test that uses tmux: a wrong
+socket reaches the live server.
 
 ### Linting and Code Quality
 
@@ -116,25 +124,25 @@ This is a comprehensive dotfiles repository serving dual purposes:
 # Universal code formatter with config-based priority queue
 ./src/scripts/fixy [file]   # Auto-detect language and format
 
-# Shell scripts
-shellcheck src/**/*.sh
+# Shell scripts: most of them, .sh files too, are for zsh, which ShellCheck cannot read
+zsh -n <file>
+shellcheck <file>           # Only sh and bash scripts
 
-# Lua files
-stylua --check src/neovim/
-
-# Python files
-ruff format src/**/*.py
-ruff check src/**/*.py
+# Lua and Python: a checkout outside the home directory finds the configs only by name
+stylua --check --config-path src/language/stylua.toml src/neovim
+ruff format --config src/language/ruff.toml src
+ruff check --config src/language/ruff.toml src
 ```
 
 ### Theme Management
 
 ```bash
 # Switch themes based on macOS appearance (light/dark mode)
-./src/theme/switch-theme.sh
+./src/theme/switch-theme.sh --auto
 
-# Quick theme switching commands (aliases in zsh)
-theme           # Auto-detect and switch based on macOS appearance
+# The same script under a short name (src/scripts/theme)
+theme           # Interactive picker (follows the appearance without a terminal or fzf)
+theme --auto    # Light or dark default, from the macOS appearance
 theme day       # TokyoNight Day (light)
 theme night     # TokyoNight Night (dark)
 theme moon      # TokyoNight Moon (dark variant)
@@ -145,7 +153,7 @@ theme storm     # TokyoNight Storm (dark variant)
 
 ```bash
 # Start tmux session with tmuxinator (templates in private repo)
-tmuxinator start project
+tmuxinator list           # Names of the templates
 tmuxinator start ai       # AI development session
 
 # Edit configurations
@@ -158,22 +166,21 @@ tmux-utils battery     # Check battery status
 tmux-utils cpu         # Check CPU usage
 
 # AI-powered local development with Cortex (via pyenv)
-cortex                  # Local AI assistant for coding
-cortex status          # Check MLX server status
+cortex chat            # Chat with the current local model
+cortex status          # Show the current model and the server started last
 cortex model <model>   # Switch AI model
-cortex agent on/off    # Toggle AI agent mode
 ```
 
 ## Repository Statistics
 
-### Actual Metrics (July 2026, post production-readiness audit)
+### Actual Metrics
 
 - **51 Neovim plugins** managed by lazy.nvim (per `src/neovim/lazy-lock.json`)
-- **3 Zsh plugins** via Zinit (fast-syntax-highlighting, autosuggestions, completions)
+- **4 Zsh plugins** via Zinit (fast-syntax-highlighting, autosuggestions, completions, zsh-z)
 - **0 tmux plugins** (pure configuration, no TPM - simpler and faster)
-- **79 `*_test.{zsh,lua,sh}` test files** under `test/` (run `find test -name '*_test.zsh' -o -name '*_test.lua' -o -name '*_test.sh' | wc -l` to verify) across unit, functional, integration, performance, smoke, e2e, security, stress, and workflows categories. The exact subset run by `./test/runner.zsh --all` depends on category discovery; consult the runner output.
+- **Test files**: every `*_test.zsh` under `test/` (`find test -name '*_test.zsh' | wc -l`), except the container scripts in `test/e2e/`. The runner prints how many files each category has.
 - **16 utility scripts** in `src/scripts/` (excluding common.sh, the shared shim)
-- **7 language configs** in `src/language/` (ruff.toml, stylua.toml, .clang-format, clangd_config.yaml, latexmkrc, markdownlint.json, pyproject.toml)
+- **8 language configs** in `src/language/` (ruff.toml, stylua.toml, .clang-format, clangd_config.yaml, isort.cfg, latexmkrc, markdownlint.json, pyproject.toml)
 - **4 TokyoNight theme variants** (day, night, moon, storm) plus 16 other theme families (atomone, aurora, ayu, catppuccin, dracula, embark, github, iceberg, material, monokai, monokaiclassic, nightowl, nord, onedarkpro, shadesofpurple, synthwave84)
 - **6 zsh library modules** in `src/lib/` (colors, config, die, installer, logging, utils) plus the two loaders `init.zsh`/`lib.zsh` — 8 `.zsh` files total (array/cli/hash/json/types/yaml were removed in the April audit; callstack/help/math/ssh/textwrap/unit were removed in the May follow-up audit, all as unused-in-zsh code)
 - **20+ languages** with full LSP support
@@ -188,6 +195,7 @@ cortex agent on/off    # Toggle AI agent mode
 │   ├── language/          # Language-specific configurations
 │   │   ├── .clang-format  # C/C++ formatter
 │   │   ├── clangd_config.yaml # C/C++ language server
+│   │   ├── isort.cfg      # Python import sorting
 │   │   ├── latexmkrc      # LaTeX build configuration
 │   │   ├── markdownlint.json # Markdown linter
 │   │   ├── pyproject.toml # Python project config
@@ -235,15 +243,15 @@ cortex agent on/off    # Toggle AI agent mode
 
 ```
 Test Levels:
-- Unit: Configuration validation (< 5s)
-- Functional: Plugin functionality (< 30s)
-- Integration: Multi-component (< 60s)
+- Unit: Configuration validation
+- Functional: Plugin functionality
+- Integration: Multi-component
 - Performance: Regression tests
 
 Test Categories:
 - Configuration validation
 - Plugin functionality (Telescope, Gitsigns, Treesitter)
-- Performance benchmarks (startup ~150ms, plugin < 500ms)
+- Performance (limits and typical times: `test/performance/README.md`)
 - Memory leak detection
 - Real-world workflows
 ```
@@ -257,9 +265,10 @@ Test Categories:
 
 **6. CI/CD Pipeline**
 
-- Multi-OS testing (Ubuntu, macOS Intel/Apple Silicon)
-- Security scanning with Gitleaks
-- Quality checks: ShellCheck, Stylua, Ruff
+- Multi-OS testing (Ubuntu, macOS on Apple silicon, Arch Linux in Docker)
+- Security scanning with Gitleaks over the whole history
+- Quality checks: shell syntax, StyLua, Ruff, taplo, markdownlint, actionlint, and ShellCheck on
+  the workflow steps and the bash scripts (it cannot read zsh)
 - Automated dependency updates via Dependabot
 - GitHub Pages deployment for web publishing
 
@@ -273,7 +282,6 @@ src/neovim/
 ├── keymaps/        # Categorized key bindings
 ├── plugins/        # 51 plugin specifications (in plugins.lua)
 ├── snippets/       # Language-specific snippets
-├── colors/         # Per-colorscheme highlight overrides
 ├── init.lua        # Entry point
 ├── plugins.lua     # Plugin specifications
 └── *.lua           # Other config modules
@@ -281,9 +289,10 @@ src/neovim/
 
 **Key Features:**
 
+- Needs Neovim 0.12 or newer; an older one gets an error message and only the basic options
 - Modern Lua configuration with lazy.nvim
 - Work-specific overrides loaded conditionally
-- AI integration: Avante, CodeCompanion, local Ollama
+- AI integration: CodeCompanion (MLX on macOS, Ollama on Linux) and Minuet (Ollama or Claude), neither on work machines
 - Ultra-fast completion with blink.cmp
 - Production-ready auto-formatter with silent operation
 - Dynamic path detection for dotfiles or standard location
@@ -292,18 +301,23 @@ src/neovim/
 
 **Theme Synchronization:**
 
-- Zsh sources `~/.config/theme/current-theme.sh`
+- Zsh sources `~/.config/theme/current-theme.sh` at startup, and again at the next prompt after a switch
 - Neovim reads `MACOS_THEME` environment variable
 - tmux loads `~/.config/tmux/theme.conf`
 - Alacritty imports `~/.config/alacritty/theme.toml`
 
 **Performance Standards:**
 
-- Neovim startup: ~150ms
-- Plugin loading: < 500ms
-- Theme switching: < 500ms
-- Memory usage: < 200MB
-- Test execution: unit < 5s, functional < 30s, integration < 60s
+`./test/runner.zsh performance/performance_test.zsh -v` measures these and checks the limits. Times
+on an M1 Max that was busy with other work, December 2026:
+
+- Neovim startup: ~75ms, with a Lua file ~125ms (limits: 225ms and 300ms)
+- Loading six plugins on first use: ~75ms (limit: 250ms)
+- Zsh startup with warm caches: ~100ms (limit: 200ms)
+- Theme switch, without the reload of running applications: ~150ms (limit: 750ms)
+- tmux status line, nothing cached: ~75ms (limit: 250ms)
+- `fixy --help`, which is the time before a formatter starts: ~35ms (limit: 200ms)
+- Neovim memory with a Lua file open, without the language server: ~25MB (limit: 100MB)
 
 ## Critical Behavioral Notes
 
@@ -319,11 +333,10 @@ src/neovim/
 # Available modules:
 ls src/lib/*.zsh
 # Core (auto-loaded by init.zsh):
-# colors.zsh   - Terminal colors, $RED, $GREEN, colorize()
-# utils.zsh    - OS detection, command_exists(), is_macos(), is_linux()
+# colors.zsh   - Terminal colors, $RED, $GREEN, colorize(); all empty with NO_COLOR=1
+# utils.zsh    - is_macos(), is_linux(), command_exists(), is_numeric(), cpu_cores()
 # logging.zsh  - LOG, INFO, WARN, ERROR, DEBUG functions
-# die.zsh      - Error handling, assertions, require_command()
-#                (See SECURITY NOTE in die.zsh re: eval-based helpers)
+# die.zsh      - die(), warn(), named exit codes in EXIT_CODES
 #
 # Opt-in (lib_load <name>):
 # config.zsh    - JSON config reader (used by install scripts)
@@ -339,7 +352,8 @@ ls src/lib/*.zsh
 
 1. Source the library: `source "${0:A:h}/../lib/init.zsh"` (from src/scripts/)
 2. Use library functions instead of reimplementing (e.g., `command_exists` not `command -v`)
-3. Add new common utilities to the appropriate library module
+3. Add new common utilities to the appropriate library module, together with a caller:
+   `test/unit/lib/callers_test.zsh` fails for a library function that nothing in `src/` uses
 4. Colors are exported: `$RED`, `$GREEN`, `$YELLOW`, `$BLUE`, `$CYAN`, `$BOLD`, `$NC`
 
 **CI/Presubmit Checks for Major Refactors**: When doing significant refactoring (moving files, renaming modules, changing plugin configs), always verify CI passes after pushing:
@@ -368,7 +382,7 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 
 **Theme Changes**: When modifying theme code, test all four TokyoNight variants. The system handles tmux reloading automatically.
 
-**Git Commits**: Pre-commit hooks run Gitleaks for secret detection using Gitleaks default configuration.
+**Git Commits**: The pre-commit hook runs Gitleaks on the staged files with the repo's `.gitleaks.toml`, which extends the Gitleaks default rules.
 
 **Git File Operations**: Always use `git mv`, `git rm`, etc. instead of plain `mv`, `rm` to preserve git history and make changes easier to track.
 
@@ -389,7 +403,7 @@ Fixed by deleting any existing `zle-keymap-select` widget before Starship initia
 
 ### Theme switching issues
 
-- Check lockfile: `${XDG_CACHE_HOME:-$HOME/.cache}/theme/theme-switch.lock`
+- Check the log: `${XDG_CACHE_HOME:-$HOME/.cache}/theme/theme-switch.log` (the lock file next to it always exists and never needs removing)
 - Verify apps are running
 - Re-run `theme <name>` — it reapplies even when the theme is already current (there is no `--force` flag)
 
@@ -420,29 +434,27 @@ The style guides are included as a submodule at `/Users/starikov/.dotfiles/style
 - **Python**: `styleguide/pyguide.md` (100 chars modern preference, 4-space indent)
   - Linter config: `styleguide/pylintrc`
   - Vim config: `styleguide/google_python_style.vim`
-- **C++**: `styleguide/cppguide.html` (100 chars modern preference, 2-space indent)
+- **C++**: `styleguide/cppguide.md` (100 chars modern preference, 2-space indent)
   - Eclipse: `styleguide/eclipse-cpp-google-style.xml`
   - Emacs: `styleguide/google-c-style.el`
 - **Shell/Bash**: `styleguide/shellguide.md` (100 chars modern preference, 2-space indent)
-- **JavaScript**: `styleguide/jsguide.html` (deprecated, use TypeScript)
-- **TypeScript**: `styleguide/tsguide.html` (100 chars modern preference, 2-space indent)
-- **Java**: `styleguide/javaguide.html`
-  - IntelliJ: `styleguide/intellij-java-google-style.xml`
-  - Eclipse: `styleguide/eclipse-java-google-style.xml`
+- **JavaScript**: `styleguide/jsguide.md` (deprecated, use TypeScript)
+- **TypeScript**: `styleguide/tsguide.md` (100 chars modern preference, 2-space indent)
+- **Java**: `styleguide/javaguide.md`
 - **Go**: `styleguide/go/guide.md` (no line limit, tabs)
   - Best practices: `styleguide/go/best-practices.md`
   - Decisions: `styleguide/go/decisions.md`
 
 #### Additional Languages
 
-- **HTML/CSS**: `styleguide/htmlcssguide.html`
+- **HTML/CSS**: `styleguide/htmlcssguide.md`
 - **Objective-C**: `styleguide/objcguide.md`
 - **R**: `styleguide/Rguide.md`
-- **Lisp**: `styleguide/lispguide.xml`
-- **Vimscript**: `styleguide/vimscriptguide.xml`
-- **XML**: `styleguide/xmlstyle.html`
-- **JSON**: `styleguide/jsoncstyleguide.html`
-- **C#**: `styleguide/csharp-style.md`
+- **Lisp**: `styleguide/lispguide.md`
+- **Vimscript**: `styleguide/vimscriptguide.md`
+- **XML**: `styleguide/xmlguide.md`
+- **JSON**: `styleguide/jsoncguide.md`
+- **C#**: `styleguide/csharpguide.md`
 
 #### Documentation Style
 
@@ -502,5 +514,5 @@ Before committing code changes:
 3. Run `./test/runner.zsh --quick` to verify configurations
 4. Ensure line lengths comply (100 characters for all languages except Go)
 5. Verify proper indentation (2 spaces for most, 4 for Python, tabs for Go)
-6. Run `shellcheck` for shell scripts
+6. Run `zsh -n` for zsh scripts and `shellcheck` for sh and bash scripts
 7. Run `ruff check` for Python files
