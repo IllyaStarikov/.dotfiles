@@ -267,12 +267,13 @@ assert(vim.g.colors_name == "tokyonight_night", tostring(vim.g.colors_name))
 LUA
 }
 
-test_colorschemes_are_generated_from_the_dotfiles_directory() {
+# A theme family that exists only in the sandbox's dotfiles tree, and the real generator.
+# Returns 77 when the generator cannot run.
+add_madeup_theme() {
   if ! command -v jq >/dev/null; then
     skip "jq is not installed; generate-theme.sh needs it"
     return 77
   fi
-  # A family that exists only in the sandbox's dotfiles tree
   local tree="$NVIM_SANDBOX/dotfiles"
   mkdir -p "$tree/config" "$tree/src/theme/templates" "$tree/src/theme/madeup/one"
   cp "$DOTFILES_DIR/src/theme/generate-theme.sh" "$tree/src/theme/"
@@ -280,10 +281,50 @@ test_colorschemes_are_generated_from_the_dotfiles_directory() {
   cp "$DOTFILES_DIR/src/theme/tokyonight/day/colors.json" "$tree/src/theme/madeup/one/"
   print '{"families": {"madeup": {"variants": {"one": {"mode": "light"}}}}}' \
     >"$tree/config/themes.json"
+  rm -f "$colors_dir/madeup_one.lua"
+}
+
+test_colorschemes_are_generated_from_the_dotfiles_directory() {
+  add_madeup_theme || return $?
   nvim_sandbox_config <<'LUA'
 vim.cmd("Theme madeup_one")
 assert(vim.g.colors_name == "madeup_one", vim.fn.execute("messages"))
 assert(vim.o.background == "light", "themes.json was not read")
+LUA
+}
+
+test_an_empty_colorscheme_is_generated_again() {
+  add_madeup_theme || return $?
+  : >"$colors_dir/madeup_one.lua" # newer than the files it is made from
+  nvim_sandbox_config <<'LUA'
+vim.cmd("Theme madeup_one")
+assert(vim.g.colors_name == "madeup_one", "loaded: " .. tostring(vim.g.colors_name))
+LUA
+}
+
+test_an_unreadable_colorscheme_is_generated_again() {
+  add_madeup_theme || return $?
+  print 'error("not generated again")' >"$colors_dir/madeup_one.lua"
+  chmod 000 "$colors_dir/madeup_one.lua"
+  if [[ -r "$colors_dir/madeup_one.lua" ]]; then
+    skip "this user can read every file"
+    return 77
+  fi
+  nvim_sandbox_config <<'LUA'
+vim.cmd("Theme madeup_one")
+assert(vim.g.colors_name == "madeup_one", "loaded: " .. tostring(vim.g.colors_name))
+LUA
+}
+
+test_an_empty_colorscheme_that_cannot_be_generated_is_not_used() {
+  : >"$colors_dir/nosuchfamily_one.lua"
+  nvim_sandbox_config <<'LUA'
+local said = {}
+vim.notify = function(message)
+  table.insert(said, message)
+end
+vim.cmd("Theme nosuchfamily_one")
+assert(vim.deep_equal(said, { "Unknown theme: nosuchfamily_one" }), vim.inspect(said))
 LUA
 }
 

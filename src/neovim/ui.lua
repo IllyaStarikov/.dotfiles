@@ -188,11 +188,13 @@ local function ensure_colors_rtp()
 end
 ensure_colors_rtp()
 
---- Check if a local colorscheme exists
+--- Check if a local colorscheme exists. An empty file does not count: `:colorscheme` accepts it
+--- without an error, and leaves Neovim's default colors.
 --- @param name string Colorscheme name (family_variant format)
 --- @return boolean
 function M.local_colorscheme_exists(name)
-  return vim.fn.filereadable(colors_cache_dir() .. "/" .. name .. ".lua") == 1
+  local file = colors_cache_dir() .. "/" .. name .. ".lua"
+  return vim.fn.filereadable(file) == 1 and vim.fn.getfsize(file) > 0
 end
 
 --- A cached colorscheme is stale when the template or the variant's
