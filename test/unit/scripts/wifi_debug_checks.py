@@ -13,6 +13,7 @@ import pathlib
 import shlex
 import signal
 import socket
+import socketserver
 import struct
 import sys
 import tempfile
@@ -27,6 +28,15 @@ spec = importlib.util.spec_from_loader("wifi_debug", loader)
 assert spec is not None
 wd = importlib.util.module_from_spec(spec)
 loader.exec_module(wd)
+
+
+def setUpModule():
+    """Refuse to look up the name of an address, which takes seconds on some machines."""
+    refusal = AssertionError("a check looked up the name of an address")
+    lookup = mock.patch.object(socket, "gethostbyaddr", side_effect=refusal)
+    lookup.start()
+    unittest.addModuleCleanup(lookup.stop)
+
 
 CLEAN = {"sent": 100, "loss": 0.0, "p50": 4.0, "p95": 9.0, "errors": []}
 DEAD = {"sent": 100, "loss": 100.0, "p50": None, "p95": None, "errors": []}
@@ -117,6 +127,21 @@ def temporary_session(test):
     test.addCleanup(folder.cleanup)
     with mock.patch.dict(wd.os.environ, {"XDG_STATE_HOME": folder.name}):
         return wd.Session("en0", False)
+
+
+class LocalHTTPServer(http.server.ThreadingHTTPServer):
+    """A server on a free port of 127.0.0.1 that does not look up the name of its address.
+
+    HTTPServer does so when it binds. No check needs the name, and the lookup takes seconds on a
+    machine whose resolver does not know 127.0.0.1.
+    """
+
+    def __init__(self, handler):
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 def start_serving(test):
@@ -424,7 +449,7 @@ class LoginPages(unittest.TestCase):
             def log_message(self, format, *args):
                 pass
 
-        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        with LocalHTTPServer(Page) as server:
             threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
             with mock.patch.object(wd, "WEB_CHECK", f"127.0.0.1:{server.server_port}/x.html"):
                 got = wd.check_web("http")
@@ -758,7 +783,7 @@ class LocalServers(unittest.TestCase):
             def log_message(self, format, *args):
                 pass
 
-        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Router) as server:
+        with LocalHTTPServer(Router) as server:
             threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
             url = f"http://127.0.0.1:{server.server_port}/d.xml"
             info = wd.RouterInfo("127.0.0.1", url)
@@ -873,7 +898,7 @@ class Safety(unittest.TestCase):
             def log_message(self, format, *args):
                 pass
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Router)
+        server = LocalHTTPServer(Router)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
