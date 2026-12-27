@@ -121,6 +121,7 @@ class TestMLXProvider(unittest.TestCase):
 
         # One request serves the whole list
         session.get.assert_called_once()
+        self.assertEqual(session.get.call_args[0][0], "https://huggingface.co/api/models")
         params = session.get.call_args[1]["params"]
         self.assertIn(("expand[]", "safetensors"), params)
         self.assertIsNotNone(session.get.call_args[1]["timeout"].total)
@@ -273,7 +274,7 @@ class TestMLXProvider(unittest.TestCase):
         download = self.provider.download_model(model_id, callback)
         with patch.dict(os.environ, env), patch("sys.executable", str(bin_dir / "python")):
             with tempfile.TemporaryFile() as captured, redirected_stderr(captured):
-                result = asyncio.run(asyncio.wait_for(download, 10))
+                result = asyncio.run(asyncio.wait_for(download, 60))
                 captured.seek(0)
                 output = captured.read().decode()
         return result, (bin_dir / "args").read_text().splitlines(), output

@@ -120,6 +120,7 @@ class TestGoogleProvider(unittest.TestCase):
         _, session = self._fetch(make_response(200, {"models": []}))
 
         args, kwargs = session.get.call_args
+        self.assertEqual(args, ("https://generativelanguage.googleapis.com/v1beta/models",))
         self.assertEqual(kwargs["headers"], {"x-goog-api-key": FAKE_KEY})
         self.assertNotIn(FAKE_KEY, f"{args} {kwargs['params']}")
 

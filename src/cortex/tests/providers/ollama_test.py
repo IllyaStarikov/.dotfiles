@@ -12,13 +12,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from subprocess import PIPE
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import aiohttp
 from cortex.providers import ModelCapability, ProviderType
 from cortex.providers.ollama import OllamaProvider
 
 from tests.fakes import FakeStreamContent, make_cm, make_response, make_session_class
+
+TAGS_URL = "http://localhost:11434/api/tags"
 
 TAGS_PAYLOAD = {
     "models": [
@@ -98,6 +100,15 @@ class TestOllamaProvider(unittest.TestCase):
 
         # Code models are detected from the name
         self.assertIn(ModelCapability.CODE, models[1].capabilities)
+
+        session.get.assert_called_once_with(TAGS_URL)
+        self.assertEqual(
+            session.post.call_args_list,
+            [
+                call("http://localhost:11434/api/show", json={"name": name})
+                for name in ("llama2:latest", "codellama:13b")
+            ],
+        )
 
     def test_fetch_models_fallback_when_offline(self):
         """Test the minimal fallback list when the Ollama API is unavailable."""
@@ -242,6 +253,7 @@ class TestOllamaProvider(unittest.TestCase):
                 self.assertTrue(asyncio.run(provider.start_server("llama2")))
 
             popen.assert_not_called()
+            session.get.assert_called_once_with(TAGS_URL)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_start_server_without_ollama(self):
@@ -328,6 +340,7 @@ class TestOllamaProvider(unittest.TestCase):
                     self.assertEqual(
                         asyncio.run(self.provider.is_model_available(model_id)), expected
                     )
+                    session.get.assert_called_with(TAGS_URL)
 
     def test_get_server_status_running(self):
         """Test server status when Ollama is running."""
@@ -342,6 +355,7 @@ class TestOllamaProvider(unittest.TestCase):
         self.assertTrue(status["running"])
         self.assertEqual(status["port"], 11434)
         self.assertEqual(status["models"], ["llama2:latest"])
+        session.get.assert_called_once_with(TAGS_URL)
 
     def test_get_server_status_offline(self):
         """Test server status when Ollama is not running."""

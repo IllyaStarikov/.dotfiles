@@ -39,7 +39,11 @@ class TestOpenAIProvider(unittest.TestCase):
         session = MagicMock()
         session.get = MagicMock(return_value=make_cm(make_response(status, payload)))
         with patch("aiohttp.ClientSession", make_session_class(session)):
-            return asyncio.run(self.provider.fetch_models())
+            models = asyncio.run(self.provider.fetch_models())
+        args, kwargs = session.get.call_args
+        self.assertEqual(args, ("https://api.openai.com/v1/models",))
+        self.assertEqual(kwargs["headers"], {"Authorization": f"Bearer {FAKE_KEY}"})
+        return models
 
     def test_fetch_models_without_key(self):
         """Test that nothing is listed or requested without a key, and that a hint says why."""
