@@ -56,20 +56,21 @@ zmodload -F zsh/files b:zf_mv
 # (FUNCTION_ARGZERO), so show_usage() would print "Usage: show_usage" otherwise.
 readonly SCRIPT_NAME="$(basename "$0")"
 
-# Get the absolute directory of the script
-# This needs to work in multiple contexts: direct execution, sourced, symlinked, etc.
+# Only 1 turns these on. Other programs read DEBUG too, so it can have any value.
 DEBUG=${DEBUG:-0}
 VERBOSE=${VERBOSE:-0}
 
 # Print message when verbose mode is enabled
 # Used for user-friendly progress output (different from DEBUG which is for development)
 verbose() {
-  [[ $VERBOSE -eq 1 ]] && echo "  → $1"
+  [[ "$VERBOSE" == 1 ]] && echo "  → $1"
   return 0
 }
+# Get the absolute directory of the script
+# This needs to work in multiple contexts: direct execution, sourced, symlinked, etc.
 # Shebang is #!/usr/bin/env zsh, so ${0:A:h} always works
 SCRIPT_DIR="${0:A:h}"
-[[ $DEBUG -eq 1 ]] && echo "DEBUG: SCRIPT_DIR=$SCRIPT_DIR" >&2
+[[ "$DEBUG" == 1 ]] && echo "DEBUG: SCRIPT_DIR=$SCRIPT_DIR" >&2
 
 # JSON theme configuration file
 THEMES_JSON="${SCRIPT_DIR}/../../config/themes.json"
@@ -126,9 +127,25 @@ saved_theme() {
   print -r -- "$theme"
 }
 
+# Return 1 when bat or delta is installed but has no syntax theme of the given name.
+has_syntax_theme() {
+  local program list
+  local -a names
+  for program in "bat --list-themes --color=never" "delta --list-syntax-themes"; do
+    command -v "${program%% *}" &>/dev/null || continue
+    list=$(${=program} 2>/dev/null </dev/null) || continue
+    # delta puts the mode and a tab before a name, bat 0.25 puts " (default dark)" after one
+    names=("${(@f)list}")
+    names=("${(@)${(@)names#*$'\t'}% \(default*\)}")
+    (( ${names[(Ie)$1]} )) || return 1
+  done
+}
+
 # Get the bat syntax theme for a theme and its mode (light or dark).
 # delta follows BAT_THEME too, so the names in themes.json have to be ones that
-# both `bat --list-themes` and `delta --list-syntax-themes` print.
+# both `bat --list-themes` and `delta --list-syntax-themes` print. Older versions
+# lack some, and would warn on each run. They get the theme for the mode, which
+# every version has.
 get_bat_theme() {
   local theme_name="$1"
   local mode="$2"
@@ -137,8 +154,11 @@ get_bat_theme() {
   bat_theme=$(jq -r --arg family "${theme_name%%_*}" --arg variant "${theme_name#*_}" \
     '.families[$family].variants[$variant].bat_theme // empty' "$THEMES_JSON" 2>/dev/null) || true
 
-  if [[ -z "$bat_theme" ]]; then
-    [[ "$mode" == "light" ]] && bat_theme="OneHalfLight" || bat_theme="OneHalfDark"
+  local fallback="OneHalfDark"
+  [[ "$mode" != "light" ]] || fallback="OneHalfLight"
+  if [[ -z "$bat_theme" ]] \
+    || { [[ "$bat_theme" != "$fallback" ]] && ! has_syntax_theme "$bat_theme" }; then
+    bat_theme="$fallback"
   fi
   echo "$bat_theme"
 }
@@ -701,7 +721,7 @@ determine_theme() {
   # Two-argument syntax: theme <family> <variant>
   if [[ -n "$arg2" ]]; then
     THEME="${arg1}_${arg2}"
-    [[ $DEBUG -eq 1 ]] && echo "DEBUG: Two-arg syntax -> $THEME" >&2
+    [[ "$DEBUG" == 1 ]] && echo "DEBUG: Two-arg syntax -> $THEME" >&2
   fi
 
   # Check aliases first
@@ -718,7 +738,7 @@ determine_theme() {
 
   if [[ -n "$alias_target" ]]; then
     THEME="$alias_target"
-    [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
+    [[ "$DEBUG" == 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
   fi
 
   # Get mode (light/dark) from JSON
@@ -815,11 +835,11 @@ reload_tmux() {
   # Check if tmux server is running
   if ! tmux info &>/dev/null; then
     log "No tmux server running"
-    [[ $DEBUG -eq 1 ]] && echo "DEBUG: No tmux server found" >&2
+    [[ "$DEBUG" == 1 ]] && echo "DEBUG: No tmux server found" >&2
     return 0
   fi
 
-  [[ $DEBUG -eq 1 ]] && echo "DEBUG: Reloading tmux configuration" >&2
+  [[ "$DEBUG" == 1 ]] && echo "DEBUG: Reloading tmux configuration" >&2
 
   # Source theme.conf directly (tmux.conf already sources it, but if-shell is async)
   if [[ -f "$CONFIG_HOME/tmux/theme.conf" ]]; then
@@ -856,8 +876,8 @@ suggest_themes() {
 validate_theme() {
   local theme_dir="$(get_theme_path "$THEME")"
 
-  [[ $DEBUG -eq 1 ]] && echo "DEBUG: Validating theme '$THEME'" >&2
-  [[ $DEBUG -eq 1 ]] && echo "DEBUG: Checking directory: $theme_dir" >&2
+  [[ "$DEBUG" == 1 ]] && echo "DEBUG: Validating theme '$THEME'" >&2
+  [[ "$DEBUG" == 1 ]] && echo "DEBUG: Checking directory: $theme_dir" >&2
 
   if [[ ! -d "$theme_dir" ]]; then
     print -r -- "Error: Theme '$THEME' not found" >&2

@@ -16,6 +16,8 @@ fi
 
 setup_test
 sandbox_theme
+# The switcher reads these. The runner exports the first two for its options -d and -v.
+unset DEBUG VERBOSE THEME_LIGHT THEME_DARK
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly README="$DOTFILES_DIR/src/theme/README.md"
@@ -402,6 +404,23 @@ test_verbose_names_every_file() {
     for file in "$XDG_CONFIG_HOME"/**/*(.); do
       assert_contains "$REPLY"$'\n' "$file"$'\n' "$option"
     done
+  done
+}
+
+# Other programs read DEBUG as well and give it other values, which a user may have exported.
+test_only_1_turns_on_extra_output() {
+  local name value quiet shown
+  local -A extra=(DEBUG "DEBUG: Resolved alias -> tokyonight_storm" VERBOSE "$XDG_CONFIG_HOME")
+  switch_theme storm
+  switch_theme storm
+  quiet="$REPLY"
+  for name in DEBUG VERBOSE; do
+    for value in 0 true knex:query '*'; do
+      shown="$(export "$name=$value"; switch_theme storm; print -r -- "$STATUS $REPLY")"
+      assert_equals "$shown" "0 $quiet" "$name='$value'"
+    done
+    shown="$(export "$name=1"; switch_theme storm; print -r -- "$STATUS $REPLY")"
+    assert_contains "$shown" "$extra[$name]" "$name=1"
   done
 }
 

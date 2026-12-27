@@ -17,6 +17,7 @@ sandbox_theme
 export STARSHIP_CONFIG="$DOTFILES_DIR/src/theme/tokyonight/night/starship.toml"
 export STARSHIP_CACHE="$HOME/.cache/starship" STARSHIP_SHELL=""
 unset STARSHIP_LOG
+export TERM=xterm-256color # in a dumb terminal, starship prints a warning and a plain prompt
 
 # Remove color sequences from the text in $1.
 plain() {

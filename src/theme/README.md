@@ -86,7 +86,9 @@ the first one, each in one step:
 
 The syntax theme for bat and delta (`BAT_THEME`) is the `bat_theme` of the
 variant in `config/themes.json`. Use a name that both `bat --list-themes` and
-`delta --list-syntax-themes` print.
+`delta --list-syntax-themes` print. When the installed bat or delta does not have
+it, `BAT_THEME` is `OneHalfDark` or `OneHalfLight` instead, as for a variant without
+a `bat_theme`. The versions of Ubuntu 26.04 lack the Catppuccin themes.
 
 ## Integration
 
