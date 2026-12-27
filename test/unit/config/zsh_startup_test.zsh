@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # Starts real shells with src/zsh/zshenv and src/zsh/zshrc in a private HOME
 # and checks what a new shell ends up with: PATH, the ssh agent, cached tool
-# setup, completion, key bindings, fzf and the theme functions.
+# setup, completion, key bindings, fzf, the theme functions and `serve`.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -68,6 +68,23 @@ test_login_shell_puts_homebrew_before_system_directories() {
   if [[ -d /opt/homebrew/share/zsh/site-functions ]]; then
     assert_contains "$output" "FPATH /opt/homebrew/share/zsh/site-functions"
   fi
+}
+
+test_only_the_scripts_are_commands() {
+  new_sandbox path_commands
+  local name repo="$SANDBOX/.dotfiles"
+  # A bare install.sh is meant for the project in the current directory.
+  local -a setup=(bootstrap.sh install.sh symlinks.sh uninstall.sh update.sh)
+  for name in "${setup[@]}"; do make_stub "$repo/src/setup/$name" ''; done
+  make_stub "$repo/src/scripts/fixy" ''
+  local output
+  output="$(sandbox_zsh -ic '
+    for name in "$@"; do print -r -- "RESULT $name ${commands[$name]:-none}"; done' \
+    zsh "${setup[@]}" fixy)"
+  for name in "${setup[@]}"; do
+    assert_contains "$output" "RESULT $name none"
+  done
+  assert_contains "$output" "RESULT fixy $repo/src/scripts/fixy"
 }
 
 # --- ssh agent --------------------------------------------------------------
@@ -211,6 +228,28 @@ test_each_shell_gets_its_own_fnm_directory() {
   assert_not_equals "$second" "$first" "two shells share one node version"
 }
 
+test_nested_and_reloaded_shells_have_one_fnm_directory() {
+  new_sandbox fnm_nested
+  make_stub "$STUBS/fnm" '
+    print "export PATH=\"/fnm_multishells/$$/bin:\$PATH\""
+    print "export FNM_MULTISHELL_PATH=/fnm_multishells/$$"'
+  # A terminal may pass on an old PATH without the variable that goes with it.
+  local SANDBOX_PATH="$STUBS:/fnm_multishells/old/bin:$BREW_BIN:/usr/local/bin:$SYSTEM_PATH"
+  local probe='print -rl -- "OWN $FNM_MULTISHELL_PATH/bin" "SIZES $#path $#fpath" \
+    "IN_PATH ${(j: :)${(@M)path:#*fnm_multishells*}}"'
+  local output
+  output="$(sandbox_zsh -ic "$probe; source ~/.zshrc; $probe; zsh -ic ${(q)probe}")"
+  local -a own in_path sizes
+  own=(${${(M)${(f)output}:#*OWN *}##*OWN })
+  in_path=(${${(M)${(f)output}:#IN_PATH *}#IN_PATH })
+  sizes=("${(@)${(@M)${(@f)output}:#SIZES *}#SIZES }")
+
+  # The first shell, the same one after a reload, and one started from it
+  assert_equals "${#${(@u)own}}" 3 "each needs a directory of its own" || return
+  assert_equals "${(j: :)in_path}" "${(j: :)own}" "PATH has the directory of another shell"
+  assert_equals "${sizes[2]}" "${sizes[1]}" "a reload changed the size of PATH or fpath"
+}
+
 # --- Completion -------------------------------------------------------------
 
 test_zshenv_turns_off_the_global_compinit() {
@@ -288,9 +327,11 @@ test_editing_keys_work_in_both_vi_modes() {
 
 # --- fzf and themes ---------------------------------------------------------
 
-# Print the variables that tell fzf how to list files and directories.
+# Print the variables that tell fzf how to list files and directories, and the
+# alias that goes with them.
 readonly FZF_PROBE='print -rl -- "RESULT default $FZF_DEFAULT_COMMAND" \
-  "RESULT files $FZF_CTRL_T_COMMAND" "RESULT dirs $FZF_ALT_C_COMMAND"'
+  "RESULT files $FZF_CTRL_T_COMMAND" "RESULT dirs $FZF_ALT_C_COMMAND" \
+  "RESULT alias $aliases[find-file]"'
 
 test_fzf_lists_files_with_fd() {
   new_sandbox fzf_fd
@@ -301,7 +342,10 @@ test_fzf_lists_files_with_fd() {
   assert_contains "$output" "RESULT default fd --type f --hidden --exclude .git"
   assert_contains "$output" "RESULT files fd --type f --hidden --exclude .git"
   assert_contains "$output" "RESULT dirs fd --type d --hidden --exclude .git"
+  assert_contains "$output" "RESULT alias fd"
   assert_contains "$output" "RESULT loaded 1"
+  # Each start of a program delays the first prompt.
+  assert_equals "$(logged '^fd ')" 1 "starts of fd"
 }
 
 test_fzf_lists_files_with_find_when_fd_is_blocked() {
@@ -313,6 +357,7 @@ test_fzf_lists_files_with_find_when_fd_is_blocked() {
   assert_contains "$output" "RESULT default find . -type f"
   assert_contains "$output" "RESULT files find . -type f"
   assert_not_contains "$output" "RESULT dirs fd"
+  assert_contains "$output" "RESULT alias find . -type f"
 }
 
 test_local_and_work_files_can_replace_the_fzf_commands() {
@@ -324,9 +369,11 @@ test_local_and_work_files_can_replace_the_fzf_commands() {
   print 'export FZF_CTRL_T_COMMAND=work-files' >"$work/work-aliases.zsh"
   print 'export FZF_ALT_C_COMMAND=local-dirs' >"$SANDBOX/.zshrc.local"
   local output
-  output="$(sandbox_zsh -ic "$FZF_PROBE")"
+  output="$(sandbox_zsh -ic "$FZF_PROBE
+    print -r -- \"RESULT leftover \${(k)parameters[(I)*work_config]}.\"")"
   assert_contains "$output" "RESULT files work-files"
   assert_contains "$output" "RESULT dirs local-dirs"
+  assert_contains "$output" "RESULT leftover ." "zshrc left a variable in the shell"
 }
 
 test_theme_switch_updates_fzf_and_returns_the_status() {
@@ -431,6 +478,35 @@ test_theme_local_updates_fzf() {
 ]*--color=dark'
   assert_match "$output" 'RESULT day 0 [^
 ]*--color=light'
+}
+
+# --- Web server -------------------------------------------------------------
+
+test_serve_is_reachable_from_this_computer_only() {
+  local python
+  python="$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null)" ||
+    { skip "python3 is not installed"; return; }
+  new_sandbox serve
+  print -r -- marker >"$SANDBOX/page"
+  # exec: the process in the file is the server, which this test has to stop.
+  make_stub "$STUBS/python3" "print \$\$ >\"\$HOME/pid\"; exec ${(q)python} \"\$@\""
+  local -a SANDBOX_ENV=(PYTHONUNBUFFERED=1)
+  local -F deadline=$((SECONDS + 30))
+  zmodload zsh/zselect
+  # Port 0 is any free port. The server prints the address that it listens on.
+  sandbox_zsh -ic 'cd ~ && serve 0' >"$SANDBOX/output" &
+  {
+    while (( SECONDS < deadline )) && ! grep -q "^Serving" "$SANDBOX/output"; do
+      zselect -t 5
+    done
+    local output="$(<"$SANDBOX/output")"
+    assert_contains "$output" "Serving HTTP on 127.0.0.1 port " "$(sandbox_errors)" || return
+    local url="${${output#*\(}%%\)*}"
+    assert_equals "$(sandbox_env curl -fsS "${url}page")" marker
+  } always {
+    [[ -s "$SANDBOX/pid" ]] && kill "$(<"$SANDBOX/pid")"
+    wait
+  }
 }
 
 run_test_functions

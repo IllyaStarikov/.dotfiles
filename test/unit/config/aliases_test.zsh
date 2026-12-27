@@ -389,6 +389,40 @@ test_emptytrash_needs_a_yes() {
   assert_file_exists "$SANDBOX/.Trash/file"
 }
 
+# Run a command line in a directory below the sandbox. Prints its output, with
+# "status <n>" after it, and leaves the messages in $SANDBOX/stderr.
+run_line_in() {
+  run_line "cd -- \$HOME/${(q)1} && { $2; print -r -- \"status \$?\" }"
+}
+
+test_share_publishes_a_directory_and_says_so() {
+  new_sandbox share
+  make_stubs python3
+  mkdir -p "$SANDBOX/a project"
+  assert_equals "$(run_line_in "a project" share)" $'python3<-m><http.server><8000>\nstatus 0'
+  assert_contains "$(<"$SANDBOX/stderr")" "a project"
+  assert_contains "$(<"$SANDBOX/stderr")" "network"
+  assert_equals "$(run_line_in "a project" 'share 9000')" \
+    $'python3<-m><http.server><9000>\nstatus 0'
+}
+
+test_share_refuses_secrets() {
+  new_sandbox share_secrets
+  make_stubs python3
+  local directory
+  mkdir -p "$SANDBOX"/{keys/.ssh,variables,local,zsh}
+  touch "$SANDBOX"/{variables/.env,local/.env.local,zsh/.env.zsh}
+  # A link to the home directory publishes it as well.
+  ln -s "$SANDBOX" "$SANDBOX/link"
+  for directory in keys variables local zsh . .. link; do
+    assert_equals "$(run_line_in "$directory" share)" "status 1" "$directory"
+    assert_contains "$(<"$SANDBOX/stderr")" "share --force" "$directory"
+  done
+  assert_equals "$(run_line_in keys 'share --force')" $'python3<-m><http.server><8000>\nstatus 0'
+  assert_equals "$(run_line_in keys 'share --force 9000')" \
+    $'python3<-m><http.server><9000>\nstatus 0'
+}
+
 test_updateall_runs_the_update_script_only() {
   new_sandbox updateall
   mkdir -p "$SANDBOX/dotfiles/src/setup"

@@ -142,10 +142,14 @@ function gfresh {
 # Search & Find Utilities
 
 # Modern search tools with fallbacks
-# Use fd if available and executable, otherwise use find
+# Use fd if available and executable, otherwise use find. Running it is the test:
+# a security agent (Santa) may block a binary that exists. zshrc needs the answer
+# too, for fzf, and must not start fd again.
 if command -v fd &>/dev/null && fd --version &>/dev/null; then
+  _dotfiles_fd_works=1
   alias find-file="fd"
 else
+  _dotfiles_fd_works=0
   alias find-file="find . -type f -name"
 fi
 # ripgrep aliases with grep fallback
@@ -446,8 +450,7 @@ alias envsc='censor-env --copy'  # Same but copy to clipboard
 
 # Power User Shortcuts
 
-# Quick server - using function in zshrc instead of aliases
-# The serve() function in zshrc is more flexible and handles missing python
+# Quick server. The serve function is in zshrc.
 alias serve8000="serve 8000"
 alias serve3000="serve 3000"
 
@@ -515,8 +518,22 @@ function fix-ssh {
 
 # Modern Utilities
 
-# Quick file sharing
-alias share="python3 -m http.server 8000"
+# Quick file sharing: serve this directory to the whole network.
+# Usage: share [--force] [port]
+unalias share 2>/dev/null
+function share {
+  local force=0 here="${${PWD:A}%/}"
+  [[ "$1" == --force ]] && { force=1; shift }
+  local -a exposed=(.ssh(N) .env(N) .env.*(N))
+  [[ "${HOME:A}/" == "$here"/* ]] && exposed=("your home directory" "${exposed[@]}")
+  if (( ${#exposed} && ! force )); then
+    print -ru2 -- "share: everyone on the network could read ${(j:, :)exposed}." \
+      "If you want that, run: share --force"
+    return 1
+  fi
+  print -ru2 -- "Everyone on the network can read ${here:-/} until you press Ctrl-C."
+  python3 -m http.server "${1:-8000}"
+}
 
 # Lazy git - interactive git UI (only if available)
 command -v lazygit &>/dev/null && alias lg="lazygit"

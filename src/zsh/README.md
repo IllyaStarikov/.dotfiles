@@ -75,6 +75,9 @@ alias py="python3"
 - `paste` prints the clipboard, or is the system tool when it has arguments.
 - `copy`, `paste` and `copyfile` use `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
   a Linux desktop.
+- `serve [port]` publishes the current directory over HTTP to this computer only.
+  `share [port]` publishes it to the whole network. It refuses the home directory and a
+  directory with `.ssh` or `.env` files, unless you add `--force`.
 - `ip` prints the public address only where the system has no `ip` tool. `myip` always does.
 
 ## Performance Tips

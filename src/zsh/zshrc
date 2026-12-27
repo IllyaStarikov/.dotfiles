@@ -254,10 +254,11 @@ zstyle ':completion:*:warnings' format 'No matches for: %d'
 
 # Functions
 
-# Quick server
+# Quick server for the current directory. Only this computer can reach it:
+# `share` is the one for the network.
 serve() {
     local port=${1:-8000}
-    python3 -m http.server "$port"
+    python3 -m http.server --bind 127.0.0.1 "$port"
 }
 
 # Extract function moved to scripts/extract
@@ -294,6 +295,9 @@ _zsh_cache_source() {
 # fnm - Fast Node Manager (replacing nvm). Not cached: the output names a
 # directory that belongs to this shell and holds its current node version.
 if command -v fnm &>/dev/null; then
+    # Drop the directories of the shells that this one was started from, and the
+    # one that it had before a reload.
+    path=(${path:#*/fnm_multishells/*})
     eval "$(fnm env --use-on-cd --shell zsh)"
 fi
 
@@ -309,8 +313,9 @@ fi
 # Java (Homebrew openjdk is keg-only)
 [[ -d "/opt/homebrew/opt/openjdk/bin" ]] && export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
 
-# Add dotfiles scripts to PATH
-export PATH="$DOTFILES/src/scripts:$DOTFILES/src/setup:$PATH"
+# Add dotfiles scripts to PATH. Not src/setup: a bare install.sh would run ours in
+# every project.
+export PATH="$DOTFILES/src/scripts:$PATH"
 
 # Starship Prompt
 
@@ -371,8 +376,8 @@ if command -v fzf &>/dev/null; then
     _zsh_cache_source fzf fzf fzf --zsh
 fi
 # Use fd for listings: faster, honors .gitignore, skips .git noise.
-# Run it once: a security agent (Santa) may block a binary that exists.
-if command -v fd &>/dev/null && fd --version &>/dev/null; then
+# aliases.zsh has found out whether it runs.
+if (( ${_dotfiles_fd_works:-0} )); then
     export FZF_DEFAULT_COMMAND='fd --type f --hidden --exclude .git'
     export FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git'
 else
@@ -387,12 +392,11 @@ export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
 
 # Load private/work configurations if available
 # This integrates with private dotfiles for work-specific settings
-if [[ -d "$DOTFILES/.dotfiles.private" ]]; then
-    local work_config="$DOTFILES/.dotfiles.private/lib/shell/work-aliases.zsh"
-    if [[ -f "$work_config" ]] && [[ -O "$work_config" ]]; then
-        source "$work_config"
-    fi
+_work_config="$DOTFILES/.dotfiles.private/lib/shell/work-aliases.zsh"
+if [[ -f "$_work_config" && -O "$_work_config" ]]; then
+    source "$_work_config"
 fi
+unset _work_config
 
 # Theme wrapper function to ensure environment is updated in current shell
 theme() {
