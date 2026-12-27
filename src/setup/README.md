@@ -148,7 +148,8 @@ hook, it adds one in `~/.local/bin`. Fonts are installed on macOS only.
 packages:
 
 - macOS: `git`, `git-delta`, `neovim`, `tmux`, `starship`, `ripgrep` and `fd`
-- Linux: the same as a full install, without Alacritty, WezTerm and Rust
+- Linux: the same as a full install, without Alacritty, WezTerm, Rust and fnm. On Fedora and Arch
+  it also leaves out the tree-sitter CLI, which is built with Rust
 
 ## Work Machine Detection
 

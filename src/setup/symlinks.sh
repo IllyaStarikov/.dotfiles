@@ -318,8 +318,7 @@ main() {
   # NO starship symlink: the theme switcher owns ~/.config/starship.toml
   # (switch-theme.sh atomically REPLACES that path with the per-theme file on
   # every switch, which used to silently destroy this symlink and re-fight it
-  # on every symlinks.sh rerun). src/zsh/starship.toml is the legacy rich
-  # prompt config, kept for reference until merged into the theme templates.
+  # on every symlinks.sh rerun).
 
   # WezTerm (if exists)
   if [[ -d "$DOTFILES_DIR/src/wezterm" ]]; then

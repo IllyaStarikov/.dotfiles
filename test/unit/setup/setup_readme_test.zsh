@@ -14,9 +14,9 @@ section() {
 }
 
 # Print a "##" section of the README on one line, so that a phrase in it can be found where
-# the text wraps.
+# the text wraps, also in a list.
 prose_of() {
-  awk -v heading="## $1" '/^## / { on = ($0 == heading) } on' "$README" | tr '\n' ' '
+  awk -v heading="## $1" '/^## / { on = ($0 == heading) } on' "$README" | tr '\n' ' ' | tr -s ' '
 }
 
 # Print the long options in the input, each one once.
@@ -110,21 +110,50 @@ test_core_on_macos_is_as_documented() {
     "core should skip language tools, plugins and macOS settings"
 }
 
+# Write what an installation on Linux runs to a file. The steps that the README says --core
+# skips are left out, but for setup_node, which installs fnm. The sandbox has no cargo until
+# something installs it: a package of that name, or the installer of Rust.
+# Usage: record_linux_install <apt|dnf|pacman> <core|full> <file>
+record_linux_install() {
+  local install_cargo
+  new_sandbox
+  fake cargo
+  rm "$SANDBOX/bin/cargo"
+  install_cargo="ln -sf '$TEST_TMP_DIR/recorder' '$SANDBOX/bin/cargo'"
+  fake sudo "case \" \$* \" in *' cargo '*) $install_cargo ;; esac"
+  fake curl "case \"\$*\" in *rustup*) ;; *) exit 1 ;; esac
+    while [ \"\$1\" != --output ]; do shift; done
+    echo \"$install_cargo\" >\"\$2\""
+  rm "$SB_REPO/src/git/install-git-hooks"
+  run_install_code $1 $2 'setup_shell() { :; }; create_symlinks() { :; }
+    setup_python() { :; }; setup_go_tools() { :; }; setup_ruby_tools() { :; }
+    setup_neovim() { :; }; main'
+  assert_equals "$RC" 0 "$OUT_END"
+  # Downloads go to a different temporary file each time.
+  calls | sed -E '/^curl /s/ (-o|--output) [^ ]+//' | sort -u >"$3"
+}
+
 test_core_on_linux_is_as_documented() {
-  local mode only_full item
-  for mode in core full; do
-    new_sandbox
-    run_install_code pacman $mode install_linux_packages
-    assert_equals "$RC" 0 "$OUT_END"
-    # Downloads go to a different temporary file each time.
-    calls | sed -E 's/ (-o|--output) [^ ]+//' | sort -u >"$TEST_TMP_DIR/linux-$mode"
+  local text left_out system manager mode only_full
+  local -a documented
+  text="$(prose_of 'Packages Installed')"
+  left_out="$(print -r -- "$text" \
+    | sed -nE 's/.*- Linux: the same as a full install, without ([^.]*[^. ]).*/\1/p')"
+  assert_not_empty "$left_out" "the README should say what --core leaves out" || return
+  for system manager in Ubuntu apt Fedora dnf Arch pacman; do
+    documented=(${(s:, :)${(L)left_out}/ and /, })
+    [[ "$text" =~ "On [^.]*${system}[^.]* leaves out the tree-sitter CLI" ]] \
+      && documented+=(tree-sitter)
+    for mode in core full; do
+      record_linux_install $manager $mode "$TEST_TMP_DIR/linux-$mode"
+    done
+    # Alacritty is built with packages of its own on Ubuntu, and WezTerm has a repository there.
+    # A command that is for none of these tools stays in the list as it is.
+    only_full="$(comm -13 "$TEST_TMP_DIR/linux-core" "$TEST_TMP_DIR/linux-full" | sed -E \
+      -e '/ libfontconfig1-dev /d' -e 's/.*\/wez\/.*/wezterm/' \
+      -e 's/.*(alacritty|wezterm|rust|fnm|tree-sitter).*/\1/' | sort -u)"
+    assert_equals "$only_full" "${(F)${(@o)documented}}" "only in a full install on $system"
   done
-  only_full="$(comm -13 "$TEST_TMP_DIR/linux-core" "$TEST_TMP_DIR/linux-full")"
-  for item in alacritty wezterm rust; do
-    assert_contains "$only_full" "$item" "a full install should add $item"
-  done
-  assert_empty "$(print -r -- "$only_full" | grep -vE 'alacritty|wezterm|rust')" \
-    "a full install adds more than the README says"
 }
 
 test_docker_prune_age_is_as_documented() {
