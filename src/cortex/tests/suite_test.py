@@ -49,7 +49,14 @@ class TestDocuments(unittest.TestCase):
 
     def test_documented_commands_exist(self):
         """Every command line in a code block or in the script's header names a real command."""
-        documents = (ROOT / "README.md", ROOT / "cortex" / "README.md", WRAPPER)
+        repo = ROOT.parent.parent
+        documents = (
+            ROOT / "README.md",
+            ROOT / "cortex" / "README.md",
+            WRAPPER,
+            repo / "CLAUDE.md",
+            repo / "doc" / "guides" / "editor" / "cortex.md",
+        )
         for document in documents:
             # Matches a missing command too, with which cortex only prints its help
             line = r"^(?:#   )?cortex(?! +-)(?: +([a-z]*).*)?$"
