@@ -1,349 +1,266 @@
 #!/usr/bin/env zsh
-# Test: Neovim Autocommands Configuration
+# Settings that src/neovim/autocmds.lua gives to buffers, colors and the terminal: indentation and
+# spelling per filetype, writing in Markdown, reloading on focus, the cursor in a terminal.
 #
-# Tests autocommand registration and behavior from src/neovim/autocmds.lua:
-#   - FileType-specific settings (Python, C/C++, Shell, Lua, etc.)
-#   - Big file optimizations
-#   - Markdown writing environment
-#   - Build/Bazel file detection
-#   - Spell checking configuration
-#   - Auto-reload on external changes
-#   - Skeleton file templates
-#
-# Style guide: https://google.github.io/styleguide/shellguide.html
+# Runs the config without plugins in a sandbox (see test/lib/nvim_sandbox.zsh).
+# autocmds_behavior_test.zsh covers the rest of the file: reload notices, filetype detection, big
+# files, templates for new files, Markdown motions and the quickfix window.
 
-# IMPORTANT: Skip Neovim tests in CI on macOS due to hanging issues
-if [[ "$CI" == "true" ]] && [[ "$(uname)" == "Darwin" ]]; then
-  echo "[SKIP] Neovim tests skipped on macOS CI (known hanging issue)"
-  exit 0
-fi
-
-# Test environment configuration
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles-test-$$}"
-
-# Source test framework
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_sandbox.zsh"
 
-# Setup test
-setup_test
+nvim_sandbox_init || exit $?
+trap nvim_sandbox_cleanup EXIT
 
-describe "Neovim Autocommands Tests"
+describe "Neovim autocommands"
 
-readonly AUTOCMDS_FILE="$DOTFILES_DIR/src/neovim/autocmds.lua"
+cat >"$NVIM_SANDBOX/helpers.lua" <<'LUA'
+function _G.edit(name, lines)
+  vim.fn.writefile(lines or { "text" }, name)
+  vim.cmd("silent edit " .. name)
+end
 
-# =============================================================================
-# FILE EXISTENCE AND SYNTAX
-# =============================================================================
+function _G.feed(keys)
+  vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+end
 
-test_case "autocmds.lua exists"
-if [[ -f "$AUTOCMDS_FILE" ]]; then
-  pass
-else
-  fail "Missing: src/neovim/autocmds.lua"
-fi
+function _G.text()
+  return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+end
 
-test_case "autocmds.lua has valid Lua syntax"
-if luac -p "$AUTOCMDS_FILE" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in autocmds.lua"
-fi
+function _G.expect(what, actual, expected)
+  local message = "%s: expected %s, got %s"
+  assert(actual == expected, message:format(what, vim.inspect(expected), vim.inspect(actual)))
+end
+LUA
 
-test_case "autocmds.lua loads without errors"
-if ! nvim_plugins_synced; then
-  # A plugin-less nvim boots with lazy.nvim "Plugin X is not installed"
-  # errors that pollute the output - not an autocmds.lua defect.
-  skip "nvim plugins not synced (fresh/CI environment)"
-else
-  result=$(timeout 10 nvim --headless -c "luafile $AUTOCMDS_FILE" -c "qa!" 2>&1)
-  if [[ -z "$result" ]] || [[ "$result" != *"Error"* ]]; then
-    pass
-  else
-    fail "autocmds.lua has runtime errors: $result"
+# --- Filetypes ----------------------------------------------------------------
+
+test_indentation_and_line_length_follow_the_style_guide_of_the_language() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+local wrong = {}
+-- Columns per level, columns per tab, what a level is made of, and 'textwidth'.
+for name, expected in pairs({
+  ["a.c"] = "2 2 spaces 100",
+  ["a.cpp"] = "2 2 spaces 100",
+  ["a.css"] = "2 2 spaces 100",
+  ["a.go"] = "4 4 tabs 100",
+  ["a.html"] = "2 2 spaces 100",
+  ["a.js"] = "2 2 spaces 100",
+  ["a.json"] = "2 2 spaces 100",
+  ["a.lua"] = "2 2 spaces 100",
+  ["a.md"] = "2 2 spaces 100",
+  ["a.py"] = "4 4 spaces 0",
+  ["a.rb"] = "2 2 spaces 100",
+  ["a.rs"] = "4 4 spaces 100",
+  ["a.sh"] = "2 2 spaces 100",
+  ["a.swift"] = "2 2 spaces 100",
+  ["a.tex"] = "2 2 spaces 100",
+  ["a.ts"] = "2 2 spaces 100",
+  ["a.yaml"] = "2 2 spaces 0",
+  ["a.zsh"] = "2 2 spaces 100",
+}) do
+  edit(name)
+  local bo = vim.bo
+  local level = bo.expandtab and "spaces" or "tabs"
+  local actual = ("%d %d %s %d"):format(bo.shiftwidth, bo.tabstop, level, bo.textwidth)
+  if actual ~= expected then
+    table.insert(wrong, ("%s: expected %s, got %s"):format(name, expected, actual))
+  end
+end
+assert(#wrong == 0, table.concat(wrong, "\n"))
+LUA
+}
+
+test_prose_is_spell_checked_and_code_is_not() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+for name, expected in pairs({
+  ["a.md"] = true,
+  ["a.rst"] = true,
+  ["a.tex"] = true,
+  ["a.txt"] = true,
+  ["COMMIT_EDITMSG"] = true,
+  ["a.lua"] = false,
+  ["a.py"] = false,
+  ["a.sh"] = false,
+}) do
+  edit(name)
+  expect("spell in " .. name, vim.wo.spell, expected)
+end
+LUA
+}
+
+# --- Writing in Markdown ------------------------------------------------------
+
+test_markdown_wraps_long_lines_on_the_screen_only() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+edit("long.md", { "start" })
+feed("A" .. (" word"):rep(40) .. "<Esc>")
+expect("lines in the file", vim.api.nvim_buf_line_count(0), 1)
+for name, expected in pairs({ wrap = true, linebreak = true, breakindent = true, list = false }) do
+  expect(name, vim.wo[name], expected)
+end
+LUA
+}
+
+test_markdown_lists_continue_on_the_next_line() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+edit("list.md", { "- one" })
+feed("A<CR>two<Esc>othree<Esc>")
+expect("the list", text(), "- one|- two|- three")
+LUA
+}
+
+test_markdown_undo_goes_back_one_sentence() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+edit("undo.md", { "" })
+feed("iOne. Two<Esc>")
+feed("u")
+expect("after one undo", text(), "One.")
+LUA
+}
+
+test_markdown_keys_fix_the_last_misspelled_word() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+-- Spelling is checked where the syntax tree says that there is prose. Drawing the screen makes
+-- that tree, which a headless Neovim never does.
+local function edit_and_parse(name, lines)
+  edit(name, lines)
+  vim.treesitter.get_parser(0):parse(true)
+end
+edit_and_parse("normal.md", { "We recieve mail" })
+feed("$" .. vim.g.mapleader .. "z")
+expect("in Normal mode", text(), "We receive mail")
+edit_and_parse("insert.md", { "We recieve" })
+feed("A mail<C-s> daily<Esc>")
+expect("in Insert mode", text(), "We receive mail daily")
+LUA
+}
+
+# --- Files that change on disk ------------------------------------------------
+
+# Neovim 0.13 also watches files by itself, which is turned off here. :checktime waits until the
+# autocommand is over, so this needs a Neovim with a running main loop.
+test_a_change_on_disk_is_noticed_on_focus_on_entering_and_when_idle() {
+  nvim_sandbox_driver <<'LUA'
+local driver = dofile(vim.env.NVIM_SANDBOX .. "/ui.lua")
+local ui = driver.start({ "--cmd", "let g:loaded_autoread = 1", "shared.txt" })
+ui.lua("vim.o.updatetime = 100000") -- keep CursorHold from firing by itself
+ui.lua("vim.cmd('silent write')")
+for _, event in ipairs({ "FocusGained", "BufEnter", "CursorHold" }) do
+  local content = "changed before " .. event
+  vim.fn.writefile({ content }, "shared.txt")
+  assert(ui.lua("return vim.api.nvim_get_current_line()") ~= content, "reloaded without " .. event)
+  ui.lua("vim.api.nvim_exec_autocmds(..., {})", event)
+  driver.wait_for("a reload after " .. event, function()
+    return ui.lua("return vim.api.nvim_get_current_line()") == content
+  end)
+end
+ui.stop()
+LUA
+}
+
+# --- Terminal -----------------------------------------------------------------
+
+test_the_cursor_is_a_bar_in_a_terminal_and_restored_after_it() {
+  nvim_sandbox_driver <<'LUA'
+local driver = dofile(vim.env.NVIM_SANDBOX .. "/ui.lua")
+local ui = driver.start()
+local function cursor_is(expected)
+  return function()
+    return ui.lua("return vim.o.guicursor") == expected
+  end
+end
+local function enter_terminal()
+  ui.lua("vim.api.nvim_input('i')")
+  driver.wait_for("a bar in terminal mode", function()
+    return ui.lua("return vim.fn.mode() .. vim.o.guicursor"):find("^ta:ver") ~= nil
+  end)
+end
+local usual = ui.lua("return vim.o.guicursor")
+ui.lua("vim.fn.jobstart({ 'cat' }, { term = true })")
+
+enter_terminal()
+ui.lua([[vim.api.nvim_input("<C-\\><C-n>")]])
+driver.wait_for("the usual cursor in normal mode", cursor_is(usual))
+
+enter_terminal()
+ui.lua("vim.api.nvim_input('<C-d>')") -- ends cat; the window stays in terminal mode
+driver.wait_for("the usual cursor after the program ended", cursor_is(usual))
+ui.stop()
+LUA
+}
+
+# --- Treesitter ---------------------------------------------------------------
+
+test_treesitter_lookups_of_missing_nodes_raise_no_error() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+edit("plain.txt")
+assert(vim.deep_equal(vim.treesitter.get_range(nil), { 0, 0, 0, 0, 0, 0 }))
+assert(vim.treesitter.get_node({ bufnr = 9999 }) == nil)
+LUA
+}
+
+# --- Colors -------------------------------------------------------------------
+
+test_the_selection_stands_out_in_dark_and_light_themes() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+for background, expected in pairs({ dark = "#ffff00 on #3a3a00", light = "#000080 on #d6d6ff" }) do
+  vim.o.background = background
+  vim.cmd("colorscheme default")
+  for _, group in ipairs({ "Visual", "VisualNOS" }) do
+    local hl = vim.api.nvim_get_hl(0, { name = group })
+    local actual = ("#%06x on #%06x"):format(hl.fg or 0, hl.bg or 0)
+    expect(group .. " in a " .. background .. " theme", actual, expected)
+  end
+end
+LUA
+}
+
+test_lsp_references_are_visible_in_the_generated_themes() {
+  if ! command -v jq >/dev/null; then
+    skip "jq is not installed; generate-theme.sh needs it"
+    return 77
   fi
-fi
+  mkdir -p "$NVIM_SANDBOX/dotfiles/config"
+  ln -s "$DOTFILES_DIR/config/themes.json" "$NVIM_SANDBOX/dotfiles/config/"
+  ln -s "$DOTFILES_DIR/src/theme" "$NVIM_SANDBOX/dotfiles/src/theme"
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+for theme, background in pairs({ tokyonight_moon = "dark", tokyonight_day = "light" }) do
+  vim.cmd("Theme " .. theme)
+  expect("the theme", vim.g.colors_name, theme)
+  expect("the background of " .. theme, vim.o.background, background)
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal" }).bg
+  for _, kind in ipairs({ "Text", "Read", "Write" }) do
+    local hl = vim.api.nvim_get_hl(0, { name = "LspReference" .. kind, link = false })
+    assert(hl.bg and hl.bg ~= normal, ("LspReference%s cannot be seen in %s"):format(kind, theme))
+  end
+end
+LUA
+}
 
-# =============================================================================
-# AUTOGROUP DEFINITIONS
-# =============================================================================
+# --- The file itself ----------------------------------------------------------
 
-test_case "Autogroups are created with nvim_create_augroup"
-if grep -q "nvim_create_augroup" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Should use nvim_create_augroup for autogroups"
-fi
+test_loading_the_file_again_adds_no_second_set_of_autocommands() {
+  nvim_sandbox_config <<'LUA'
+local before = #vim.api.nvim_get_autocmds({})
+dofile(vim.env.DOTFILES .. "/src/neovim/autocmds.lua")
+local after = #vim.api.nvim_get_autocmds({})
+assert(before == after, ("%d autocommands became %d"):format(before, after))
+LUA
+}
 
-test_case "Autogroups use clear = true pattern"
-if grep -q "clear = true" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Autogroups should use clear = true to avoid duplicates"
-fi
-
-# =============================================================================
-# FILETYPE INDENTATION SETTINGS
-# =============================================================================
-
-test_case "Python: 4-space indentation (Google Style)"
-if grep -A5 'pattern = "python"' "$AUTOCMDS_FILE" | grep -q "shiftwidth = 4"; then
-  pass
-else
-  fail "Python should use 4-space indentation (Google Style)"
-fi
-
-test_case "C/C++: 2-space indentation (Google Style)"
-# Check for C/C++ pattern with 2-space indent
-if grep -A5 'pattern.*"c".*"cpp"' "$AUTOCMDS_FILE" | grep -q "shiftwidth = 2"; then
-  pass
-else
-  fail "C/C++ should use 2-space indentation (Google Style)"
-fi
-
-test_case "Shell: 2-space indentation (Google Style)"
-if grep -A5 'pattern.*"sh".*"bash"' "$AUTOCMDS_FILE" | grep -q "shiftwidth = 2"; then
-  pass
-else
-  fail "Shell should use 2-space indentation (Google Style)"
-fi
-
-test_case "Lua: 2-space indentation"
-if grep -A5 'pattern.*"lua"' "$AUTOCMDS_FILE" | grep -q "shiftwidth = 2"; then
-  pass
-else
-  fail "Lua should use 2-space indentation"
-fi
-
-test_case "Go: Tab indentation (official Go style)"
-if grep -A5 'pattern.*"go"' "$AUTOCMDS_FILE" | grep -q "expandtab = false"; then
-  pass
-else
-  fail "Go should use tabs (expandtab = false)"
-fi
-
-# =============================================================================
-# BUILD/BAZEL FILE DETECTION
-# =============================================================================
-
-test_case "BUILD files are detected as bzl filetype"
-if grep -q 'pattern.*BUILD' "$AUTOCMDS_FILE" && grep -q 'filetype = "bzl"' "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "BUILD files should be detected as bzl filetype"
-fi
-
-test_case "WORKSPACE files are detected as bzl filetype"
-if grep -q 'WORKSPACE' "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "WORKSPACE files should be detected as bzl"
-fi
-
-test_case "*.bzl files are supported"
-if grep -q '*.bzl' "$AUTOCMDS_FILE" || grep -q '"*.bzl"' "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "*.bzl files should be supported"
-fi
-
-# =============================================================================
-# BIG FILE OPTIMIZATIONS
-# =============================================================================
-
-test_case "Big file detection is implemented"
-if grep -q "bigfile\|big_file\|big file" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Should have big file detection"
-fi
-
-test_case "Big file disables expensive features"
-expensive_features=("syntax" "foldmethod" "swapfile")
-found=0
-for feature in "${expensive_features[@]}"; do
-  if grep -q "$feature" "$AUTOCMDS_FILE"; then
-    ((found++))
-  fi
-done
-if [[ $found -ge 2 ]]; then
-  pass
-else
-  fail "Big file handling should disable expensive features"
-fi
-
-# =============================================================================
-# MARKDOWN SETTINGS
-# =============================================================================
-
-test_case "Markdown files have writing environment settings"
-if grep -q 'pattern.*markdown' "$AUTOCMDS_FILE" && grep -q "wrap" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Markdown should have word wrap enabled"
-fi
-
-test_case "Markdown files have spell checking"
-if grep -q 'spell' "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Markdown should have spell checking configured"
-fi
-
-test_case "Markdown files have linebreak for word wrap"
-if grep -q 'linebreak' "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Markdown should use linebreak for clean word wrap"
-fi
-
-# =============================================================================
-# SPELL CHECKING CONFIGURATION
-# =============================================================================
-
-test_case "Spell checking targets documentation file types"
-spell_types=("markdown" "tex" "gitcommit")
-found=0
-for ftype in "${spell_types[@]}"; do
-  if grep -q "$ftype" "$AUTOCMDS_FILE"; then
-    ((found++))
-  fi
-done
-if [[ $found -ge 2 ]]; then
-  pass
-else
-  fail "Spell checking should target markdown, tex, gitcommit"
-fi
-
-# =============================================================================
-# AUTO-RELOAD ON EXTERNAL CHANGES
-# =============================================================================
-
-test_case "Auto-reload on file change is configured"
-if grep -q "autoread\|checktime" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Auto-reload on external file changes should be configured"
-fi
-
-test_case "FocusGained triggers file check"
-if grep -q "FocusGained" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "FocusGained should trigger checktime"
-fi
-
-# =============================================================================
-# TERMINAL CURSOR HANDLING
-# =============================================================================
-
-test_case "Terminal cursor is configured"
-if grep -q "TermEnter\|TermLeave" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Terminal cursor handling should be configured"
-fi
-
-test_case "guicursor is set for terminal mode"
-if grep -q "guicursor" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "guicursor should be configured for terminal mode"
-fi
-
-# =============================================================================
-# SKELETON FILE TEMPLATES
-# =============================================================================
-
-test_case "Skeleton file system is implemented"
-if grep -q "skeleton" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Skeleton file templates should be implemented"
-fi
-
-test_case "Python skeleton template exists"
-if grep -q "python\|#!/usr/bin/env python" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Python skeleton template should exist"
-fi
-
-test_case "Shell skeleton template exists"
-if grep -q "#!/bin/bash\|#!/usr/bin/env bash" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Shell skeleton template should exist"
-fi
-
-test_case "Skeleton uses BufNewFile event"
-if grep -q "BufNewFile" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Skeletons should trigger on BufNewFile"
-fi
-
-# =============================================================================
-# MAKEFILE HANDLING
-# =============================================================================
-
-test_case "Makefiles preserve tabs"
-if grep -q "make\|makefile" "$AUTOCMDS_FILE" && grep -q "noexpandtab" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Makefiles should preserve tabs (noexpandtab)"
-fi
-
-# =============================================================================
-# LSP HIGHLIGHT CONFIGURATION
-# =============================================================================
-
-test_case "LSP document highlight is configured"
-if grep -q "LspReferenceText\|LspDocumentHighlight" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "LSP document highlight should be configured"
-fi
-
-test_case "LSP highlights are set on ColorScheme event"
-if grep -q "ColorScheme" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "LSP highlights should update on ColorScheme change"
-fi
-
-# =============================================================================
-# TREESITTER ERROR HANDLING
-# =============================================================================
-
-test_case "Treesitter error handling is implemented"
-if grep -q "treesitter\|Treesitter" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "Treesitter error handling should be implemented"
-fi
-
-test_case "TSReset command exists"
-if grep -q "TSReset" "$AUTOCMDS_FILE"; then
-  pass
-else
-  fail "TSReset command should exist for manual recovery"
-fi
-
-# =============================================================================
-# AUTOCOMMAND DESCRIPTIONS
-# =============================================================================
-
-test_case "Autocommands have descriptions"
-desc_count=$(grep -c 'desc = "' "$AUTOCMDS_FILE")
-if [[ $desc_count -ge 10 ]]; then
-  pass
-else
-  fail "Autocommands should have descriptions for debugging"
-fi
-
-# Cleanup
-cleanup_test
-
-exit 0
+run_test_functions
+run_tests

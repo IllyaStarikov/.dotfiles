@@ -1,60 +1,53 @@
 #!/usr/bin/env zsh
-# Test: Neovim init.lua configuration
+# Test: src/neovim/init.lua with the installed plugins.
+#
+# Starts the complete config (see test/lib/nvim_full.zsh) and checks that every module and the
+# language servers came up. core_startup_test.zsh tests init.lua in more detail without plugins,
+# also on machines that have none.
 
-# Previously this whole file was skipped on macOS CI because
-# `nvim --headless -c 'luafile <init.lua>'` hung indefinitely on
-# GitHub Actions macOS runners. The hang was specific to loading the
-# full plugin stack non-interactively; syntax validation via `luac -p`
-# is environment-independent and tells us the file is well-formed
-# Lua, which is what this test actually needs.
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
-test_case "init.lua exists and is syntactically valid"
-if [[ -f "$DOTFILES_DIR/src/neovim/init.lua" ]]; then
-  if ! command -v luac >/dev/null 2>&1; then
-    # macOS CI runners ship no lua; lint.yml's luac gate covers syntax.
-    skip "luac not available"
-  elif luac -p "$DOTFILES_DIR/src/neovim/init.lua" 2>/dev/null; then
-    pass
-  else
-    fail "init.lua failed luac -p syntax check"
-  fi
-else
-  fail "init.lua not found"
+describe "Neovim config with its plugins"
+
+if command -v nvim >/dev/null; then
+  test_case "Neovim is new enough for the plugins"
+  answer="$(nvim --clean --headless -c 'lua io.stdout:write(vim.fn.has("nvim-0.12"))' -c 'qa!')"
+  assert_equals "$answer" "1" "The config needs 0.12, this is $(nvim --version | head -1)" && pass
 fi
 
-test_case "Neovim starts without errors"
-if ! nvim_plugins_synced; then
-  # A plugin-less nvim (fresh machine, CI) boots with lazy.nvim
-  # "Plugin X is not installed" errors - not a config defect.
-  skip "nvim plugins not synced (fresh/CI environment)"
-# IMPORTANT: Use timeout to prevent CI hangs (GitHub Actions macOS issue)
-elif command -v timeout >/dev/null 2>&1; then
-  output=$(timeout 5 nvim --headless -c "qa" 2>&1)
-else
-  # macOS doesn't have timeout by default, use alternative
-  output=$(
-    nvim --headless -c "qa" 2>&1 &
-    sleep 5
-    kill $! 2>/dev/null
-  )
-fi
-if ! nvim_plugins_synced; then
-  : # skipped above
-elif [[ -z "$output" ]] || [[ "$output" != *"Error"* ]]; then
-  pass
-else
-  fail "Neovim startup errors: $output"
-fi
+nvim_full_setup || exit $?
+trap nvim_full_cleanup EXIT
 
-test_case "Required Neovim version"
-version=$(nvim --version | head -1 | grep -oE '[0-9]+\.[0-9]+')
-major=$(echo "$version" | cut -d. -f1)
-minor=$(echo "$version" | cut -d. -f2)
+nvim_full_run <<'LUA'
+child.report("failed modules", child.lua([[
+  local failed = {}
+  for _, name in ipairs({ "core", "ui", "keymaps", "autocmds", "plugins", "commands", "fixy" }) do
+    -- Not package.loaded: it also has an entry for a module that raised an error.
+    local ok, err = pcall(require, name)
+    if not ok then
+      table.insert(failed, name .. ": " .. tostring(err))
+    end
+  end
+  return table.concat(failed, "\n")
+]]))
+child.report("reported errors", child.lua([[
+  return vim.g.dotfiles_load_errors and table.concat(vim.g.dotfiles_load_errors, "\n")
+    or "init.lua did not reach its end"
+]]))
+child.report("servers", child.lua([[
+  return table.concat(vim.tbl_filter(vim.lsp.is_enabled, { "lua_ls", "pyright" }), " ")
+]]))
+LUA
+expect_fact "Every module loads" "failed modules" ""
+expect_fact "init.lua reports no error" "reported errors" ""
+expect_fact "The language servers are enabled" "servers" "lua_ls pyright"
 
-if [[ $major -gt 0 ]] || [[ $major -eq 0 && $minor -ge 9 ]]; then
-  pass
-else
-  fail "Neovim version too old: $version (need 0.9+)"
-fi
-# Return success
-exit 0
+test_case "A headless start prints nothing"
+output="$(nvim --headless -i NONE -c 'qa!' 2>&1)"
+assert_equals "$?:$output" "0:" && pass
+
+run_tests
