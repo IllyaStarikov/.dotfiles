@@ -55,8 +55,10 @@ for _, name in ipairs({ "mason", "mason-lspconfig", "mason-registry" }) do
     return { setup = function() end }
   end
 end
-package.preload["logging"] = function()
-  return dofile(vim.env.DOTFILES_DIR .. "/src/neovim/logging.lua")
+for _, name in ipairs({ "logging", "lsp" }) do
+  package.preload[name] = function()
+    return dofile(vim.env.DOTFILES_DIR .. "/src/neovim/" .. name .. ".lua")
+  end
 end
 
 notifications = {}
@@ -76,15 +78,18 @@ if vim.env.OVERRIDE then
 end
 
 capabilities = {} -- server name -> the capabilities it announces
+answers = {} -- method -> what every server answers
+asked = {} -- method -> the parameters of the last request
 
 function fake_server(name)
   return function()
     local closing = false
     local request_id = 0
     return {
-      request = function(method, _, callback)
+      request = function(method, params, callback)
         request_id = request_id + 1
-        local result = vim.NIL
+        asked[method] = params
+        local result = answers[method] or vim.NIL
         if method == "initialize" then
           result = { capabilities = capabilities[name] or vim.empty_dict() }
         end
@@ -106,7 +111,7 @@ function fake_server(name)
   end
 end
 
-lsp = dofile(vim.env.DOTFILES_DIR .. "/src/neovim/lsp.lua")
+lsp = require("lsp")
 lsp.setup()
 for _, path in ipairs(vim.api.nvim_get_runtime_file("lsp/*.lua", true)) do
   local name = vim.fn.fnamemodify(path, ":t:r")
@@ -293,6 +298,93 @@ open("a.lua", "lua_ls")
 return ("before=%s after=%s"):format(before, vim.lsp.inlay_hint.is_enabled({ bufnr = 0 }))
 LUA
   assert_equals "$REPLY" "before=false after=true"
+}
+
+# Many servers only format whole files and have no answer for a few lines, so Neovim has to wrap
+# those itself.
+test_gq_wraps_lines_when_the_server_formats_whole_files_only() {
+  probe <<'LUA'
+local whole_files = { documentFormattingProvider = true }
+capabilities = { gopls = whole_files, texlab = whole_files }
+vim.g.tex_flavor = "latex"
+local result = {}
+for _, case in ipairs({
+  { "a.go", "gopls", "// one two three four" }, { "a.tex", "texlab", "one two three four" },
+}) do
+  write(case[1], { case[3], "", "end" })
+  open(case[1], case[2])
+  vim.bo.textwidth = 13
+  vim.cmd("normal! gqq")
+  table.insert(result, table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|"))
+end
+return table.concat(result, ", ")
+LUA
+  assert_equals "$REPLY" "// one two|// three four||end, one two three|four||end"
+}
+
+# Wrapping a whole file would join its lines of code.
+test_gq_over_the_whole_file_leaves_the_formatting_to_the_server() {
+  probe <<'LUA'
+if vim.fn.has("nvim-0.13") == 0 then
+  return "older"
+end
+capabilities = { gopls = { documentFormattingProvider = true } }
+answers["textDocument/formatting"] = {
+  {
+    range = { start = { line = 0, character = 0 }, ["end"] = { line = 0, character = 3 } },
+    newText = "server",
+  },
+}
+write("a.go", { "one", "two" })
+open("a.go", "gopls")
+vim.cmd("normal! gggqG")
+return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+LUA
+  if [[ "$REPLY" == older ]]; then
+    skip "Neovim before 0.13 does not send whole files to the server"
+    return 0
+  fi
+  assert_equals "$REPLY" "server|two"
+}
+
+test_gq_sends_lines_to_a_server_that_formats_ranges() {
+  probe <<'LUA'
+capabilities = {
+  cssls = { documentFormattingProvider = true, documentRangeFormattingProvider = true },
+  emmet_ls = { documentFormattingProvider = true },
+}
+answers["textDocument/rangeFormatting"] = {
+  {
+    range = { start = { line = 1, character = 0 }, ["end"] = { line = 1, character = 3 } },
+    newText = "server",
+  },
+}
+write("a.css", { "one", "two", "three" })
+open("a.css", "cssls")
+open("a.css", "emmet_ls")
+vim.cmd("normal! 2Ggqq")
+local range = asked["textDocument/rangeFormatting"].range
+return ("lines %d to %d: %s"):format(
+  range.start.line + 1,
+  range["end"].line + 1,
+  table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+)
+LUA
+  assert_equals "$REPLY" "lines 2 to 2: one|server|three"
+}
+
+test_gq_wraps_the_whole_file_once_the_server_is_gone() {
+  probe <<'LUA'
+capabilities = { texlab = { documentFormattingProvider = true } }
+vim.g.tex_flavor = "latex"
+write("a.tex", { "one", "two" })
+local client = open("a.tex", "texlab")
+vim.bo.textwidth = 13
+vim.lsp.buf_detach_client(0, client.id)
+vim.cmd("normal! gggqG")
+return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "|")
+LUA
+  assert_equals "$REPLY" "one two"
 }
 
 # Snacks.words asks for the references of the word under the cursor. A second source would double

@@ -33,6 +33,7 @@
 --   <F2>       - Rename symbol
 --   <F4>       - Code actions
 --   gl         - Show diagnostics
+--   gq         - Format lines, or wrap them if the server only formats whole files
 --
 -- WORK OVERRIDES:
 --   Google machines: Uses CiderLSP instead of standard servers
@@ -221,6 +222,11 @@ local function setup_lsp()
     -- This prevents errors when switching buffers with bufferline
     if client.name == "marksman" then
       client.server_capabilities.semanticTokensProvider = nil
+    end
+
+    -- gq: Neovim sets this for every server that formats, also where it would do nothing
+    if vim.bo[bufnr].formatexpr == "v:lua.vim.lsp.formatexpr()" then
+      vim.bo[bufnr].formatexpr = "v:lua.require'lsp'.formatexpr()"
     end
 
     -- No CursorHold autocommand that highlights references: Snacks.words does it, and a second
@@ -619,6 +625,23 @@ local M = {}
 
 -- Export setup function
 M.setup = setup_lsp
+
+-- 'formatexpr' for gq. Many servers, such as texlab, gopls and bashls, only format whole files, and
+-- vim.lsp.formatexpr() leaves a few lines as they are then. So Neovim wraps those itself, but not
+-- a whole file that the server can format, because that would join lines of code.
+M.formatexpr = function()
+  local function supported(method)
+    return #vim.lsp.get_clients({ bufnr = 0, method = method }) > 0
+  end
+  local whole_file = vim.v.lnum == 1 and vim.v.count == vim.api.nvim_buf_line_count(0)
+  if
+    supported("textDocument/rangeFormatting")
+    or (whole_file and supported("textDocument/formatting"))
+  then
+    return vim.lsp.formatexpr()
+  end
+  return 1 -- wrap the lines as if 'formatexpr' was empty
+end
 
 -- The servers that Mason installs, by their nvim-lspconfig names. plugins.lua passes the list to
 -- mason-lspconfig once Neovim has started; loading Mason here would slow down every start.
