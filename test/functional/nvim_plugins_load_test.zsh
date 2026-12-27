@@ -189,9 +189,46 @@ load_plugins() {
   return 0
 }
 
+# Check what load_plugins found. A plugin that is not installed skips the test, or fails it with
+# REQUIRE_NVIM_PLUGINS=1, and must not hide the errors of the others. lazy.nvim reports it as
+# well, also for every plugin that depends on it.
+assert_plugins_load() {
+  local name
+  local -a problems=("${(@f)PROBLEMS}")
+  for name in "${MISSING[@]}"; do
+    problems=("${(@)problems:#*: Plugin $name is not installed}")
+  done
+  assert_equals "${(F)problems}" "done"
+  (( ${#MISSING} )) || return 0
+  if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
+    fail "not installed: $MISSING"
+  else
+    skip "not installed: $MISSING"
+  fi
+}
+
+# Print how assert_plugins_load counts what is in PROBLEMS and MISSING.
+# Usage: verdict <value of REQUIRE_NVIM_PLUGINS>
+verdict() (
+  FAILED=0 SKIPPED=0 REQUIRE_NVIM_PLUGINS="$1"
+  assert_plugins_load >/dev/null
+  print "$FAILED failed, $SKIPPED skipped"
+)
+
+test_a_missing_plugin_skips_or_fails() {
+  local PROBLEMS="done" message="startup: Plugin absent is not installed"
+  local -a MISSING=()
+  assert_equals "$(verdict 1)" "0 failed, 0 skipped" "nothing is wrong"
+  MISSING=(absent) PROBLEMS="$message"$'\ndone'
+  assert_equals "$(verdict 0)" "0 failed, 1 skipped" "a plugin is missing"
+  assert_equals "$(verdict 1)" "1 failed, 0 skipped" "a plugin that has to be there is missing"
+  PROBLEMS="good: bad option"$'\n'"$PROBLEMS"
+  assert_equals "$(verdict 0)" "1 failed, 1 skipped" "another plugin breaks as well"
+}
+
 test_the_check_finds_plugins_that_break() {
-  local config="$SANDBOX/fixture"
-  mkdir -p "$config"/plugin-{good,config,module,later,program}/lua
+  local config="$SANDBOX/fixture" output
+  mkdir -p "$config"/plugin-{good,config,module,later,program,dependent}/lua
   print 'return { setup = function() end }' >"$config/plugin-good/lua/good.lua"
   cat >"$config/init.lua" <<'LUA'
 vim.opt.runtimepath:prepend(vim.fn.stdpath("data") .. "/lazy/lazy.nvim")
@@ -218,26 +255,34 @@ require("lazy").setup({
       end))
     end,
   }),
-}, { lockfile = vim.fn.stdpath("state") .. "/lock.json" })
+  { "nobody/absent", lazy = false },
+  plugin("dependent", { dependencies = { "nobody/absent" } }),
+}, { lockfile = vim.fn.stdpath("state") .. "/lock.json", install = { missing = false } })
 LUA
   load_plugins "$config"
-  assert_equals "$INSTALLED" "config good later lazy.nvim module program"
+  assert_equals "$INSTALLED" "config dependent good later lazy.nvim module program"
+  assert_equals "$MISSING" "absent"
   assert_contains "$PROBLEMS" "startup: too old"
   assert_match "$PROBLEMS" "config: Failed to run .config. for config"
   assert_contains "$PROBLEMS" "bad option"
   assert_match "$PROBLEMS" "module: Failed to run .config. for module"
   assert_contains "$PROBLEMS" "program: ended with 3"
   assert_not_contains "$PROBLEMS" "good: "
+
+  # lazy.nvim reports the missing plugin by itself, and again for the one that depends on it.
+  assert_contains "$PROBLEMS" "startup: Plugin absent is not installed"
+  assert_contains "$PROBLEMS" "dependent: Plugin absent is not installed"
+  output="$(assert_plugins_load)"
+  assert_contains "$output" "bad option" "the errors of the others should be reported"
+  assert_contains "$output" "not installed: absent"
+  assert_not_contains "$output" "Plugin absent is not installed" "one report is enough"
 }
 
 test_every_plugin_of_the_configuration_loads() {
   load_plugins "$DOTFILES_DIR/src/neovim"
-  if (( ${#MISSING} )); then
-    skip "not installed: $MISSING"
-    return
-  fi
-  assert_equals "$PROBLEMS" "done"
+  assert_plugins_load
   assert_equals "$(<"$MATCHER/version")" v1.0.0 "blink.cmp wrote into the installed plugin"
+  (( ${#MISSING} )) && return
   # A few that load late, to know that the real configuration was read.
   assert_greater_than "${INSTALLED[(I)telescope.nvim]}" 0
   assert_greater_than "${INSTALLED[(I)vimtex]}" 0

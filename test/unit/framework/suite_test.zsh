@@ -1,12 +1,9 @@
 #!/usr/bin/env zsh
 # Checks of the test suite as a whole: the runner reaches every test file, the README files
 # below test/ name files, options and variables that exist, every fixture is used, and no test
-# changes macOS settings.
+# changes macOS settings or leaves its temporary directory behind.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 cd "$DOTFILES_DIR" || exit 1
 readonly READMES=(test/**/README.md)
@@ -121,6 +118,12 @@ test_every_fixture_is_used_by_a_test() {
     eval "used+=(test/fixtures/${word##*/}(N))"
   done
   assert_empty "${(j: :)${(@)files:|used}}" "fixtures that no test uses"
+}
+
+# The helpers remove the temporary directory that they make for a file that is started directly,
+# but not one that the file makes itself before it loads them.
+test_no_test_makes_a_temporary_directory_that_stays() {
+  assert_empty "$(grep -nE 'TEST_TMP_DIR:?[-=]\$\(mktemp' test/**/*.(zsh|sh)(N.))"
 }
 
 # A test runs `defaults` only through a script under test that gets a stand-in for it. Only a
