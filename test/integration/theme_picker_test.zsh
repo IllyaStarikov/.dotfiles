@@ -64,6 +64,12 @@ start_pane() {
     exec env PATH=${(q)PATH} SHELL=${(q)commands[zsh]} PS1='ready> ' zsh -f"
   sandbox_tmux set-option -g allow-passthrough on
   wait_until pane_shows "ready>" || fail "The shell in the pane did not start"
+}
+
+# Start a pane in which a theme is in use, for the picker to go back to.
+start_pane_with_theme() {
+  start_pane
+  finish_in_pane "zsh ${(q)SWITCHER} tokyonight_day"
   INITIAL_STATUS_STYLE="$(sandbox_tmux show-options -gv status-style)"
 }
 
@@ -75,16 +81,18 @@ run_in_pane() {
   sandbox_tmux send-keys -t picker "$1" Enter
 }
 
-# Open the picker, wait for its first live preview, and press a key.
+# Open the picker, wait for its first live preview, and press a key. The rest of the arguments
+# is a command that succeeds once the preview is there.
+# Usage: pick_with_key <key> <command> [arguments...]
 pick_with_key() {
   run_in_pane "zsh ${(q)SWITCHER} --pick; echo done >${(q)WORK}/picked"
-  # The preview colors the pane first and the tmux status line afterwards.
-  wait_until preview_applied || fail "The picker did not preview a theme"
+  wait_until "${@[2,-1]}" || fail "The picker did not preview a theme"
   sandbox_tmux send-keys -t picker "$1"
   wait_until test -f "$WORK/picked" || fail "The picker did not end"
 }
 
-preview_applied() {
+# The preview colors the pane first and the tmux status line afterwards.
+status_line_changed() {
   [[ "$(sandbox_tmux show-options -gv status-style)" != "$INITIAL_STATUS_STYLE" ]]
 }
 
@@ -110,25 +118,52 @@ assert_no_overrides() {
   assert_not_contains "$REPLY" "rgb:" "$1"
 }
 
+# Set reply to every option that a theme could change for the whole server.
+read_tmux_options() {
+  reply=("${(@f)$(sandbox_tmux show-options -g; sandbox_tmux show-options -gw)}")
+}
+
 test_selected_theme_leaves_no_override() {
-  start_pane
-  pick_with_key Enter
-  assert_contains "$(<"$XDG_CONFIG_HOME/theme/current-theme.sh")" "MACOS_THEME=" \
-    "Enter should switch the theme"
+  start_pane_with_theme
+  pick_with_key Enter status_line_changed
+  local saved="$(<"$XDG_CONFIG_HOME/theme/current-theme.sh")"
+  assert_contains "$saved" "MACOS_THEME="
+  assert_not_contains "$saved" "tokyonight_day" "Enter should switch the theme"
   assert_no_overrides "The picked theme is stuck on the pane"
 }
 
 test_cancelled_picker_leaves_no_override() {
-  start_pane
-  finish_in_pane "zsh ${(q)SWITCHER} tokyonight_day"
-  INITIAL_STATUS_STYLE="$(sandbox_tmux show-options -gv status-style)"
-  pick_with_key Escape
+  start_pane_with_theme
+  pick_with_key Escape status_line_changed
   pane_shows "Cancelled - restored previous theme" || fail "Escape should say what it did"
   assert_contains "$(<"$XDG_CONFIG_HOME/theme/current-theme.sh")" "tokyonight_day" \
     "Escape should keep the theme"
   assert_equals "$(sandbox_tmux show-options -gv status-style)" "$INITIAL_STATUS_STYLE" \
     "Escape should restore the status line"
   assert_no_overrides "The previewed theme is stuck on the pane"
+}
+
+# Nothing can undo a theme of the whole server when there is none to load in its place: not
+# before the first switch, and not after the theme in use was removed.
+test_cancelled_picker_without_a_theme_leaves_tmux_alone() {
+  local saved state_file="$XDG_CONFIG_HOME/theme/current-theme.sh"
+  local -a before changed reply
+  for saved in "" 'export MACOS_THEME="nord_removed"'; do
+    start_pane
+    mkdir -p "${state_file:h}"
+    rm -f "$state_file"
+    [[ -z "$saved" ]] || print -r -- "$saved" >"$state_file"
+    read_tmux_options
+    before=("${reply[@]}")
+    assert_greater_than "${#before}" 50 "Options of the server"
+    pick_with_key Escape pane_shows "Normal colors"
+    wait_until pane_shows "Cancelled" || fail "Escape should say what it did"
+    ! pane_shows "restored" || fail "Saved '$saved': there is no theme that it could restore"
+    read_tmux_options
+    changed=("${(@)reply:|before}")
+    assert_empty "${(F)changed}" "Saved '$saved': the previewed theme is still in tmux"
+    assert_no_overrides "Saved '$saved': the previewed theme is stuck on the pane"
+  done
 }
 
 # A picker that was killed, or any other program, can leave colors behind.

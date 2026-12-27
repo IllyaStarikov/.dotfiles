@@ -107,6 +107,21 @@ test_colors_are_checked() {
   done
 }
 
+# A theme without a mode works as a dark one, so nothing else tells that the mode is missing.
+test_mode_is_checked() {
+  local change message
+  for change message in \
+    'del(.mode)' 'themes.json: mode is missing' \
+    '.mode = "Light"' 'themes.json: mode is "Light"' \
+    '.mode = ""' 'themes.json: mode is ""' \
+    '"dark"' 'themes.json: mode is missing'; do
+    copy_themes
+    jq ".families.nord.variants.default |= ($change)" "$THEMES_JSON" >"$THEMES_JSON.new"
+    mv "$THEMES_JSON.new" "$THEMES_JSON"
+    assert_rejects_nord "$message"
+  done
+}
+
 test_unreadable_colors_are_rejected() {
   local content
   for content in '{ not json' '[]'; do

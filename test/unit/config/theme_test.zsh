@@ -144,6 +144,22 @@ test_name_of_a_directory_is_not_a_theme() {
   assert_equals "$(config_state)" "$before" "Configs changed"
 }
 
+# The mode is what somebody who adds a theme forgets. generate-theme.sh and Neovim take such a
+# theme for a dark one, and validate-themes.sh reports it.
+test_theme_without_a_mode_is_dark() {
+  local copy="$TEST_TMP_DIR/no_mode"
+  mkdir -p "$copy/src/theme/nord" "$copy/config"
+  cp "$SWITCHER" "$copy/src/theme/"
+  cp -R "$DOTFILES_DIR/src/theme/nord/default" "$copy/src/theme/nord/"
+  jq 'del(.families.nord.variants.default.mode)' "$DOTFILES_DIR/config/themes.json" \
+    >"$copy/config/themes.json"
+  STATUS=0
+  REPLY="$("$copy/src/theme/switch-theme.sh" --shell nord_default 2>&1 </dev/null)" || STATUS=$?
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_contains "$REPLY" 'MACOS_THEME="nord_default"'
+  assert_contains "$REPLY" 'MACOS_VARIANT="dark"'
+}
+
 # An option in the wrong place must not be skipped: `theme day --dry-run` is not a
 # request to switch.
 test_unknown_option_is_an_error() {
@@ -499,16 +515,23 @@ test_cancelled_picker_restores_the_theme() {
 }
 
 # Without a saved theme, the terminal had the colors of its own configuration. The preview has
-# changed all of them: the palette, the foreground, the background and the cursor.
-test_cancelled_picker_without_a_saved_theme_resets_the_terminal() {
+# changed all of them: the palette, the foreground, the background and the cursor. The colors of
+# a saved theme that was removed since are not known any more, which comes to the same.
+test_cancelled_picker_without_a_theme_resets_the_terminal() {
   local -x THEME_TTY="$TEST_TMP_DIR/colors"
-  rm -f "$XDG_CONFIG_HOME/theme/current-theme.sh"
-  : >"$THEME_TTY"
-  pick 130
-  assert_equals "$STATUS" 0 "$REPLY"
-  assert_equals "$REPLY" "Cancelled"
-  assert_equals "${(V)$(<"$THEME_TTY")}" '^[]104^G^[]110^G^[]111^G^[]112^G'
-  [[ ! -e "$XDG_CONFIG_HOME/theme/current-theme.sh" ]] || fail "It saved a theme"
+  local saved before
+  mkdir -p "$XDG_CONFIG_HOME/theme"
+  for saved in "" 'export MACOS_THEME="nord_removed"'; do
+    rm -f "$XDG_CONFIG_HOME/theme/current-theme.sh"
+    [[ -z "$saved" ]] || print -r -- "$saved" >"$XDG_CONFIG_HOME/theme/current-theme.sh"
+    before="$(config_state)"
+    : >"$THEME_TTY"
+    pick 130
+    assert_equals "$STATUS" 0 "Saved '$saved': $REPLY"
+    assert_equals "$REPLY" "Cancelled" "Saved '$saved'"
+    assert_equals "${(V)$(<"$THEME_TTY")}" '^[]104^G^[]110^G^[]111^G^[]112^G' "Saved '$saved'"
+    assert_equals "$(config_state)" "$before" "Saved '$saved': it saved a theme"
+  done
 }
 
 test_failed_picker_is_an_error() {

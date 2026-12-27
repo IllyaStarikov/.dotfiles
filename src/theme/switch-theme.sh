@@ -377,6 +377,10 @@ interactive_picker() {
     fi
   '
 
+  # The theme to go back to on cancel. One that was removed since it was saved is none.
+  local current_theme="$(saved_theme)"
+  [[ -f "$(get_theme_path "$current_theme")/colors.sh" ]] || current_theme=""
+
   # Live preview: apply colors to terminal AND tmux as user browses
   local execute_cmd
   execute_cmd='
@@ -414,16 +418,15 @@ interactive_picker() {
         fi
       done
     fi
-
-    # Also apply tmux theme for live preview using source-file (more reliable)
+  '
+  # Also apply tmux theme for live preview using source-file (more reliable). It is for the
+  # whole server, and only the tmux.conf of another theme undoes it.
+  [[ -z "$current_theme" ]] || execute_cmd+='
     if [[ -n "${TMUX:-}" ]] && [[ -f "$tmux_file" ]]; then
       tmux source-file "$tmux_file" 2>/dev/null || true
       tmux refresh-client -S 2>/dev/null || true
     fi
   '
-
-  # Store current theme for restore on cancel
-  local current_theme="$(saved_theme)"
 
   # Run fzf with preview and live color application
   local selected tty_target="${THEME_TTY:-/dev/tty}"
@@ -748,9 +751,11 @@ determine_theme() {
     [[ "$DEBUG" == 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
   fi
 
-  # Get mode (light/dark) from JSON. It stays empty for a theme that is not there.
+  # Get mode (light/dark) from JSON. It stays empty for a theme that is not there, and one
+  # without a mode is dark, as it is for generate-theme.sh and Neovim.
   VARIANT=$(jq -r --arg family "${THEME%%_*}" --arg variant "${THEME#*_}" \
-    '.families[$family].variants[$variant].mode // empty' "$THEMES_JSON" 2>/dev/null)
+    '.families[$family].variants[$variant] // empty | .mode // "dark"' "$THEMES_JSON" \
+    2>/dev/null)
 }
 
 # Take the theme of an option from its arguments: one name, or a family and a

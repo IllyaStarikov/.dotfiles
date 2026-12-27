@@ -1,9 +1,9 @@
 #!/usr/bin/env zsh
 # validate-themes.sh - Check that every theme is complete and readable
 #
-# The themes are those of config/themes.json. Each one needs all of its files, with nothing
-# left to fill in, and valid colors. Text needs enough contrast in Neovim and the terminals,
-# which is only checked where nvim is installed.
+# The themes are those of config/themes.json. Each one needs a mode there, all of its files,
+# with nothing left to fill in, and valid colors. Text needs enough contrast in Neovim and the
+# terminals, which is only checked where nvim is installed.
 #
 # EXIT STATUS:
 #   0  every theme is valid
@@ -48,6 +48,16 @@ get_theme_path() {
 get_color_names() {
   grep -ohE '\{\{[a-z_]+\}\}' "$SCRIPT_DIR"/templates/* | tr -d '{}' \
     | grep -vxE 'mode|directory_style' | sort -u
+}
+
+# Print what is wrong with the entry of a theme in themes.json. The programs that read it take
+# a theme without a mode for a dark one, so none of them says that it is missing.
+# Usage: find_entry_problems <theme name>
+find_entry_problems() {
+  jq -r --arg family "${1%%_*}" --arg variant "${1#*_}" \
+    '.families[$family].variants[$variant].mode? // null
+    | select(. != "light" and . != "dark")
+    | "themes.json: mode is \(if . == null then "missing" else tojson end)"' "$THEMES_JSON"
 }
 
 # Print what is wrong with the files of a theme, one problem per line
@@ -139,7 +149,10 @@ for theme_name in "${EXPECTED_THEMES[@]}"; do
     continue
   fi
 
-  problems="$(find_problems "$theme_dir" "${COLOR_NAMES[@]}")"
+  problems="$(
+    find_entry_problems "$theme_name"
+    find_problems "$theme_dir" "${COLOR_NAMES[@]}"
+  )"
   if [[ -z "$problems" ]]; then
     echo -e "${GREEN}[OK]${NC} $theme_name"
     VALID_THEMES+=("$theme_name")

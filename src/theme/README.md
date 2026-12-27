@@ -37,8 +37,8 @@ theme -v storm       # Print each file written
 ```
 switch-theme.sh         # Main switching script (zsh)
 validate-themes.sh      # Checks that every theme is complete and readable: all of
-                        #   its files and no others, valid colors, an entry in
-                        #   config/themes.json, and enough contrast
+                        #   its files and no others, valid colors, an entry with a
+                        #   mode in config/themes.json, and enough contrast
 check-contrast.lua      # Minimum contrast of each kind of text, of borders, of the
                         #   selected row and of LSP references, and the light
                         #   palettes that stay below it; run by validate-themes.sh
@@ -146,6 +146,9 @@ source-file ~/.config/tmux/theme.conf
 | `-h`, `--help` | Show help |
 
 Unknown and misplaced options are errors (exit status 2), so `theme day --dry-run` changes nothing.
+
+Escape in the picker brings the theme in use back. Before the first switch there is none, so the
+preview then leaves tmux alone and changes only the colors of the terminal or pane.
 
 ## Custom Themes
 
