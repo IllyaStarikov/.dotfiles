@@ -6,6 +6,10 @@
 #   2. Has a `name`, `on`, and `jobs` top-level field
 #   3. Uses up-to-date action versions where we can detect them
 #   4. References paths and files that actually exist
+#   5. Reads every variable that it writes to GITHUB_ENV
+#
+# Also validates the workflows' README and dependabot.yml. workflow_steps_test.zsh runs the
+# scripts inside the workflows.
 
 TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
 DOTFILES_DIR="$(dirname "$TEST_DIR")"
@@ -203,6 +207,93 @@ test_workflow_paths_resolve() {
 }
 
 # ============================================================================
+# Variables, documentation, Dependabot
+# ============================================================================
+
+# A flag that nothing reads is a decision that nothing acts on.
+test_github_env_variables_are_read() {
+  test_case "Every variable written to GITHUB_ENV is read in the same workflow"
+  local -aU unread
+  local file line name
+  for file in "$WORKFLOWS_DIR"/*.yml; do
+    while IFS= read -r line; do
+      [[ "$line" =~ '([A-Za-z_][A-Za-z0-9_]*)=.*>> *"?\$GITHUB_ENV' ]] || continue
+      name="$match[1]"
+      grep -v 'GITHUB_ENV' "$file" | grep -qE "(\\$\{?|env\.)$name([^A-Za-z0-9_]|\$)" \
+        || unread+=("$(basename "$file"): $name")
+    done <"$file"
+  done
+  if (( ${#unread} == 0 )); then
+    pass
+  else
+    fail "Never read: ${(j:, :)unread}"
+  fi
+}
+
+test_readme_lists_the_workflows() {
+  test_case "The README lists exactly the workflows that exist"
+  local -a listed on_disk
+  listed=("${(@f)$(sed -nE 's/^- `([a-z0-9-]+\.yml)`.*/\1/p' "$WORKFLOWS_DIR/README.md" | sort)}")
+  on_disk=("$WORKFLOWS_DIR"/*.yml(:t))
+  assert_equals "$listed" "$on_disk" && pass
+}
+
+# Dependabot reports a directory without a manifest only on its page on GitHub.
+test_dependabot_directories_have_a_manifest() {
+  test_case "Every directory in dependabot.yml has a manifest of its ecosystem"
+  local -a missing manifests
+  local key value ecosystem="" checked=0 directory
+  while read -r key value; do
+    value="${value//[\'\"]/}"
+    case "$key" in
+      -) [[ "$value" == "package-ecosystem: "* ]] && ecosystem="${value#*: }" ;;
+      directory:)
+        ((checked++))
+        directory="$DOTFILES_DIR${value%/}"
+        case "$ecosystem" in
+          github-actions) manifests=("$directory"/.github/workflows/*.yml(N)) ;;
+          gitsubmodule) manifests=("$directory"/.gitmodules(N)) ;;
+          docker) manifests=("$directory"/*[Dd]ockerfile*(N)) ;;
+          pip)
+            manifests=("$directory"/(setup.py|setup.cfg|Pipfile|*requirements*.(txt|in))(N))
+            # A pyproject.toml can hold nothing but the settings of tools.
+            [[ -f "$directory/pyproject.toml" ]] \
+              && grep -qE '^\[(project|build-system|tool\.poetry)' "$directory/pyproject.toml" \
+              && manifests+=("$directory/pyproject.toml")
+            ;;
+          *) manifests=() ;; # Add the ecosystem here.
+        esac
+        (( ${#manifests} )) || missing+=("$ecosystem $value")
+        ;;
+    esac
+  done <"$DOTFILES_DIR/.github/dependabot.yml"
+
+  if (( checked == 0 )); then
+    fail "no directory found in dependabot.yml"
+  elif (( ${#missing} )); then
+    fail "No manifest for: ${(j:, :)missing}"
+  else
+    pass
+  fi
+}
+
+# Knows the inputs of the actions, the contexts and the runner labels, which YAML does not.
+test_actionlint_accepts_the_workflows() {
+  test_case "actionlint accepts the workflows"
+  if ! command -v actionlint >/dev/null 2>&1; then
+    skip "actionlint is not installed"
+    return
+  fi
+  local output
+  # Without shellcheck and pyflakes: their versions, and so their findings, differ.
+  if output="$(actionlint -no-color -shellcheck= -pyflakes= "$WORKFLOWS_DIR"/*.yml 2>&1)"; then
+    pass
+  else
+    fail "$output"
+  fi
+}
+
+# ============================================================================
 # Run tests
 # ============================================================================
 
@@ -213,4 +304,9 @@ test_suite "GitHub workflows" \
   test_all_workflows_have_required_keys \
   test_uses_modern_checkout_action \
   test_uses_modern_cache_action \
-  test_workflow_paths_resolve
+  test_workflow_paths_resolve \
+  test_github_env_variables_are_read \
+  test_readme_lists_the_workflows \
+  test_dependabot_directories_have_a_manifest \
+  test_actionlint_accepts_the_workflows
+run_tests

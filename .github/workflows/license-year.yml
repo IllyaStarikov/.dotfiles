@@ -1,0 +1,51 @@
+name: license-year
+
+# Extends the year range in LICENSE every January. Dependabot does the dependency updates.
+on:
+  schedule:
+    - cron: '0 0 2 1 *' # 2 January
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: update the license year
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: extend the year range
+        run: |
+          # "(c) 2017 X" and "(c) 2017-2025 X" become "(c) 2017-<this year> X"
+          year=$(date +%Y)
+          sed -i.bak -E \
+            -e "s/^(Copyright \(c\) [0-9]{4})(-[0-9]{4})? /\1-$year /" \
+            -e "s/^(Copyright \(c\) $year)-$year /\1 /" \
+            LICENSE
+          rm LICENSE.bak
+
+      # Ends without a pull request when LICENSE has not changed.
+      - name: create pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          add-paths: LICENSE
+          commit-message: 'chore: extend the LICENSE year range'
+          title: 'chore: extend the LICENSE year range'
+          body: |
+            Extends the year range in LICENSE to this year.
+
+            Checks on a pull request from `github-actions[bot]` start only after
+            **Approve workflows to run** is clicked below.
+
+            Created by `.github/workflows/license-year.yml`.
+          branch: chore/license-year
+          delete-branch: true
+          labels: automated

@@ -1,0 +1,27 @@
+name: set up neovim
+description: >-
+  Install the Neovim release that install.sh uses on Linux. The versions that Ubuntu packages
+  are too old for this config.
+
+runs:
+  using: composite
+  steps:
+    - name: install the pinned release
+      shell: bash
+      run: |
+        case "$(uname -m)" in
+          x86_64) arch=x86_64 ;;
+          aarch64 | arm64) arch=arm64 ;;
+          *) echo "::error::There is no Neovim release for $(uname -m)"; exit 1 ;;
+        esac
+        url=$(jq -er ".releases.neovim.linux_$arch" config/urls.json)
+        sha256=$(jq -er ".releases.neovim.linux_${arch}_sha256" config/urls.json)
+
+        archive="$RUNNER_TEMP/nvim.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" "$url"
+        echo "$sha256  $archive" | sha256sum --check
+        mkdir -p "$RUNNER_TEMP/nvim"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/nvim" --strip-components=1
+
+        echo "$RUNNER_TEMP/nvim/bin" >>"$GITHUB_PATH"
+        "$RUNNER_TEMP/nvim/bin/nvim" --version

@@ -1,0 +1,38 @@
+name: verify setup
+description: >-
+  Fail unless install.sh linked the main configs to this checkout and changed no file in it.
+
+runs:
+  using: composite
+  steps:
+    - name: verify the links
+      shell: bash
+      run: |
+        failed=0
+        while read -r link source; do
+          if [[ -L "$HOME/$link" && "$HOME/$link" -ef "$GITHUB_WORKSPACE/$source" ]]; then
+            echo "ok: ~/$link"
+          else
+            echo "::error::~/$link is not a link to $source"
+            failed=1
+          fi
+        done <<'EOF'
+        .zshrc src/zsh/zshrc
+        .gitconfig src/git/gitconfig
+        .tmux.conf src/tmux.conf
+        .config/nvim src/neovim
+        EOF
+        exit "$failed"
+
+    - name: verify that the checkout is unchanged
+      shell: bash
+      run: |
+        # Setup has replaced ~/.gitconfig, where actions/checkout marked the workspace as safe.
+        # In a container job the workspace belongs to another user, so say it again.
+        changes=$(git -c safe.directory="$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" \
+          status --porcelain --ignore-submodules=all)
+        if [[ -n "$changes" ]]; then
+          echo "::error::Setup changed files in the checkout"
+          echo "$changes"
+          exit 1
+        fi

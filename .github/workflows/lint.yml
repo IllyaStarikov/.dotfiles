@@ -157,6 +157,10 @@ jobs:
           echo "::endgroup::"
           echo "✅ Python type checking complete"
 
+      # The cortex command is a zsh script. Its tests are skipped where there is no zsh.
+      - name: install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y zsh
+
       - name: run cortex tests
         run: |
           echo "::group::Running cortex pytest suite"

@@ -47,9 +47,11 @@ jobs:
           - os: ubuntu-latest
             name: 'Arch Linux (Docker)'
             dockerfile: 'test/e2e/Dockerfile.arch'
+            cache-scope: arch
           - os: ubuntu-latest
             name: 'Ubuntu 26.04 (Docker)'
             dockerfile: 'test/e2e/Dockerfile.ubuntu'
+            cache-scope: ubuntu
           - os: macos-latest
             name: 'macOS (Native)'
             dockerfile: ''
@@ -64,14 +66,19 @@ jobs:
         if: runner.os == 'Linux'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: cache docker layers (linux only)
+      - name: build the test image (linux only)
         if: runner.os == 'Linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-${{ hashFiles('test/e2e/Dockerfile.*') }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-
+          context: .
+          file: ${{ matrix.dockerfile }}
+          tags: dotfiles-test:latest
+          load: true
+          # The images share one cache, so each needs a scope of its own.
+          cache-from: type=gha,scope=${{ matrix.cache-scope }}
+          cache-to: type=gha,scope=${{ matrix.cache-scope }}
+          # The nightly run tests the packages that the distributions ship that day.
+          no-cache: ${{ github.event_name == 'schedule' }}
 
       - name: install dependencies
         run: |
@@ -98,9 +105,6 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           echo "Running Docker-based E2E tests on ${{ matrix.name }}"
-          # Build Docker image from the specified Dockerfile
-          docker build -f ${{ matrix.dockerfile }} -t dotfiles-test:latest .
-          # Run the test in Docker
           docker run --rm \
             -e CI=true \
             -e E2E_TEST=true \
@@ -109,54 +113,54 @@ jobs:
             dotfiles-test:latest \
             bash -c "/home/testuser/.dotfiles/test/e2e/docker-e2e-test.zsh"
 
-      - name: run e2e tests (native macos)
+      # The setup script links to this checkout, it does not copy it.
+      - name: run setup (native macos)
         if: runner.os == 'macOS'
-        run: |
-          echo "Running native E2E tests on ${{ matrix.name }}"
-          # Run setup script directly on macOS
-          ./src/setup/install.sh --core --skip-brew || echo "Setup completed with warnings"
-          # Run tests from the current directory (GitHub workspace)
-          # The setup script creates symlinks, not a copy of the repo
-          ./test/runner.zsh --quick
+        run: ./src/setup/install.sh --core --skip-brew
 
-      - name: upload test logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: verify setup (native macos)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/verify-setup
+
+      - name: run unit tests (native macos)
+        if: runner.os == 'macOS'
+        run: ./test/runner.zsh --quick
+
+  # The images above already contain zsh and jq. A new Linux system has neither.
+  bootstrap:
+    name: bootstrap on a bare Ubuntu
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: install what it takes to clone the repository
+        run: |
+          apt-get update
+          apt-get install -y sudo git ca-certificates
+
+      - name: checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: e2e-test-logs-${{ strategy.job-index }}
-          path: |
-            test/logs/e2e_*/
-            test/e2e/*.log
+          submodules: recursive
 
-      - name: display test summary
-        if: always()
+      - name: run bootstrap
+        run: ./src/setup/bootstrap.sh --core
+
+      - name: verify setup
+        uses: ./.github/actions/verify-setup
+
+      - name: verify that the installed tools run
         run: |
-          # Find the latest log directory
-          LOG_DIR=$(ls -td test/logs/e2e_* 2>/dev/null | head -1)
-
-          if [ -d "$LOG_DIR" ]; then
-            echo "## Test Summary"
-            echo ""
-
-            # Check if test.log exists and show summary
-            if [ -f "$LOG_DIR/test.log" ]; then
-              echo "### Test Phases:"
-              grep -E "^(✓|✗|⚠)" "$LOG_DIR/test.log" | tail -20 || true
-
-              echo ""
-              echo "### Final Result:"
-              tail -5 "$LOG_DIR/test.log" | grep -E "(Successfully|Failed)" || echo "Test status unclear"
-            fi
-
-            # Show report if exists
-            if [ -f "$LOG_DIR/report.txt" ]; then
-              echo ""
-              echo "### Report:"
-              cat "$LOG_DIR/report.txt"
-            fi
-          else
-            echo "No test logs found"
-          fi
+          export PATH="$HOME/.local/bin:$PATH"
+          zsh --version
+          git --version
+          tmux -V
+          rg --version
+          nvim --version
 
   script-validation:
     name: validate scripts
@@ -206,7 +210,7 @@ jobs:
   test-summary:
     name: test result summary
     runs-on: ubuntu-latest
-    needs: [e2e-tests]
+    needs: [e2e-tests, bootstrap]
     if: always()
     # Scope writes narrowly to what the PR-comment step needs. Default
     # permissions for this workflow are read-only (top-level).
@@ -214,6 +218,8 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+    env:
+      PASSED: ${{ needs.e2e-tests.result == 'success' && needs.bootstrap.result == 'success' }}
 
     steps:
       - name: check results
@@ -221,12 +227,12 @@ jobs:
           echo "## E2E Test Results"
           echo ""
 
-          if [ "${{ needs.e2e-tests.result }}" = "success" ]; then
+          if [ "$PASSED" = "true" ]; then
             echo "**End-to-end tests passed successfully on all platforms**"
             echo ""
             echo "✅ Tests validated on:"
             echo "- Arch Linux (Docker)"
-            echo "- Ubuntu 26.04 (Docker)"
+            echo "- Ubuntu 26.04 (Docker, and a bare container)"
             echo "- macOS (Native)"
           else
             echo "**End-to-end tests failed on one or more platforms**"
@@ -240,14 +246,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const result = '${{ needs.e2e-tests.result }}';
-            const status = result === 'success' ? 'passed' : 'failed';
+            const passed = process.env.PASSED === 'true';
+            const status = passed ? 'passed' : 'failed';
 
             const body = `## End-to-End Test Results
 
             The E2E tests have ${status}.
 
-            ${result === 'success'
+            ${passed
               ? '- Setup script works correctly\n- All symlinks created\n- Tests pass in clean environment'
               : 'Please check the workflow logs for details.'}
             `;

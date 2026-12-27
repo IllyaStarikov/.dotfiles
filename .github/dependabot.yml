@@ -1,20 +1,23 @@
 version: 2
 updates:
-  # GitHub Actions
+  # GitHub Actions. One pull request for all of them: they rarely break one at a time.
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
       interval: 'weekly'
       day: 'monday'
       time: '09:00'
+    groups:
+      actions:
+        patterns:
+          - '*'
     labels:
       - 'dependencies'
-      - 'github-actions'
     commit-message:
       prefix: 'ci'
       include: 'scope'
 
-  # Git submodules (if any)
+  # The styleguide submodule
   - package-ecosystem: 'gitsubmodule'
     directory: '/'
     schedule:
@@ -23,23 +26,8 @@ updates:
       time: '09:00'
     labels:
       - 'dependencies'
-      - 'submodules'
     commit-message:
       prefix: 'deps'
-
-  # Python deps (cortex uses pyproject.toml under src/language)
-  - package-ecosystem: 'pip'
-    directory: '/src/language'
-    schedule:
-      interval: 'weekly'
-      day: 'monday'
-      time: '09:00'
-    labels:
-      - 'dependencies'
-      - 'python'
-    commit-message:
-      prefix: 'deps'
-      include: 'scope'
 
   # Docker images used by the e2e workflow
   - package-ecosystem: 'docker'
@@ -48,9 +36,12 @@ updates:
       interval: 'weekly'
       day: 'monday'
       time: '09:00'
+    groups:
+      images:
+        patterns:
+          - '*'
     labels:
       - 'dependencies'
-      - 'docker'
     commit-message:
       prefix: 'deps'
       include: 'scope'
