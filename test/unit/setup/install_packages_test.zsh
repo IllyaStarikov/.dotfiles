@@ -123,6 +123,17 @@ test_mac_stops_when_the_package_lists_cannot_be_read() {
   done
 }
 
+test_mac_without_jq_does_not_get_it_from_a_skipped_homebrew() {
+  new_sandbox jq
+  fake_brew
+  fake_mac_with_short_lists
+  run_install_code macos full 'SKIP_BREW_PACKAGES=true; setup_macos; echo still-running'
+  assert_equals "$RC" 1 "$OUT_END"
+  assert_contains "$OUT_END" "cannot be read without jq"
+  assert_not_contains "$OUT" "Installing jq"
+  assert_empty "$(calls | grep '^brew' | grep -vx 'brew --prefix')" "Homebrew was used"
+}
+
 test_homebrew_that_cannot_be_downloaded_without_jq_is_explained() {
   new_sandbox jq
   run_install_code macos full 'setup_homebrew; echo still-running'
@@ -205,6 +216,32 @@ test_starship_from_its_own_installer_is_not_a_failure() {
   assert_contains "$OUT" "failed=[]"
 }
 
+# The script uses sudo, so it must be the one that the digest in urls.json was made of.
+test_starship_installer_runs_only_with_the_right_digest() {
+  local digest
+  for digest in right wrong; do
+    new_sandbox
+    fake brew 'case "$*" in list*|"install starship") exit 1 ;; esac'
+    echo '{"brew": {"core": ["starship"]}}' >"$SB_REPO/config/packages.json"
+    print -r -- "echo \"starship-installer \$*\" >>'$SB_CALLS'" >"$SANDBOX/installer"
+    fake_download "$SANDBOX/installer"
+    if [[ $digest == right ]]; then
+      jq --arg sha "$(sha256_of "$SANDBOX/installer")" '.installers.starship_sha256 = $sha' \
+        "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
+    fi
+    run_install_code macos full 'install_macos_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$digest: $OUT_END"
+    if [[ $digest == right ]]; then
+      assert_contains "$(calls)" "starship-installer -y"
+      assert_contains "$OUT" "failed=[]"
+    else
+      assert_not_contains "$(calls)" "starship-installer" "a script with a wrong digest was run"
+      assert_contains "$OUT" "sha256 mismatch"
+      assert_contains "$OUT" "failed=[starship]"
+    fi
+  done
+}
+
 test_failed_brew_update_still_links_the_dotfiles() {
   new_sandbox
   fake xcode-select
@@ -233,12 +270,6 @@ test_brew_never_asks_for_confirmation() {
 }
 
 # ── Time limits ─────────────────────────────────────────────────────────────
-
-make_work_machine() {
-  mkdir -p "$SB_REPO/.dotfiles.private/bin"
-  fake check-machine 'echo work'
-  ln -s "$SANDBOX/bin/check-machine" "$SB_REPO/.dotfiles.private/bin/"
-}
 
 test_work_mac_installs_packages_without_timeout() {
   new_sandbox

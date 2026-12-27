@@ -192,6 +192,7 @@
   "npm": [
     "neovim",
     "eslint",
+    "prettier",
     "@fsouza/prettierd",
     "@mermaid-js/mermaid-cli"
   ],

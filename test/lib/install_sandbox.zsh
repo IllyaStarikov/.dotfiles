@@ -111,6 +111,27 @@ fake_brew() {
   fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
 }
 
+# Make install.sh take the sandbox for a work machine.
+make_work_machine() {
+  mkdir -p "$SB_REPO/.dotfiles.private/bin"
+  fake check-machine 'echo work'
+  ln -s "$SANDBOX/bin/check-machine" "$SB_REPO/.dotfiles.private/bin/"
+}
+
+# Make curl deliver a file, whatever address it is asked for.
+# Usage: fake_download <file>
+fake_download() {
+  fake curl "while [ \$# -gt 1 ]; do
+    case \$1 in -o | --output) exec cp '$1' \"\$2\" ;; esac
+    shift
+  done
+  exit 1"
+}
+
+sha256_of() {
+  (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1") | awk '{print $1}'
+}
+
 # Replace the Homebrew lists by one or two packages each: installing all of them is slow.
 use_short_package_lists() {
   local lists='{"core": ["git", "coreutils"], "dev": ["go"], "lsp": ["gopls"],

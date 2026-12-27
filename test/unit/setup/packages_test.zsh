@@ -11,6 +11,9 @@ command -v jq >/dev/null || skip_file "jq is not installed"
 # Commands that do little or nothing until a shell has loaded the code they print
 readonly SHELL_TOOLS=(atuin direnv fnm mcfly mise pyenv rbenv starship thefuck zoxide)
 
+# Formatters that are npm packages
+readonly NPM_FORMATTERS=(eslint prettier)
+
 test_lists_hold_unique_names() {
   local problems
   problems="$(jq -r 'paths(type == "array") as $list | getpath($list)
@@ -28,6 +31,17 @@ test_lists_hold_unique_names() {
 # asked for twice.
 test_homebrew_groups_do_not_overlap() {
   assert_empty "$(jq -r '.brew | add | group_by(.)[] | select(length > 1)[0]' "$PACKAGES")"
+}
+
+# None of the Linux lists has them, and npm is the list that every system installs.
+test_formatters_from_npm_are_installed_on_every_system() {
+  local -a used listed expected missing
+  used=("${(@f)$(jq -r '.extensions[].formatters[]' "$DOTFILES_DIR/config/fixy.json")}")
+  listed=("${(@f)$(jq -r '.npm[]' "$PACKAGES")}")
+  expected=(${NPM_FORMATTERS:*used})
+  assert_not_empty "$expected"
+  missing=(${expected:|listed})
+  assert_empty "$missing" "used by fixy, but not in the npm list"
 }
 
 test_the_shell_loads_the_tools_that_need_it() {

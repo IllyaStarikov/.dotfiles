@@ -130,5 +130,33 @@ test_full_install_does_every_step_and_leaves_the_repository_clean() {
   assert_empty "$(repo_git status --porcelain)" "the second run changed tracked files"
 }
 
+# --skip-brew is for a Mac where Homebrew hangs or must not be installed.
+test_full_install_without_homebrew_never_uses_it() {
+  local machine
+  for machine in personal work without-homebrew; do
+    new_sandbox
+    fake_full_mac
+    repo_git init -q >/dev/null
+    # Too old, so the setup looks for a newer Python
+    fake python3 'echo "Python 3.9.6"'
+    fake pyenv '[ "$*" != "install --list" ] || echo "  3.13.6"'
+    case $machine in
+      work) make_work_machine ;;
+      without-homebrew) rm "$SANDBOX/bin/brew" ;;
+    esac
+    run_install_on macos --full --skip-brew
+    assert_equals "$RC" 0 "$machine: $OUT_END"
+    assert_contains "$OUT" "Setup complete" "$machine"
+    assert_dotfiles_linked
+    assert_empty "$(calls | grep '^brew' | grep -vx 'brew --prefix')" "$machine: Homebrew was used"
+    assert_contains "$(calls)" "npm install -g" "$machine"
+    if [[ $machine == work ]]; then
+      assert_contains "$OUT" "PyPy is not installed, using system Python"
+    else
+      assert_contains "$(calls)" "pyenv install -v 3.13.6" "$machine"
+    fi
+  done
+}
+
 run_test_functions
 run_tests

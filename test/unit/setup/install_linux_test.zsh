@@ -147,14 +147,8 @@ test_wezterm_repository_is_added_only_with_its_key() {
 # Make curl deliver an archive as the release of a tool, and put its digest in the sandbox's
 # urls.json. Usage: serve_release <name> <archive>
 serve_release() {
-  local name="$1" archive="$2" digest
-  digest="$( (shasum -a 256 "$archive" 2>/dev/null || sha256sum "$archive") | awk '{print $1}')"
-  fake curl "while [ \$# -gt 1 ]; do
-    [ \"\$1\" = -o ] && exec cp '$archive' \"\$2\"
-    shift
-  done
-  exit 1"
-  jq --arg name "$name" --arg sha "$digest" \
+  fake_download "$2"
+  jq --arg name "$1" --arg sha "$(sha256_of "$2")" \
     '.releases[$name] |= (.linux_x86_64_sha256 = $sha | .linux_arm64_sha256 = $sha)' \
     "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
 }
@@ -183,7 +177,7 @@ serve_binary() {
 
 test_every_release_has_a_download_and_a_digest_per_architecture() {
   local name arch url
-  for name in neovim gitleaks fnm lazygit; do
+  for name in neovim gitleaks fnm lazygit starship; do
     for arch in x86_64 arm64; do
       url="$(jq -r ".releases.$name.linux_$arch" "$DOTFILES_DIR/config/urls.json")"
       assert_match "$url" '^https://github\.com/.*/releases/download/v[0-9.]+/' "$name $arch"
@@ -250,32 +244,48 @@ test_unusable_gitleaks_release_is_a_warning() {
   done
 }
 
-# ── lazygit ─────────────────────────────────────────────────────────────────
+# ── lazygit and Starship ────────────────────────────────────────────────────
 
-test_debian_gets_lazygit_from_its_verified_release() {
-  local digest machine asset
-  for digest machine asset in \
-    right x86_64 linux_x86_64 right aarch64 linux_arm64 wrong x86_64 linux_x86_64; do
+# Install the release of a tool that is missing, for each architecture, and once more with a
+# digest that does not match. Nothing else may be downloaded.
+# Usage: check_verified_release <name> <package manager> <x86_64 archive> <aarch64 archive>
+check_verified_release() {
+  local name="$1" manager="$2" digest machine archive downloads
+  for digest machine archive in right x86_64 "$3" right aarch64 "$4" wrong x86_64 "$3"; do
     new_sandbox
     fake_linux_tools
     fake_nvim 0.13.0
-    rm "$SANDBOX/bin/lazygit"
+    rm "$SANDBOX/bin/$name"
     fake uname "echo $machine"
-    serve_binary lazygit tar.gz
+    serve_binary "$name" tar.gz
     [[ $digest == right ]] || cp "$DOTFILES_DIR/config/urls.json" "$SB_REPO/config/urls.json"
-    run_install_code apt core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
-    assert_equals "$RC" 0 "$OUT_END"
-    assert_contains "$(calls)" "_$asset.tar.gz"
+    run_install_code $manager core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$manager: $OUT_END"
+    downloads=("${(@f)$(calls | sed -n 's/^curl .* //p')}")
+    assert_equals "${#downloads}" 1 "$manager: downloads: $downloads"
+    assert_match "$downloads" "/releases/download/.*$archive\$" "$manager"
     if [[ $digest == right ]]; then
-      assert_file_executable "$SB_HOME/.local/bin/lazygit"
-      assert_contains "$OUT" "failed=[]"
+      assert_file_executable "$SB_HOME/.local/bin/$name" "$manager"
+      assert_contains "$OUT" "failed=[]" "$manager"
     else
-      [[ ! -e "$SB_HOME/.local/bin/lazygit" ]] || fail "installed a release with a wrong digest"
-      assert_not_contains "$(calls)" "release-lazygit"
-      assert_contains "$OUT" "sha256 mismatch"
-      assert_contains "$OUT" "failed=[lazygit]"
+      [[ ! -e "$SB_HOME/.local/bin/$name" ]] || fail "installed a release with a wrong digest"
+      assert_not_contains "$(calls)" "release-$name"
+      assert_contains "$OUT" "sha256 mismatch" "$manager"
+      assert_contains "$OUT" "failed=[$name]" "$manager"
     fi
     assert_not_contains "$(calls)" "sudo install" "a download was installed as root"
+  done
+}
+
+test_debian_gets_lazygit_from_its_verified_release() {
+  check_verified_release lazygit apt _linux_x86_64.tar.gz _linux_arm64.tar.gz
+}
+
+test_starship_comes_from_its_verified_release() {
+  local manager
+  for manager in apt dnf pacman; do
+    check_verified_release starship $manager \
+      /starship-x86_64-unknown-linux-musl.tar.gz /starship-aarch64-unknown-linux-musl.tar.gz
   done
 }
 

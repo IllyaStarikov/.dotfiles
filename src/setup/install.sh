@@ -220,10 +220,10 @@ run_logged() {
 # Make sure that the package lists in config/packages.json can be read, or stop: without them
 # nothing would be installed, and that would look like success. jq reads them, and neither
 # Linux nor macOS before 15 comes with it.
-# Usage: require_package_lists <command that installs jq>...
+# Usage: require_package_lists [command that installs jq]...
 require_package_lists() {
   local lists="$DOTFILES_DIR/config/packages.json"
-  if ! command -v jq &>/dev/null; then
+  if (( $# > 0 )) && ! command -v jq &>/dev/null; then
     info "Installing jq to read the package lists..."
     "$@" || true
     rehash
@@ -237,6 +237,12 @@ require_package_lists() {
     error "The package lists cannot be read: $lists is missing or not valid JSON"
     exit 1
   fi
+}
+
+# False with --skip-brew: then nothing may be installed or updated with Homebrew, nor Homebrew
+# itself. It can hang on a work machine.
+use_brew() {
+  [[ "$SKIP_BREW_PACKAGES" != "true" ]]
 }
 
 # Install Homebrew packages one at a time, so that one failure does not stop the rest.
@@ -480,8 +486,7 @@ setup_homebrew() {
 }
 
 install_macos_packages() {
-  # Check if we should skip Homebrew packages
-  if [[ "$SKIP_BREW_PACKAGES" == "true" ]]; then
+  if ! use_brew; then
     warning "Skipping Homebrew package installation (--skip-brew flag set)"
     info "To install them later, run this script again without --skip-brew"
     return 0
@@ -546,8 +551,12 @@ install_macos_packages() {
 
 setup_macos() {
   setup_macos_xcode
-  setup_homebrew
-  require_package_lists run_logged brew install jq
+  if use_brew; then
+    setup_homebrew
+    require_package_lists run_logged brew install jq
+  else
+    require_package_lists
+  fi
   install_macos_packages
 
   # macOS specific settings
@@ -787,8 +796,8 @@ install_linux_packages() {
 
   # Install Starship
   if [[ -z "${SKIP_STARSHIP:-}" ]] && ! command -v starship &>/dev/null; then
-    lib_load installer
-    installer_run starship sh -- -y || report_failure starship
+    install_linux_binary starship --version \
+      || report_failure starship "could not install its release"
   fi
 
   # Install lazygit. Debian and Ubuntu package an old one, or none.
@@ -1004,8 +1013,10 @@ setup_pyenv_python() {
 
   # Update pyenv to ensure latest Python versions are available
   # Corporate firewalls may block updates, so continue on failure
-  info "Updating pyenv to get latest Python versions..."
-  brew update && brew upgrade pyenv 2>/dev/null || true
+  if use_brew; then
+    info "Updating pyenv to get latest Python versions..."
+    brew update && brew upgrade pyenv 2>/dev/null || true
+  fi
 
   local -a available matches
   available=(${(f)"$(pyenv install --list 2>/dev/null)"})
@@ -1052,7 +1063,7 @@ setup_python() {
     info "Work machine detected - using PyPy to avoid compilation"
 
     if ! command -v pypy3 &>/dev/null && [[ "$OS" == "macos" ]] \
-      && command -v brew &>/dev/null; then
+      && use_brew && command -v brew &>/dev/null; then
       info "Installing PyPy3 via Homebrew..."
       run_logged brew install pypy3 || report_failure PyPy3 "$LAST_ERROR"
     fi
@@ -1065,9 +1076,9 @@ setup_python() {
       return 0
     fi
 
-    # Fall back to system Python if PyPy installation fails
+    # Fall back to system Python without PyPy
     if command -v python3 &>/dev/null; then
-      warning "PyPy installation failed, using system Python"
+      warning "PyPy is not installed, using system Python"
       info "System Python: $(python3 --version)"
       success "Python environment configured (system)"
       return 0
@@ -1358,10 +1369,9 @@ main() {
     core)
       info "Running core installation..."
 
-      # Minimal OS setup. Honor --skip-brew here too: CI/e2e and work
-      # machines invoke `--core --skip-brew` expecting no brew activity.
+      # Minimal OS setup
       if [[ "$OS" == "macos" ]]; then
-        if [[ "$SKIP_BREW_PACKAGES" != "true" ]]; then
+        if use_brew; then
           setup_macos_xcode
           setup_homebrew
           install_brew_packages formula 0 git git-delta neovim tmux starship ripgrep fd
