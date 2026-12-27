@@ -17,8 +17,8 @@
 #   cortex health          # Check the system, the servers and the API keys
 #
 # MODELS:
-#   Default uses Mistral or similar lightweight model
-#   Larger models available with more memory
+#   The default is current_model in config/cortex/config.yaml, until `cortex model <name>`
+#   selects another one.
 #
 # REQUIREMENTS:
 #   Python 3.9+ with the packages of src/cortex/setup.py. The interpreter is the global
