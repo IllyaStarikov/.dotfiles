@@ -342,7 +342,7 @@ test_rust_comes_from_its_verified_installer() {
     assert_equals "$RC" 0 "$digest $machine: $OUT_END"
     assert_match "$(calls | grep '^curl ')" "/$target/rustup-init\$" "$digest $machine"
     if [[ $digest == right ]]; then
-      assert_equals "$(calls | grep '^run ')" "run rustup-init -y" "$machine"
+      assert_equals "$(calls | grep '^run ')" "run rustup-init -y --no-modify-path" "$machine"
       assert_contains "$OUT" "failed=[]" "$machine"
     else
       assert_not_contains "$(calls)" "run rustup-init" "a program with a wrong digest was run"

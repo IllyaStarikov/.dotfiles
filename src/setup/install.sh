@@ -713,12 +713,14 @@ install_linux_binary() {
   return $rc
 }
 
-# Install Rust with the pinned rustup-init, which gets the current stable toolchain.
+# Install Rust with the pinned rustup-init, which gets the current stable toolchain. zshenv loads
+# ~/.cargo/env already. Without --no-modify-path, rustup-init adds its own line for that to
+# ~/.zshenv, which is a link to the tracked src/zsh/zshenv after an earlier run.
 install_linux_rust() {
   local tmp rc=1
   tmp=$(mktemp -d) || return 1
   if unpack_linux_release rustup "$tmp"; then
-    "$tmp/rustup-init" -y && rc=0
+    "$tmp/rustup-init" -y --no-modify-path && rc=0
   fi
   rm -rf "$tmp"
   return $rc
