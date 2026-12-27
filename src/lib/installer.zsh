@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 #
 # installer.zsh — sha256-verified download + run for third-party
-# bootstrap scripts (Homebrew, NVM, Zinit, Starship, Rust, …).
+# bootstrap scripts, such as Homebrew's.
 #
 # USAGE:
 #   lib_load installer
@@ -83,7 +83,6 @@ _installer_verify_sha() {
 #   installer_run <name> <interpreter> [-- script-args...]
 # Example:
 #   installer_run homebrew "/bin/bash"
-#   installer_run nvm bash
 #   installer_run starship sh -- -y
 installer_run() {
   # Without local_traps, INT and TERM traps set here would outlive this function

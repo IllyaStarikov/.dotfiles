@@ -200,6 +200,35 @@ test_readme_examples_use_functions_that_exist() {
   assert_empty "$OUT$ERR"
 }
 
+# Print the first zsh example under a "## " heading of src/lib/README.md.
+readme_example() {
+  local line section="" in_block=0
+  while IFS= read -r line; do
+    case "$line" in
+      '## '*) section="${line#\#\# }" ;;
+      '```zsh') [[ "$section" == "$1" ]] && in_block=1 ;;
+      '```') (( in_block )) && return ;;
+      *) (( in_block )) && print -r -- "$line" ;;
+    esac
+  done <"$DOTFILES_DIR/src/lib/README.md"
+}
+
+# A new script starts as a copy of the Quick Start. In a second checkout it must load the
+# library next to it, not the one in $DOTFILES, also when it runs through a symlink.
+test_readme_quick_start_loads_the_library_of_its_own_checkout() {
+  local copy="$TEST_TMP_DIR/quick_start" example="$(readme_example "Quick Start")" dir
+  assert_contains "$example" "lib/init.zsh" || return 1
+  mkdir -p "$copy"/src/{scripts,setup} "$copy/bin"
+  cp -R "$DOTFILES_DIR/src/lib" "$copy/src/"
+  for dir in scripts setup; do
+    print -r -- "$example"$'\nprint -r -- "$LIB_DIR $line_length"' >"$copy/src/$dir/example"
+    ln -s "$copy/src/$dir/example" "$copy/bin/$dir"
+    run_child 'zsh -f $EXAMPLE' EXAMPLE="$copy/bin/$dir" DOTFILES="$DOTFILES_DIR"
+    assert_success "$RC" "src/$dir: $ERR" && assert_contains "$ERR" "Hello, world" "src/$dir" \
+      && assert_equals "$OUT" "${copy:A}/src/lib 100" "src/$dir" || return 1
+  done
+}
+
 # ============================================================================
 # Run Tests
 # ============================================================================

@@ -14,7 +14,7 @@ This directory contains 6 modules. Four are loaded automatically by
 
 ```zsh
 # From a script under src/scripts/, src/setup/, etc:
-source "$DOTFILES/src/lib/init.zsh"
+source "${0:A:h:h}/lib/init.zsh"
 
 # init.zsh auto-loads the four core modules: colors, utils, logging, die.
 LOG INFO "Hello, world"
@@ -91,7 +91,7 @@ also shows with `LOG_LEVEL=DEBUG`, unless `DIE_STACK_TRACE` is `0`. To clean up,
 | Module | Purpose |
 |--------|---------|
 | `config`    | JSON config reader (used by install scripts) |
-| `installer` | Download/install helpers driven by `config/urls.json` (used heavily by `src/setup/install.sh` for homebrew, starship, rust, zinit, nvm) |
+| `installer` | Download/install helpers driven by `config/urls.json` (`src/setup/install.sh` uses them for every entry under `.installers`) |
 
 ```zsh
 lib_load config

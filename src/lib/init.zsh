@@ -7,7 +7,6 @@
 #
 # USAGE:
 #   source "${0:A:h:h}/lib/init.zsh"    # From src/scripts/ or src/setup/
-#   source "$DOTFILES/src/lib/init.zsh" # If DOTFILES is set
 #
 #   The modules, and the config/ files they read, come from the checkout that
 #   holds this file. $DOTFILES does not redirect them: interactive shells export
