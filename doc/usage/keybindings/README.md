@@ -1,12 +1,12 @@
 # Keybindings Reference
 
-> **Complete keybinding reference across all tools**
+> **The keys of Neovim, tmux and the shell**
 
 ## Quick Navigation
 
 - **[Neovim](neovim.md)** - Editor keybindings
 - **[tmux](tmux.md)** - Terminal multiplexer
-- **[Shell](shell.md)** - Zsh vi-mode and shortcuts
+- **[Shell](shell.md)** - Zsh vi-mode, fzf and shortcuts
 
 ## Universal Principles
 
@@ -23,27 +23,25 @@ Everywhere possible, we use vi-style keys:
 
 ### Leader Keys
 
-| Tool   | Leader   | Usage               |
-| ------ | -------- | ------------------- |
-| Neovim | `Space`  | All custom commands |
-| tmux   | `Ctrl-a` | All tmux commands   |
+| Tool   | Leader   | Usage                |
+| ------ | -------- | -------------------- |
+| Neovim | `Space`  | Most custom commands |
+| tmux   | `Ctrl-a` | All tmux commands    |
 
 ### Consistency Patterns
 
 1. **Window Management**
-   - `<leader>w` prefix in Neovim
-   - `Ctrl-a` prefix in tmux
-   - Seamless navigation with vim-tmux-navigator
+   - `<leader>w` prefix in Neovim, and `Ctrl-h/j/k/l` to move between its windows
+   - `Ctrl-a` prefix in tmux, and `Ctrl-a h/j/k/l` to move between its panes
 
 2. **Search Operations**
-   - `/` for forward search everywhere
-   - `?` for backward search
-   - `n`/`N` for next/previous
+   - `/` searches forward and `?` backward in Neovim and in tmux's copy mode
+   - In the shell's normal mode, `/` searches older commands and `?` newer ones
+   - `n` for the next match, and `N` for the next one in the other direction
 
 3. **Copy/Paste**
-   - Visual selection with `v`
-   - Yank with `y`
-   - System clipboard integration
+   - In Neovim and tmux, select with `v` and copy with `y`
+   - Both copy to the system clipboard; the shell's normal mode has a buffer of its own
 
 ## Quick Reference Card
 
@@ -81,7 +79,7 @@ Code      <leader>ca         Code action
           <leader>rn         Rename symbol
           <leader>cr         Run file
 
-Windows   Ctrl-h/j/k/l       Navigate panes
+Windows   Ctrl-h/j/k/l       Go to another window
           <leader>bd         Delete buffer
           <leader>w-         Split horizontal
           <leader>w|         Split vertical

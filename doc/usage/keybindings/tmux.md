@@ -1,236 +1,178 @@
-# tmux Keybindings Reference
+# tmux Keybindings
 
-> **Complete keyboard shortcuts for terminal multiplexing**
+> **Windows, panes and copying in tmux**
 
 ## Prefix Key
 
-**All tmux commands start with the prefix key: `C-a` (Ctrl+a)**
+**Press `C-a` (Ctrl+a) before every key below, except in copy mode.** tmux's own default, `C-b`, is
+off.
 
-This is customized from the default `C-b` for easier reach.
+The last column names the tmux command behind a key. `C-a ?` lists all keys, and `man tmux`
+describes the commands.
 
-## Session Management
+| Key       | Action                                | tmux command  |
+| --------- | ------------------------------------- | ------------- |
+| `C-a C-a` | Send `C-a` to the program in the pane | `send-prefix` |
 
-| Key     | Action               | Description                  |
-| ------- | -------------------- | ---------------------------- |
-| `C-a s` | List sessions        | Interactive session switcher |
-| `C-a $` | Rename session       | Change current session name  |
-| `C-a d` | Detach session       | Leave tmux, keep running     |
-| `C-a D` | Detach other clients | Disconnect other users       |
-| `C-a (` | Previous session     | Switch to previous           |
-| `C-a )` | Next session         | Switch to next               |
+In a shell inside tmux, that is how you go to the start of the line.
 
-## Window Management
+## Sessions
 
-| Key       | Action          | Description             |
-| --------- | --------------- | ----------------------- |
-| `C-a c`   | Create window   | New window              |
-| `C-a &`   | Kill window     | Close window (confirm)  |
-| `C-a ,`   | Rename window   | Change window name      |
-| `C-a n`   | Next window     | Go to next window       |
-| `C-a p`   | Previous window | Go to previous window   |
-| `C-a l`   | Last window     | Toggle last active      |
-| `C-a 0-9` | Select window   | Jump to window number   |
-| `C-a w`   | List windows    | Interactive window list |
-| `C-a f`   | Find window     | Search windows          |
+| Key     | Action                       | tmux command       |
+| ------- | ---------------------------- | ------------------ |
+| `C-a s` | Pick a session from a list   | `choose-tree -Zs`  |
+| `C-a $` | Rename the session           | `rename-session`   |
+| `C-a d` | Detach, and leave it running | `detach-client`    |
+| `C-a D` | Pick a client to detach      | `choose-client`    |
+| `C-a (` | Previous session             | `switch-client -p` |
+| `C-a )` | Next session                 | `switch-client -n` |
 
-## Pane Management
+[Shell Commands](../commands/shell.md) has the aliases that start, list and end sessions, such as
+`tma` to attach again.
 
-### Creating Panes
+## Windows
 
-| Key      | Action                 | Description              |
-| -------- | ---------------------- | ------------------------ |
-| `C-a \|` | Split vertical         | Create vertical split    |
-| `C-a -`  | Split horizontal       | Create horizontal split  |
-| `C-a %`  | Split vertical (alt)   | Default vertical split   |
-| `C-a "`  | Split horizontal (alt) | Default horizontal split |
+| Key       | Action                                      | tmux command      |
+| --------- | ------------------------------------------- | ----------------- |
+| `C-a c`   | New window, in the directory of the pane    | `new-window`      |
+| `C-a &`   | Close the window, after a question          | `kill-window`     |
+| `C-a ,`   | Rename the window                           | `rename-window`   |
+| `C-a n`   | Next window                                 | `next-window`     |
+| `C-a p`   | Previous window                             | `previous-window` |
+| `C-a 1-9` | Go to a window by its number                | `select-window`   |
+| `C-a w`   | Pick a window from a list                   | `choose-tree -Zw` |
+| `C-a f`   | Find a window by its name, title or content | `find-window`     |
 
-### Navigating Panes
+Windows count from 1. No key goes to the last window that you used, because `C-a l` moves between
+panes. `C-a :` and `last-window` does it.
 
-| Key     | Action            | Description             |
-| ------- | ----------------- | ----------------------- |
-| `C-a h` | Move left         | Navigate to left pane   |
-| `C-a j` | Move down         | Navigate to down pane   |
-| `C-a k` | Move up           | Navigate to up pane     |
-| `C-a l` | Move right        | Navigate to right pane  |
-| `C-a ;` | Last pane         | Toggle last active pane |
-| `C-a o` | Next pane         | Cycle through panes     |
-| `C-a q` | Show pane numbers | Display pane indices    |
+## Panes
 
-### Vim-tmux Navigation
+### Splitting
 
-**Smart pane switching with vim-tmux-navigator:**
+| Key      | Action                                            | tmux command      |
+| -------- | ------------------------------------------------- | ----------------- |
+| `C-a \|` | New pane on the right, in the same directory      | `split-window -h` |
+| `C-a -`  | New pane below, in the same directory             | `split-window -v` |
+| `C-a %`  | New pane on the right, in the session's directory | `split-window -h` |
+| `C-a "`  | New pane below, in the session's directory        | `split-window`    |
 
-| Key   | Action         | Works In      |
-| ----- | -------------- | ------------- |
-| `C-h` | Navigate left  | tmux & Neovim |
-| `C-j` | Navigate down  | tmux & Neovim |
-| `C-k` | Navigate up    | tmux & Neovim |
-| `C-l` | Navigate right | tmux & Neovim |
-| `C-\` | Previous split | tmux & Neovim |
+The new pane is the active one: after `C-a |`, `C-a h` goes back to the left.
 
-### Resizing Panes
+### Moving Between Panes
 
-| Key       | Action         | Description           |
-| --------- | -------------- | --------------------- |
-| `C-a H`   | Resize left    | Decrease width        |
-| `C-a J`   | Resize down    | Increase height       |
-| `C-a K`   | Resize up      | Decrease height       |
-| `C-a L`   | Resize right   | Increase width        |
-| `C-a M-h` | Resize left 5  | Large decrease width  |
-| `C-a M-j` | Resize down 5  | Large increase height |
-| `C-a M-k` | Resize up 5    | Large decrease height |
-| `C-a M-l` | Resize right 5 | Large increase width  |
+| Key     | Action                        | tmux command     |
+| ------- | ----------------------------- | ---------------- |
+| `C-a h` | Left                          | `select-pane -L` |
+| `C-a j` | Down                          | `select-pane -D` |
+| `C-a k` | Up                            | `select-pane -U` |
+| `C-a l` | Right                         | `select-pane -R` |
+| `C-a ;` | Last pane                     | `last-pane`      |
+| `C-a o` | Next pane                     | `select-pane -t` |
+| `C-a q` | Show the numbers of the panes | `display-panes`  |
 
-### Pane Operations
+tmux and Neovim do not share keys: `C-h`, `C-j`, `C-k` and `C-l` move between the windows of Neovim,
+and stop at its edge.
 
-| Key         | Action          | Description             |
-| ----------- | --------------- | ----------------------- |
-| `C-a x`     | Kill pane       | Close current pane      |
-| `C-a !`     | Break pane      | Move pane to new window |
-| `C-a z`     | Zoom pane       | Toggle fullscreen       |
-| `C-a Space` | Cycle layouts   | Change pane arrangement |
-| `C-a {`     | Swap pane left  | Move pane left          |
-| `C-a }`     | Swap pane right | Move pane right         |
+### Resizing
+
+| Key     | Action                 | tmux command       |
+| ------- | ---------------------- | ------------------ |
+| `C-a H` | Border 5 columns left  | `resize-pane -L 5` |
+| `C-a J` | Border 5 lines down    | `resize-pane -D 5` |
+| `C-a K` | Border 5 lines up      | `resize-pane -U 5` |
+| `C-a L` | Border 5 columns right | `resize-pane -R 5` |
+
+Within half a second, the letter alone repeats it.
+
+### Arranging
+
+| Key         | Action                               | tmux command     |
+| ----------- | ------------------------------------ | ---------------- |
+| `C-a x`     | Close the pane, after a question     | `kill-pane`      |
+| `C-a z`     | Zoom the pane, or end the zoom       | `resize-pane -Z` |
+| `C-a !`     | Move the pane to a window of its own | `break-pane`     |
+| `C-a Space` | Next layout                          | `next-layout`    |
+| `C-a {`     | Swap with the pane before            | `swap-pane -U`   |
+| `C-a }`     | Swap with the pane after             | `swap-pane -D`   |
 
 ## Copy Mode
 
-### Entering Copy Mode
+### Starting
 
-| Key        | Action            | Description     |
-| ---------- | ----------------- | --------------- |
-| `C-a [`    | Enter copy mode   | Start selection |
-| `C-a PgUp` | Enter + scroll up | Quick scroll    |
+| Key        | Action                     | tmux command   |
+| ---------- | -------------------------- | -------------- |
+| `C-a [`    | Copy mode                  | `copy-mode`    |
+| `C-a PgUp` | Copy mode, and a page up   | `copy-mode -u` |
+| `C-a ]`    | Paste what was copied last | `paste-buffer` |
 
-### Copy Mode Navigation (vi-style)
+### Moving
 
-| Key       | Action            | Description         |
-| --------- | ----------------- | ------------------- |
-| `h/j/k/l` | Move cursor       | Vi movement         |
-| `w/b`     | Word forward/back | Word movement       |
-| `f/F`     | Find char         | Jump to character   |
-| `0/$`     | Line start/end    | Line navigation     |
-| `g/G`     | Top/bottom        | Document navigation |
-| `C-u/C-d` | Page up/down      | Page scrolling      |
-| `/`       | Search forward    | Find text           |
-| `?`       | Search backward   | Reverse find        |
-| `n/N`     | Next/prev match   | Search navigation   |
+These keys need no prefix.
 
-### Selection and Copy
+| Key   | Action                            | tmux command      |
+| ----- | --------------------------------- | ----------------- |
+| `h`   | Left                              | `cursor-left`     |
+| `j`   | Down                              | `cursor-down`     |
+| `k`   | Up                                | `cursor-up`       |
+| `l`   | Right                             | `cursor-right`    |
+| `w`   | Next word                         | `next-word`       |
+| `b`   | Previous word                     | `previous-word`   |
+| `f`   | To a character on the line        | `jump-forward`    |
+| `F`   | The same, backward                | `jump-backward`   |
+| `0`   | Start of the line                 | `start-of-line`   |
+| `$`   | End of the line                   | `end-of-line`     |
+| `g`   | Top of the history                | `history-top`     |
+| `G`   | Bottom                            | `history-bottom`  |
+| `C-u` | Half a page up                    | `halfpage-up`     |
+| `C-d` | Half a page down                  | `halfpage-down`   |
+| `C-b` | A page up                         | `page-up`         |
+| `C-f` | A page down                       | `page-down`       |
+| `/`   | Search down                       | `search-forward`  |
+| `?`   | Search up                         | `search-backward` |
+| `n`   | Next match                        | `search-again`    |
+| `N`   | Next match in the other direction | `search-reverse`  |
 
-| Key      | Action          | Description       |
-| -------- | --------------- | ----------------- |
-| `v`      | Start selection | Visual mode       |
-| `V`      | Line selection  | Visual line mode  |
-| `C-v`    | Block selection | Visual block mode |
-| `y`      | Copy selection  | Yank to clipboard |
-| `Enter`  | Copy and exit   | Quick copy        |
-| `Escape` | Clear selection | Cancel            |
-| `q`      | Exit copy mode  | Return to normal  |
+### Selecting and Copying
 
-## Other Commands
+| Key     | Action                                     | tmux command           |
+| ------- | ------------------------------------------ | ---------------------- |
+| `v`     | Start a selection                          | `begin-selection`      |
+| `V`     | Select the line                            | `select-line`          |
+| `C-v`   | Switch between lines and a block, with `v` | `rectangle-toggle`     |
+| `y`     | Copy, and leave copy mode                  | `copy-pipe-and-cancel` |
+| `Enter` | The same                                   | `copy-pipe-and-cancel` |
+| `Esc`   | Leave copy mode                            | `cancel`               |
+| `q`     | The same                                   | `cancel`               |
 
-### Utility
+Copied text goes to the system clipboard, also over SSH when the terminal supports OSC 52.
 
-| Key     | Action         | Description          |
-| ------- | -------------- | -------------------- |
-| `C-a ?` | List keys      | Show all keybindings |
-| `C-a :` | Command prompt | Enter tmux command   |
-| `C-a t` | Show time      | Display clock        |
-| `C-a i` | Display info   | Show pane info       |
-| `C-a ~` | Show messages  | View tmux messages   |
+## Other Keys
 
-### Configuration
+| Key     | Action                         | tmux command      |
+| ------- | ------------------------------ | ----------------- |
+| `C-a ?` | List all keys                  | `list-keys`       |
+| `C-a :` | Type a tmux command            | `command-prompt`  |
+| `C-a r` | Load `~/.tmux.conf` again      | `source-file`     |
+| `C-a t` | Show a clock                   | `clock-mode`      |
+| `C-a i` | Show information on the window | `display-message` |
+| `C-a ~` | Show the messages of tmux      | `show-messages`   |
 
-| Key     | Action         | Description         |
-| ------- | -------------- | ------------------- |
-| `C-a r` | Reload config  | Source ~/.tmux.conf |
-| `C-a R` | Refresh client | Redraw terminal     |
+## Mouse
 
-## Mouse Support
+| Action                           | What it does          |
+| -------------------------------- | --------------------- |
+| Click a pane                     | Go to the pane        |
+| Click a window in the status bar | Go to the window      |
+| Drag the border of a pane        | Resize the pane       |
+| Scroll up                        | Copy mode, and scroll |
+| Drag over text                   | Copy it               |
+| Double-click                     | Copy the word         |
+| Triple-click                     | Copy the line         |
+| Right-click                      | Open a menu           |
 
-Mouse is enabled with these features:
-
-| Action           | Description                 |
-| ---------------- | --------------------------- |
-| Click pane       | Select pane                 |
-| Click window     | Select window in status bar |
-| Drag pane border | Resize panes                |
-| Scroll           | Scroll in copy mode         |
-| Select text      | Automatic copy mode         |
-
-## Custom Workflows
-
-### Quick Split and Navigate
-
-```bash
-# Create vertical split and move
-C-a |
-C-l
-
-# Create horizontal split and move
-C-a -
-C-j
-```
-
-### Window Management
-
-```bash
-# Create named window
-C-a c
-C-a , mywindow <Enter>
-
-# Quick window switch
-C-a 1  # Jump to window 1
-C-a p  # Previous window
-C-a n  # Next window
-```
-
-### Copy and Paste
-
-```bash
-# Copy workflow
-C-a [          # Enter copy mode
-/search_term   # Find text
-v              # Start selection
-w w            # Extend selection
-y              # Copy to clipboard
-
-# Paste
-Cmd+V          # System paste
-```
-
-### Session Management
-
-```bash
-# Detach work session
-C-a d          # Detach from session
-
-# Next day, reattach
-tmux a         # Reattach to session
-```
-
-## Tips and Tricks
-
-### Quick Commands
-
-1. **Zoom for focus**: `C-a z` to maximize current pane
-2. **Quick split**: `C-a |` for vertical, `C-a -` for horizontal
-3. **Smart navigation**: Use `C-h/j/k/l` to move between tmux and vim seamlessly
-4. **Copy without mode**: Just select with mouse to copy
-
-### Productivity Boosters
-
-1. **Named sessions**: `tmux new -s project-name`
-2. **Attach to running**: `tmux a` or `tmux attach`
-3. **List everything**: `tmux ls` for sessions
-4. **Kill stuck session**: `tmux kill-session -t name`
-
-### Integration
-
-1. **With Alacritty**: tmux starts automatically on new window
-2. **With shell**: `tks` alias kills all sessions
-3. **With clipboard**: Automatic system clipboard integration
-4. **With vim**: Seamless navigation via vim-tmux-navigator
+A program that handles the mouse itself, such as Neovim, gets the scrolling, the selection and the
+clicks in its pane.
 
 ---
 
