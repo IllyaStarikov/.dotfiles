@@ -48,53 +48,6 @@ test_neovim_many_files() {
   fi
 }
 
-# Test large file handling
-test_large_file_handling() {
-  log "TRACE" "Testing large file handling"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Creating and opening large files"
-
-  local test_file=$(mktemp -t large_file.XXXXXX)
-
-  # Create a 10MB file
-  local size_mb=10
-  dd if=/dev/urandom bs=1048576 count=$size_mb of="$test_file" 2>/dev/null
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Created ${size_mb}MB test file"
-
-  # Test opening in Neovim
-  local start_time=$(date +%s%N)
-  local nvim_output=$(timeout 30 nvim --headless \
-    "$test_file" \
-    -c "echo 'large_file_ok'" \
-    -c "qa!" 2>&1)
-  local end_time=$(date +%s%N)
-  local nvim_duration=$(((end_time - start_time) / 1000000))
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Neovim opened ${size_mb}MB file in ${nvim_duration}ms"
-
-  # Test grep/rg on large file
-  echo "FINDME" >>"$test_file"
-
-  if command -v rg >/dev/null 2>&1; then
-    start_time=$(date +%s%N)
-    rg "FINDME" "$test_file" >/dev/null 2>&1
-    end_time=$(date +%s%N)
-    local rg_duration=$(((end_time - start_time) / 1000000))
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "ripgrep searched ${size_mb}MB in ${rg_duration}ms"
-  fi
-
-  # Cleanup
-  rm -f "$test_file"
-
-  if [[ $nvim_duration -lt 10000 ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Large file handling acceptable"
-    return 0
-  else
-    log "WARNING" "Large file handling slow: ${nvim_duration}ms"
-    return 0
-  fi
-}
-
 # Test many processes
 test_many_processes() {
   log "TRACE" "Testing many concurrent processes"

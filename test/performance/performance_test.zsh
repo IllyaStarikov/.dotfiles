@@ -1,310 +1,190 @@
 #!/usr/bin/env zsh
-# Performance tests for critical components.
+# How long the things take that somebody waits for: a new shell, an editor, a
+# theme switch. The limits are two to four times what an Apple Silicon Mac needs.
 #
-# This file deliberately does NOT use `set -euo pipefail`. Several test
-# cases run external commands that are expected to fail in some
-# environments (lua parser missing, nvim memory probe, etc.) and the
-# tests handle those failures explicitly via `|| true` and exit-status
-# checks. Strict error mode would abort the suite mid-run.
-set -uo pipefail
+# startup_structure_test.zsh checks without a clock what a start of Neovim loads.
+# unit/config/zsh_startup_test.zsh and unit/scripts/tmux_utils_test.zsh do the
+# same for the caches of the shell and of the tmux status line.
 
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/zsh_sandbox.zsh"
+zmodload zsh/datetime
 
-# Test suite for performance
-describe "Performance regression tests"
-
-# Setup before tests
+describe "Performance"
 setup_test
 
-# Performance thresholds (in milliseconds).
-# Regression thresholds — set to ~1.5× the claimed steady-state targets in
-# CLAUDE.md (nvim startup ~150ms, plugin load <500ms, theme switch <500ms)
-# so we catch a 2× regression while still tolerating CI variance. Zsh
-# startup retains a higher bound because Zinit + completion init in a
-# non-interactive shell is heavier than the interactive turbo-mode path.
-NVIM_STARTUP_THRESHOLD=225
-PLUGIN_LOAD_THRESHOLD=750
-ZSH_STARTUP_THRESHOLD=1000
-THEME_SWITCH_THRESHOLD=750
+# --- Measuring --------------------------------------------------------------
 
-# Test: Neovim startup performance
-it "Neovim should start within ${NVIM_STARTUP_THRESHOLD}ms" && {
-  # Measure startup time
-  local start_time=$(date +%s%N)
-  timeout 5 nvim --headless -i NONE -u "$DOTFILES_DIR/src/neovim/init.lua" -c "qa!" 2>&1 >/dev/null
-  local end_time=$(date +%s%N)
-
-  local duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $duration -lt $NVIM_STARTUP_THRESHOLD ]]; then
-    echo "  Startup time: ${duration}ms"
-    pass
-  else
-    fail "Startup took ${duration}ms (threshold: ${NVIM_STARTUP_THRESHOLD}ms)"
-  fi
+# Print how many milliseconds a command takes. When it fails, print its output and
+# return its status: the time of a command that gave up early means nothing.
+# Usage: elapsed <command> [argument...]
+elapsed() {
+  local -F start=$EPOCHREALTIME
+  local output rc
+  output="$("$@" 2>&1 </dev/null)"
+  rc=$?
+  local -i ms=$(( (EPOCHREALTIME - start) * 1000 ))
+  (( rc )) && print -r -- "${output[-500,-1]}" || print -r -- "$ms"
+  return $rc
 }
 
-# Test: Neovim plugin loading performance.
-# Measures the time to open a Lua file in headless mode, which triggers
-# all plugins that are configured to lazy-load on Lua filetype. We
-# explicitly do NOT call `Lazy! sync` here because that downloads
-# plugins from GitHub and would be measuring network I/O instead of
-# plugin load time. The threshold targets steady-state load time after
-# `Lazy! sync` has already been run during install.
-it "Neovim plugins should load within ${PLUGIN_LOAD_THRESHOLD}ms" && {
-  echo "test content" >"$TEST_TMP_DIR/test.lua"
-
-  local start_time=$(date +%s%N)
-  timeout 10 nvim --headless -i NONE -u "$DOTFILES_DIR/src/neovim/init.lua" \
-    "$TEST_TMP_DIR/test.lua" \
-    -c "qa!" 2>&1 >/dev/null || true
-  local end_time=$(date +%s%N)
-
-  local duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $duration -lt $PLUGIN_LOAD_THRESHOLD ]]; then
-    echo "  Plugin load time: ${duration}ms"
-    pass
-  else
-    fail "Plugin loading took ${duration}ms (threshold: ${PLUGIN_LOAD_THRESHOLD}ms)"
-  fi
-}
-
-# Test: Zsh startup performance
-it "Zsh should start within ${ZSH_STARTUP_THRESHOLD}ms" && {
-  # Skip if zshrc doesn't exist
-  if [[ ! -f "$DOTFILES_DIR/src/zsh/zshrc" ]]; then
-    skip "zshrc not found"
-    return
-  fi
-
-  # Measure zsh startup time
-  local start_time=$(date +%s%N)
-  zsh -c "source $DOTFILES_DIR/src/zsh/zshrc; exit" 2>/dev/null || true
-  local end_time=$(date +%s%N)
-
-  local duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $duration -lt $ZSH_STARTUP_THRESHOLD ]]; then
-    echo "  Zsh startup time: ${duration}ms"
-    pass
-  else
-    fail "Zsh startup took ${duration}ms (threshold: ${ZSH_STARTUP_THRESHOLD}ms)"
-  fi
-}
-
-# Test: Theme switching performance
-it "Theme switching should complete within ${THEME_SWITCH_THRESHOLD}ms" && {
-  if [[ ! -x "$DOTFILES_DIR/src/theme/switch-theme.sh" ]]; then
-    skip "Theme switcher not found"
-    return
-  fi
-
-  # Measure theme switch time
-  local start_time=$(date +%s%N)
-  "$DOTFILES_DIR/src/theme/switch-theme.sh" --dry-run 2>&1 >/dev/null || true
-  local end_time=$(date +%s%N)
-
-  local duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $duration -lt $THEME_SWITCH_THRESHOLD ]]; then
-    echo "  Theme switch time: ${duration}ms"
-    pass
-  else
-    fail "Theme switch took ${duration}ms (threshold: ${THEME_SWITCH_THRESHOLD}ms)"
-  fi
-}
-
-# Test: Script execution performance.
-# Threshold is 1500ms — utility scripts source the full shell library
-# (colors, utils, logging, die) on startup, which on first run pays the
-# zsh interpreter init cost as well. 1500ms catches obviously broken
-# regressions while leaving headroom for cold runs on hosted CI.
-it "Utility scripts should execute quickly (--help under 1500ms)" && {
-  local scripts=(
-    "$DOTFILES_DIR/src/scripts/tmux-utils"
-    "$DOTFILES_DIR/src/scripts/scratchpad"
-  )
-
-  for script in "${scripts[@]}"; do
-    if [[ -x "$script" ]]; then
-      local start_time=$(date +%s%N)
-      timeout 5 "$script" --help 2>&1 >/dev/null || true
-      local end_time=$(date +%s%N)
-
-      local duration=$(((end_time - start_time) / 1000000))
-
-      if [[ $duration -gt 1500 ]]; then
-        fail "$(basename "$script") --help took ${duration}ms"
-        return
-      fi
+# Measure five times and compare the middle value with a limit, so that neither
+# one slow nor one fast run decides. A run before these fills the caches.
+# Usage: assert_median_below <limit> <unit> <command that prints a whole number>
+assert_median_below() {
+  local limit="$1" unit="$2" value rc
+  local -a values
+  shift 2
+  local label="${${*#elapsed }//$TEST_TMP_DIR\//}"
+  repeat 6; do
+    value="$("$@")"
+    rc=$?
+    if [[ $rc -ne 0 || "$value" != <1-> ]]; then
+      fail "No measurement of $label (exit status $rc): ${value:-no output}"
+      return 1
     fi
+    values+=("$value")
   done
-
-  pass
+  shift values
+  echo "  $label: $values $unit (limit: $limit)"
+  values=("${(@n)values}")
+  assert_less_than "$values[3]" "$limit" "The median of $label is too high, in $unit"
 }
 
-# Test: Configuration file parsing performance
-it "Configuration files should parse quickly" && {
-  local configs=(
-    "$DOTFILES_DIR/src/neovim/init.lua"
-    "$DOTFILES_DIR/src/zsh/zshrc"
-    "$DOTFILES_DIR/src/tmux.conf"
-  )
+# --- Neovim -----------------------------------------------------------------
 
-  for config in "${configs[@]}"; do
-    if [[ -f "$config" ]]; then
-      local start_time=$(date +%s%N)
+# Run Neovim with the configuration of this checkout until its start is complete.
+# It fails when a part of the configuration did not load, because that would make
+# the start faster. The proxy is a closed port: lazy.nvim downloads plugins that
+# are missing.
+run_nvim() {
+  https_proxy=http://127.0.0.1:9 nvim --headless -i NONE \
+    -u "$DOTFILES_DIR/src/neovim/init.lua" "$@" \
+    -c 'lua if not vim.deep_equal(vim.g.dotfiles_load_errors, {}) then vim.cmd("cquit") end' \
+    -c 'autocmd VimEnter * qa!'
+}
 
-      case "$config" in
-        *.lua)
-          timeout 1 lua -e "dofile('$config')" 2>/dev/null || true
-          ;;
-        *.sh | *zshrc)
-          timeout 1 zsh -n "$config" 2>/dev/null || true
-          ;;
-        *)
-          # Just read the file
-          cat "$config" >/dev/null 2>&1
-          ;;
-      esac
+# Usage: needs_nvim || return
+needs_nvim() {
+  command -v nvim >/dev/null && nvim_plugins_synced && return
+  skip "Neovim or its plugins are not installed"
+  return 77
+}
 
-      local end_time=$(date +%s%N)
-      local duration=$(((end_time - start_time) / 1000000))
+# Print the time in milliseconds to load plugins that wait for their first use.
+plugin_load_time() {
+  run_nvim -c 'lua
+    local names = {
+      "LuaSnip", "codecompanion.nvim", "gitsigns.nvim", "nvim-dap", "telescope.nvim",
+      "trouble.nvim",
+    }
+    local plugins = require("lazy.core.config").plugins
+    for _, name in ipairs(names) do
+      assert(plugins[name], name .. " is not in the configuration")
+      assert(not plugins[name]._.loaded, name .. " was loaded at startup")
+    end
+    local start = vim.uv.hrtime()
+    require("lazy").load({ plugins = names })
+    local ms = (vim.uv.hrtime() - start) / 1e6
+    for _, name in ipairs(names) do
+      assert(plugins[name]._.loaded, name .. " did not load")
+    end
+    io.write(math.ceil(ms))'
+}
 
-      if [[ $duration -gt 50 ]]; then
-        fail "$(basename "$config") parsing took ${duration}ms"
-        return
-      fi
-    fi
+# Print the most memory in MB that Neovim used until it had a file open.
+peak_memory() {
+  run_nvim "$TEST_TMP_DIR/example.lua" \
+    -c 'lua io.write(math.ceil(vim.uv.getrusage().maxrss / 1024))'
+}
+
+test_neovim_starts() {
+  needs_nvim || return
+  assert_median_below 225 ms elapsed run_nvim
+}
+
+test_neovim_opens_a_file() {
+  needs_nvim || return
+  print 'local x = 1' >"$TEST_TMP_DIR/example.lua"
+  assert_median_below 300 ms elapsed run_nvim "$TEST_TMP_DIR/example.lua"
+}
+
+test_neovim_loads_plugins() {
+  needs_nvim || return
+  assert_median_below 250 ms plugin_load_time
+}
+
+test_neovim_memory() {
+  needs_nvim || return
+  print 'local x = 1' >"$TEST_TMP_DIR/example.lua"
+  assert_median_below 100 MB peak_memory
+}
+
+# --- Shell, theme and scripts -----------------------------------------------
+
+# Run a script of this checkout. Through zsh, because macOS checks a new or changed
+# script for malware when it is first started by its path. That can take seconds.
+# Usage: run_script <path below src/> [argument...]
+run_script() {
+  zsh "$DOTFILES_DIR/src/$1" "${@:2}"
+}
+
+test_zsh_starts() {
+  new_sandbox startup
+  # The runner puts the installed zinit plugins there. They are part of a start.
+  local -a SANDBOX_ENV=(${XDG_DATA_HOME:+XDG_DATA_HOME="$XDG_DATA_HOME"})
+  # Nothing but zshrc sets this variable in the sandbox.
+  assert_median_below 200 ms elapsed sandbox_zsh -ic '[[ -n "$FZF_DEFAULT_OPTS" ]]'
+}
+
+# Switch from one theme to another, in a home directory of its own.
+switch_theme() {
+  sandbox_theme
+  path=("$TEST_TMP_DIR/no-kitty" $path)
+  local state="$XDG_CONFIG_HOME/theme/current-theme.sh" theme=tokyonight_moon
+  [[ -f "$state" && "$(<"$state")" == *"$theme"* ]] && theme=tokyonight_day
+
+  run_script theme/switch-theme.sh "$theme" || return
+  [[ "$(source "$state" && print -r -- "$MACOS_THEME")" == "$theme" ]] && return
+  print -r -- "$state does not name $theme"
+  return 1
+}
+
+test_theme_switches() {
+  # The switcher reloads every running kitty that pgrep finds.
+  mkdir -p "$TEST_TMP_DIR/no-kitty"
+  ln -sf "$(whence -p false)" "$TEST_TMP_DIR/no-kitty/pgrep"
+  assert_median_below 750 ms elapsed switch_theme
+}
+
+# Compute the segments of the tmux status line at the same time, as tmux does.
+refresh_status_line() {
+  local segment pid
+  local -a pids
+  local -x XDG_RUNTIME_DIR="$TEST_TMP_DIR/status-line" # where tmux-utils has its cache
+  rm -rf "$XDG_RUNTIME_DIR"
+  for segment in cpu memory battery clock; do
+    run_script scripts/tmux-utils "$segment" &
+    pids+=("$!")
   done
-
-  pass
-}
-
-# Test: Memory usage
-it "Neovim should not leak memory" && {
-  if ! command -v nvim &>/dev/null; then
-    skip "Neovim not installed"
-    return
-  fi
-
-  # Start Neovim and check memory
-  nvim --headless -i NONE -u "$DOTFILES_DIR/src/neovim/init.lua" \
-    -c "lua collectgarbage('collect')" \
-    -c "lua local mem = collectgarbage('count'); if mem > 50000 then vim.cmd('cq!') end" \
-    -c "qa!" 2>&1 >/dev/null
-
-  if [[ $? -eq 0 ]]; then
-    pass
-  else
-    fail "Memory usage exceeds threshold"
-  fi
-}
-
-# Test: File I/O performance
-it "File operations should be efficient" && {
-  local test_file="$TEST_TMP_DIR/perf_test.txt"
-
-  # Write test
-  local start_time=$(date +%s%N)
-  for i in {1..100}; do
-    echo "Line $i" >>"$test_file"
+  for pid in "${pids[@]}"; do
+    wait "$pid" || return
   done
-  local end_time=$(date +%s%N)
-
-  local write_duration=$(((end_time - start_time) / 1000000))
-
-  # Read test
-  start_time=$(date +%s%N)
-  while read -r line; do
-    : # No-op
-  done <"$test_file"
-  end_time=$(date +%s%N)
-
-  local read_duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $write_duration -lt 100 ]] && [[ $read_duration -lt 50 ]]; then
-    echo "  Write: ${write_duration}ms, Read: ${read_duration}ms"
-    pass
-  else
-    fail "I/O too slow - Write: ${write_duration}ms, Read: ${read_duration}ms"
-  fi
 }
 
-# Test: Parallel execution capability
-it "Scripts should handle parallel execution" && {
-  local script="$DOTFILES_DIR/src/scripts/tmux-utils"
-
-  if [[ ! -x "$script" ]]; then
-    skip "tmux-utils not found"
-    return
-  fi
-
-  # Run multiple instances in parallel
-  local start_time=$(date +%s%N)
-
-  {
-    "$script" cpu 2>&1 >/dev/null &
-    "$script" memory 2>&1 >/dev/null &
-    "$script" battery 2>&1 >/dev/null &
-    wait
-  }
-
-  local end_time=$(date +%s%N)
-  local duration=$(((end_time - start_time) / 1000000))
-
-  if [[ $duration -lt 500 ]]; then
-    echo "  Parallel execution time: ${duration}ms"
-    pass
-  else
-    fail "Parallel execution took ${duration}ms"
-  fi
+test_status_line_refreshes() {
+  assert_median_below 250 ms elapsed refresh_status_line
 }
 
-# Test: Cache effectiveness
-it "Cache should improve performance" && {
-  local script="$DOTFILES_DIR/src/scripts/tmux-utils"
-
-  if [[ ! -x "$script" ]]; then
-    skip "tmux-utils not found"
-    return
-  fi
-
-  # First run (cold cache)
-  local start_time=$(date +%s%N)
-  "$script" cpu 2>&1 >/dev/null || true
-  local end_time=$(date +%s%N)
-  local cold_duration=$(((end_time - start_time) / 1000000))
-
-  # Second run (warm cache)
-  start_time=$(date +%s%N)
-  "$script" cpu 2>&1 >/dev/null || true
-  end_time=$(date +%s%N)
-  local warm_duration=$(((end_time - start_time) / 1000000))
-
-  # Warm must not be MEANINGFULLY SLOWER than cold (+20ms timer jitter).
-  # Strict warm<cold is unwinnable when both runs bottom out at timer
-  # granularity (30ms vs 30ms ties fail) - equality IS cache-friendly.
-  if [[ $warm_duration -le $((cold_duration + 20)) ]]; then
-    echo "  Cold: ${cold_duration}ms, Warm: ${warm_duration}ms"
-    pass
-  else
-    fail "Cache not effective - Cold: ${cold_duration}ms, Warm: ${warm_duration}ms"
-  fi
+test_scripts_start() {
+  local script
+  for script in scripts/fixy scripts/scratchpad scripts/tmux-utils setup/update.sh; do
+    assert_median_below 200 ms elapsed run_script "$script" --help
+  done
 }
 
-# Cleanup after tests
+run_test_functions
 cleanup_test
-
-# Summary with performance metrics
-echo -e "\n${GREEN}Performance tests completed${NC}"
-echo -e "${CYAN}Performance Summary:${NC}"
-echo "  - Tests should maintain performance baselines"
-echo "  - Monitor for regression in critical paths"
-echo "  - Consider optimization if thresholds are exceeded"
+run_tests

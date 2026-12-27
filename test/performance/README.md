@@ -1,83 +1,59 @@
 # Performance Tests
 
-Ensures dotfiles remain fast with regression testing and benchmarks.
+Keep the shell, Neovim and the theme switch fast.
+
+```bash
+./test/runner.zsh --performance
+./test/runner.zsh performance/performance_test.zsh -v   # Also show the times
+```
 
 ## Test Files
 
-- `benchmarks.zsh` - Core metrics
-- `comprehensive_performance_test.sh` - Full suite
-- `performance_test.sh` - Quick checks
+- `performance_test.zsh` - Measures how long things take and compares that with a limit
+- `startup_structure_test.zsh` - Checks what a start of Neovim loads, without a clock
 
-## Performance Standards
+The caches that keep other things fast are checked next to the tests of the code they
+belong to: `unit/config/zsh_startup_test.zsh` for the shell and
+`unit/scripts/tmux_utils_test.zsh` for the tmux status line.
 
-- **Neovim startup**: < 300ms
-- **Zsh init**: < 500ms
-- **Theme switch**: < 500ms
-- **Plugin load**: < 500ms
-- **Memory**: < 200MB
+## Limits
 
-## Running Tests
+| What is measured | Limit | Typical |
+| --- | --- | --- |
+| Neovim: start without a file | 225 ms | 75 ms |
+| Neovim: start with a Lua file | 300 ms | 120 ms |
+| Neovim: load six plugins that wait for their first use | 250 ms | 65 ms |
+| Neovim: most memory used with a Lua file open | 100 MB | 25 MB |
+| Zsh: start of an interactive shell with warm caches | 200 ms | 85 ms |
+| Theme switch, all applications | 750 ms | 250 ms |
+| tmux status line: all segments, nothing cached | 250 ms | 65 ms |
+| `fixy`, `scratchpad`, `tmux-utils` and `update.sh`: `--help` | 200 ms | 10-35 ms |
 
-```bash
-./test/runner.zsh --performance          # Quick performance check
-./test/performance/comprehensive_performance_test.sh  # Full benchmarks
-./test/runner.zsh --performance --baseline  # Compare with baseline
-```
+The typical values are from an Apple Silicon Mac that was busy with other work. A
+limit has to be far enough above them that a busy machine does not reach it, and low
+enough that a mistake such as a cache that is never used does.
 
-## Key Metrics
+At most eight plugins may load when Neovim starts without a file.
 
-### Neovim Startup (280ms on M1)
+## How Times Are Measured
 
-```
-Base Neovim:        20ms
-Core config:        30ms
-Plugin manager:     40ms
-LSP setup:          50ms
-Treesitter:         60ms
-Theme/UI:           40ms
-Keymaps:            20ms
-Autocommands:       20ms
-```
+Everything is measured six times. The first run fills the caches and does not count,
+and the middle one of the other five is compared with the limit. A command that
+fails, or a Neovim that did not load its whole configuration, is a failed test and
+not a fast one.
 
-### Optimizations Applied
+The runner starts these tests one at a time. The checks of Neovim are skipped where
+its plugins are not installed.
 
-- **Lazy loading**: Saved 500ms (was 900ms)
-- **Provider disable**: Saved 70ms
-- **Async clipboard**: Saved 30ms
-- **Compiled regex**: Saved 20ms
+## Adding a Test
 
-## Testing Best Practices
-
-### Accurate Measurements
+Use `assert_median_below` in `performance_test.zsh`:
 
 ```bash
-# Warm up caches first
-nvim --headless -c "qa!"
-# Then measure
-nvim --startuptime log.txt -c "qa!"
+test_my_script_is_fast() {
+  assert_median_below 200 ms elapsed run_script scripts/my-script --some-option
+}
 ```
 
-### Multiple Iterations
-
-Run 5-10 times and use median, not average (outliers skew results).
-
-### Power State Matters
-
-Tests on battery power are throttled - plug in for consistent results.
-
-## Common Issues
-
-**Debug mode affects timing**: Ensure `DEBUG`, `NVIM_DEBUG` unset.
-
-**Cold cache penalties**: First run always slower - warm up before measuring.
-
-**Background processes**: Close other apps for accurate results.
-
-## Regression Prevention
-
-- Baseline recorded in CI
-- 10% degradation triggers alert
-- Performance tracked over time
-- Every optimization documented
-
-Performance testing has prevented 12 major slowdowns from reaching users.
+Before choosing a limit, look at the times with `-v`. Then break the code on purpose,
+for example with a `sleep`, and check that the test fails.
