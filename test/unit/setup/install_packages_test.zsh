@@ -19,19 +19,16 @@ fake_full_brew() {
 # ── macOS packages ──────────────────────────────────────────────────────────
 
 test_mac_installs_the_tools_the_configs_need() {
-  local without tool
-  # With the lists from packages.json, and with the built-in ones
-  for without in none jq; do
-    new_sandbox "$without"
-    fake_full_brew git-delta gitleaks tree-sitter-cli fnm
-    fake starship
-    run_install_code macos full install_macos_packages
-    assert_equals "$RC" 0 "$OUT_END"
-    for tool in git-delta gitleaks tree-sitter-cli fnm; do
-      assert_contains "$(calls)" "brew install $tool"$'\n' "without $without"
-    done
-    assert_not_contains "$(calls)" "brew install tree-sitter"$'\n' "without $without"
+  local tool
+  new_sandbox
+  fake_full_brew git-delta gitleaks tree-sitter-cli fnm
+  fake starship
+  run_install_code macos full install_macos_packages
+  assert_equals "$RC" 0 "$OUT_END"
+  for tool in git-delta gitleaks tree-sitter-cli fnm; do
+    assert_contains "$(calls)" "brew install $tool"$'\n'
   done
+  assert_not_contains "$(calls)" "brew install tree-sitter"$'\n'
 }
 
 test_mac_core_mode_installs_the_git_pager() {
@@ -55,25 +52,95 @@ test_nothing_is_asked_per_package_when_all_are_installed() {
   assert_contains "$OUT" "openssl@3 already installed"
 }
 
-test_builtin_lists_match_packages_json() {
-  local without
-  local -A installs
-  for without in none jq; do
-    new_sandbox "$without"
-    fake_brew
-    fake starship
-    fake pip3
-    fake npm
-    fake go
-    fake gem
-    run_install_code macos full \
-      'install_macos_packages; setup_python; setup_node; setup_go_tools; setup_ruby_tools'
-    assert_equals "$RC" 0 "$OUT_END"
-    # Each run has a HOME of its own
-    installs[$without]="${"$(calls | grep install)"//$SB_HOME/~}"
+# Fakes for all of setup_macos and the language tools, with one package in each list.
+fake_mac_with_short_lists() {
+  local tool
+  for tool in xcode-select defaults killall starship pip3 npm go gem; do fake $tool; done
+  jq '.brew = (.brew | with_entries(.value = ["brew-" + .key]))
+    | .pip.optional = ["from-pip"] | .npm = ["from-npm"]
+    | .go = ["from-go"] | .gem = ["from-gem"]' \
+    "$DOTFILES_DIR/config/packages.json" >"$SB_REPO/config/packages.json"
+}
+
+test_every_list_in_packages_json_is_installed() {
+  local list
+  local -a installed=(
+    brew-{core,dev,lsp,formatters} "--cask brew-fonts" "--cask brew-gui" brew-extras
+  )
+  new_sandbox
+  fake_brew
+  fake_mac_with_short_lists
+  run_install_code macos full \
+    'setup_macos; setup_python; setup_node; setup_go_tools; setup_ruby_tools'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(calls | sed -n 's/^brew install //p')" "${(F)installed}"
+  for list in pip npm go gem; do
+    assert_match "$(calls)" "$list.* install .*from-$list"
   done
-  assert_contains "${installs[jq]}" "brew install --cask wezterm"
-  assert_equals "${installs[jq]}" "${installs[none]}"
+  assert_contains "$(calls)" "defaults write com.apple.finder AppleShowAllFiles -bool true"
+  assert_contains "$(calls)" "defaults write NSGlobalDomain KeyRepeat -int 2"
+}
+
+test_an_emptied_list_installs_nothing() {
+  new_sandbox
+  fake_brew
+  fake starship
+  fake npm
+  echo '{"brew": {"core": ["git"], "gui": []}, "npm": []}' >"$SB_REPO/config/packages.json"
+  run_install_code macos full 'install_macos_packages; setup_node'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(calls | grep install)" "brew install git"
+}
+
+test_mac_without_jq_gets_it_before_the_package_lists() {
+  new_sandbox jq
+  fake_mac_with_short_lists
+  fake brew "case \"\$*\" in
+    --prefix) echo /opt/homebrew ;;
+    list*) exit 1 ;;
+    'install jq') $(installs_tool jq) ;;
+  esac"
+  run_install_code macos full 'setup_macos; setup_go_tools'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(calls | grep '^brew install' | head -2)" \
+    $'brew install jq\nbrew install brew-core'
+  assert_contains "$(calls)" "go install from-go"
+}
+
+# An empty list would look like an install that succeeded.
+test_mac_stops_when_the_package_lists_cannot_be_read() {
+  local problem message
+  for problem message in jq "jq" json "packages.json"; do
+    new_sandbox $([[ $problem == jq ]] && echo jq)
+    fake_brew
+    fake_mac_with_short_lists
+    [[ $problem == json ]] && echo '{"brew": ' >"$SB_REPO/config/packages.json"
+    run_install_code macos full 'setup_macos; echo still-running'
+    assert_equals "$RC" 1 "$problem: $OUT_END"
+    assert_contains "$OUT_END" "$message" "$problem"
+    assert_not_contains "$OUT" "still-running" "$problem"
+    assert_not_contains "$(calls)" "brew-core" "$problem"
+  done
+}
+
+test_homebrew_that_cannot_be_downloaded_without_jq_is_explained() {
+  new_sandbox jq
+  run_install_code macos full 'setup_homebrew; echo still-running'
+  assert_equals "$RC" 1 "$OUT_END"
+  assert_contains "$OUT" "https://brew.sh"
+  assert_not_contains "$OUT" "still-running"
+  assert_not_contains "$(calls)" "curl"
+}
+
+test_force_brew_cancels_an_earlier_skip_brew() {
+  new_sandbox
+  fake xcode-select
+  fake_brew
+  install_command macos 'setup_shell() { :; }; create_symlinks() { :; }; main' \
+    --core --skip-brew --force-brew
+  in_sandbox "${reply[@]}"
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$(calls)" "brew install git"
 }
 
 # ── Failures ────────────────────────────────────────────────────────────────
@@ -100,7 +167,7 @@ test_failed_packages_are_explained_and_do_not_stop_the_rest() {
   assert_contains "$(calls)" "brew install go"$'\n'
   assert_contains "$(calls)" "brew install --cask app"
   assert_contains "$(calls)" "brew install figlet"
-  assert_contains "$(cat "$SB_HOME"/.dotfiles-setup-*.log)" "try again"
+  assert_contains "$(install_log)" "try again"
   assert_contains "$OUT" "Setup finished with failures (2): coreutils, font"
   assert_not_contains "$OUT" "Setup complete"
 }
@@ -187,6 +254,56 @@ test_work_mac_installs_packages_without_timeout() {
   assert_not_contains "$OUT" "installation failed"
 }
 
+# brew works out these two itself, and other programs would look for libraries there.
+test_work_mac_keeps_the_real_homebrew_directories() {
+  new_sandbox
+  make_work_machine
+  fake_brew
+  run_install_code macos full \
+    'setup_homebrew; print -r -- "[${HOMEBREW_PREFIX:-}${HOMEBREW_CELLAR:-}]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "[]"
+}
+
+test_work_mac_gets_pypy_beside_its_python() {
+  local pypy existing python3
+  # Whether PyPy is there before the run, and a python3 of the user
+  for pypy existing in no mine no none yes none; do
+    new_sandbox
+    make_work_machine
+    fake python3 'echo "Python 3.9.6"'
+    [[ $pypy == yes ]] && fake pypy3
+    fake brew "case \"\$*\" in
+      --prefix) echo /opt/homebrew ;;
+      'install pypy3') cp '$SANDBOX/bin/brew' '$SANDBOX/bin/pypy3' ;;
+    esac"
+    python3="$SB_HOME/.local/bin/python3"
+    mkdir -p "${python3:h}"
+    [[ $existing == mine ]] && echo mine >"$python3"
+    run_install_code macos full 'setup_python; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$OUT" "Python environment configured (PyPy)" "$pypy $existing"
+    assert_contains "$OUT" "failed=[]" "$pypy $existing"
+    # Scripts start `python3`, and not all of them run on PyPy
+    if [[ $existing == mine ]]; then
+      assert_equals "$(cat "$python3")" "mine" "the python3 of the user"
+    elif [[ -e "$python3" || -L "$python3" ]]; then
+      fail "python3 was replaced by PyPy, installed before: $pypy"
+    fi
+  done
+}
+
+test_work_mac_without_pypy_uses_the_system_python() {
+  new_sandbox
+  make_work_machine
+  fake python3 'echo "Python 3.9.6"'
+  fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; *) echo "Error: no"; exit 1 ;; esac'
+  run_install_code macos full 'setup_python; print -r -- "failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "Python environment configured (system)"
+  assert_contains "$OUT" "failed=[PyPy3]"
+}
+
 test_time_limit_is_applied_once_per_package() {
   local command
   for command in timeout gtimeout; do
@@ -267,24 +384,45 @@ test_python_is_built_from_the_configured_series() {
   assert_contains "$(calls)" "pyenv install -v 3.12.11"$'\n'"pyenv global 3.12.11"
 }
 
+test_python_build_can_be_skipped_with_a_key() {
+  local rest
+  zmodload zsh/zpty || { skip "zsh has no zpty module"; return; }
+  new_sandbox
+  fake_brew
+  fake pip3
+  fake python3 'echo "Python 3.9.1"'
+  fake_pyenv system 3.9.22
+  install_command macos 'detect_system; setup_python
+    read -t 1 -k 1 rest || rest=none
+    print -r -- "failed=[$FAILED_ITEMS] unread=$rest"' full
+  zpty terminal "sandbox_env ${(j: :)${(@qq)reply}}"
+  # The first key is pressed before the question comes up, so it is no answer to it. If it
+  # were taken for one, the second would still be unread at the end.
+  zpty -w -n terminal e
+  zpty -r terminal OUT "*within 5 seconds*"
+  zpty -w -n terminal k
+  while zpty -r terminal rest; do OUT+="$rest"; done
+  zpty -d terminal
+  assert_contains "$OUT" "failed=[] unread=none"
+  assert_not_contains "$(calls)" "pyenv install -v"
+  assert_contains "$(calls)" "pynvim" "the steps after the build"
+}
+
 # ── Language packages ───────────────────────────────────────────────────────
 
 test_language_packages_are_ones_the_formatter_can_use() {
-  local without
-  for without in none jq; do
-    new_sandbox "$without"
-    fake_brew
-    fake pip3
-    fake npm
-    run_install_code macos full 'setup_python; setup_node'
-    assert_equals "$RC" 0 "$OUT_END"
-    # sqlparse provides the `sqlformat` command; the package named sqlformat does not.
-    assert_contains "$(calls)" "pip3 install --user sqlparse" "without $without"
-    assert_not_contains "$(calls)" "pip3 install --user sqlformat" "without $without"
-    assert_not_contains "$(calls)" "xmlformatter" "without $without"
-    assert_contains "$(calls)" "npm install -g neovim" "without $without"
-    assert_not_contains "$(calls)" "lua-fmt" "without $without"
-  done
+  new_sandbox
+  fake_brew
+  fake pip3
+  fake npm
+  run_install_code macos full 'setup_python; setup_node'
+  assert_equals "$RC" 0 "$OUT_END"
+  # sqlparse provides the `sqlformat` command; the package named sqlformat does not.
+  assert_contains "$(calls)" "pip3 install --user sqlparse"
+  assert_not_contains "$(calls)" "pip3 install --user sqlformat"
+  assert_not_contains "$(calls)" "xmlformatter"
+  assert_contains "$(calls)" "npm install -g neovim"
+  assert_not_contains "$(calls)" "lua-fmt"
 }
 
 test_gem_commands_are_installed_on_path() {

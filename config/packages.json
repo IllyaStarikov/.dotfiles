@@ -1,5 +1,4 @@
 {
-  "$schema": "./schemas/packages.schema.json",
   "brew": {
     "core": [
       "git",
@@ -15,7 +14,6 @@
       "bat",
       "eza",
       "fzf",
-      "zoxide",
       "gh",
       "jq",
       "tree",
@@ -175,9 +173,6 @@
     "git-delta"
   ],
   "pip": {
-    "required": [
-      "pynvim>=0.6.0"
-    ],
     "optional": [
       "black",
       "ruff",

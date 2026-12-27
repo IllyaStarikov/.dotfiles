@@ -1,5 +1,4 @@
 {
-  "$schema": "./schemas/urls.schema.json",
   "_comment": "Installer URLs. The flat string form (.installers.<name>) is the canonical URL — pinned to a specific commit/tag where possible. The matching .installers.<name>_sha256 sibling holds the sha256 of the script at that URL, OR is null for rolling-CDN endpoints (Rust, Starship) whose content is dynamically rendered upstream and cannot be hash-pinned reliably. The L7 helper at src/lib/installer.zsh reads both and either verifies before exec or falls back to TLS-min only.",
   "installers": {
     "homebrew": "https://raw.githubusercontent.com/Homebrew/install/5753984d1eb214c40e86489416be2d38972f836a/install.sh",
@@ -10,7 +9,7 @@
     "rust_sha256": null
   },
   "releases": {
-    "_comment": "Binaries for Linux: Neovim if the packaged one is older than .minimum, gitleaks if the packaged one lacks the command that the pre-commit hook runs, and fnm. The URLs and sha256 digests (published on the GitHub release page) of a tool change together.",
+    "_comment": "Binaries for Linux: Neovim if the packaged one is older than .minimum, gitleaks if the packaged one lacks the command that the pre-commit hook runs, fnm, and lazygit on Debian and Ubuntu, which package an old one or none. The URLs and sha256 digests (published on the GitHub release page) of a tool change together.",
     "neovim": {
       "minimum": "0.12",
       "version": "v0.13.0",
@@ -30,10 +29,15 @@
       "linux_x86_64_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",
       "linux_arm64": "https://github.com/Schniz/fnm/releases/download/v1.39.0/fnm-arm64.zip",
       "linux_arm64_sha256": "4eaff58b2c5bf30d0934027572dd0b5bbb60d2a1af309230b53662d4b1d45599"
+    },
+    "lazygit": {
+      "linux_x86_64": "https://github.com/jesseduffield/lazygit/releases/download/v0.68.0/lazygit_0.68.0_linux_x86_64.tar.gz",
+      "linux_x86_64_sha256": "a6d8b2b1e193f5a51cd69d7f33009d38842e57740a38099deb0a2865cd7c58a4",
+      "linux_arm64": "https://github.com/jesseduffield/lazygit/releases/download/v0.68.0/lazygit_0.68.0_linux_arm64.tar.gz",
+      "linux_arm64_sha256": "13b33efd07da18bb72728c794aafbcd5a5f6dd21ad427a235e4edf161660ccce"
     }
   },
   "apis": {
-    "lazygit_releases": "https://api.github.com/repos/jesseduffield/lazygit/releases/latest",
     "zenquotes": "https://zenquotes.io/api/random",
     "advice_slip": "https://api.adviceslip.com/advice"
   },
@@ -42,7 +46,6 @@
     "wezterm_apt_repo": "https://apt.fury.io/wez/"
   },
   "documentation": {
-    "dotfiles_manual_setup": "https://github.com/IllyaStarikov/.dotfiles#manual-setup",
     "wezterm_linux_install": "https://wezfurlong.org/wezterm/install/linux.html"
   }
 }

@@ -64,20 +64,38 @@ test_upstream_names_are_left_alone() {
   assert_empty "$links"
 }
 
-test_builtin_linux_lists_match_packages_json() {
-  local manager without
-  local -A installs
-  for manager in apt dnf pacman; do
-    for without in none jq; do
-      new_sandbox "$without"
-      fake_linux_tools
-      fake_nvim 0.13.0
-      run_install_code $manager core install_linux_packages
-      assert_equals "$RC" 0 "$OUT_END"
-      installs[$without]="$(calls | grep '^sudo')"
-    done
-    assert_contains "${installs[jq]}" "ripgrep" "$manager"
-    assert_equals "${installs[jq]}" "${installs[none]}" "$manager"
+test_linux_without_jq_gets_it_before_the_package_lists() {
+  local manager install
+  local -a installs expected
+  for manager install in \
+    apt 'apt-get install -y' dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do
+    new_sandbox jq
+    fake_linux_tools
+    fake_nvim 0.13.0
+    fake sudo "case \"\$*\" in '$install jq') $(installs_tool jq) ;; esac"
+    run_install_code $manager core install_linux_packages
+    assert_equals "$RC" 0 "$manager: $OUT_END"
+    installs=("${(@f)$(calls | sed -n "s/^sudo $install //p")}")
+    expected=(
+      jq
+      "$(jq -r --arg list $manager '.[$list] | join(" ")' "$DOTFILES_DIR/config/packages.json")"
+      git-delta
+    )
+    assert_equals "${(F)installs}" "${(F)expected}" "$manager"
+  done
+}
+
+# An empty list would look like an install that succeeded.
+test_linux_stops_when_the_package_lists_cannot_be_read() {
+  local problem message
+  for problem message in jq "jq" json "packages.json"; do
+    new_sandbox $([[ $problem == jq ]] && echo jq)
+    fake_linux_tools
+    [[ $problem == json ]] && echo '{"apt": ' >"$SB_REPO/config/packages.json"
+    run_install_code apt core 'install_linux_packages; echo still-running'
+    assert_equals "$RC" 1 "$problem: $OUT_END"
+    assert_contains "$OUT_END" "$message" "$problem"
+    assert_not_contains "$OUT" "still-running" "$problem"
   done
 }
 
@@ -159,7 +177,7 @@ ${3:-exit 0}" >"$stage/$1"
 
 test_every_release_has_a_download_and_a_digest_per_architecture() {
   local name arch url
-  for name in neovim gitleaks fnm; do
+  for name in neovim gitleaks fnm lazygit; do
     for arch in x86_64 arm64; do
       url="$(jq -r ".releases.$name.linux_$arch" "$DOTFILES_DIR/config/urls.json")"
       assert_match "$url" '^https://github\.com/.*/releases/download/v[0-9.]+/' "$name $arch"
@@ -219,6 +237,48 @@ test_unusable_gitleaks_release_is_a_warning() {
     assert_equals "$RC" 0 "$problem: $OUT_END"
     assert_contains "$OUT" "failed=[gitleaks]" "$problem"
     [[ ! -e "$SB_HOME/.local/bin/gitleaks" ]] || fail "$problem: installed an unusable release"
+  done
+}
+
+# ── lazygit ─────────────────────────────────────────────────────────────────
+
+test_debian_gets_lazygit_from_its_verified_release() {
+  local digest machine asset
+  for digest machine asset in \
+    right x86_64 linux_x86_64 right aarch64 linux_arm64 wrong x86_64 linux_x86_64; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    rm "$SANDBOX/bin/lazygit"
+    fake uname "echo $machine"
+    serve_binary lazygit tar.gz
+    [[ $digest == right ]] || cp "$DOTFILES_DIR/config/urls.json" "$SB_REPO/config/urls.json"
+    run_install_code apt core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$(calls)" "_$asset.tar.gz"
+    if [[ $digest == right ]]; then
+      assert_file_executable "$SB_HOME/.local/bin/lazygit"
+      assert_contains "$OUT" "failed=[]"
+    else
+      [[ ! -e "$SB_HOME/.local/bin/lazygit" ]] || fail "installed a release with a wrong digest"
+      assert_not_contains "$(calls)" "release-lazygit"
+      assert_contains "$OUT" "failed=[lazygit]"
+    fi
+    assert_not_contains "$(calls)" "sudo install" "a download was installed as root"
+  done
+}
+
+test_other_distributions_package_lazygit() {
+  local manager install
+  for manager install in dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    rm "$SANDBOX/bin/lazygit"
+    run_install_code $manager core install_linux_packages
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$(calls)" "sudo $install lazygit"
+    assert_not_contains "$(calls)" "copr" "a third-party repository was added"
   done
 }
 

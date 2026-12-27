@@ -1,343 +1,53 @@
 #!/usr/bin/env zsh
-# Installation Tests: Setup Script Validation
 # TEST_SIZE: medium
-# Tests that setup scripts work correctly and install everything properly
+# The setup scripts as a user meets them: each one can be started by its path, symlinks.sh can
+# show what it would do, and programs find their settings through the links. Whole runs of
+# install.sh are in setup_workflow_test.zsh, and its steps in test/unit/setup/.
 
 source "${0:A:h:h}/lib/install_sandbox.zsh"
-source "$TEST_DIR/lib/framework.zsh"
 
-# This file executes setup scripts, which work on $HOME.
-export HOME="$TEST_TMP_DIR/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
-export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"
-mkdir -p "$HOME"
-
-# Test setup script exists and is executable
-test_setup_script_exists() {
-  log "TRACE" "Checking setup script existence and permissions"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Looking for setup scripts in: $DOTFILES_DIR/src/setup/"
-
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-
-  if [[ ! -f "$setup_script" ]]; then
-    log "ERROR" "Setup script not found at: $setup_script"
-    return 1
-  fi
-
-  if [[ ! -x "$setup_script" ]]; then
-    log "ERROR" "Setup script is not executable: $setup_script"
-    log "DEBUG" "Current permissions: $(ls -l "$setup_script")"
-    return 1
-  fi
-
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Setup script found and executable"
-  return 0
-}
-
-# Test symlinks script
-test_symlinks_script() {
-  log "TRACE" "Testing symlinks.sh script"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking symlinks script functionality"
-
-  local symlinks_script="$DOTFILES_DIR/src/setup/symlinks.sh"
-
-  if [[ ! -f "$symlinks_script" ]]; then
-    log "ERROR" "Symlinks script not found: $symlinks_script"
-    return 1
-  fi
-
-  # Check syntax
-  if ! zsh -n "$symlinks_script" 2>/dev/null; then
-    log "ERROR" "Syntax error in symlinks script"
-    [[ $VERBOSE -ge 1 ]] && zsh -n "$symlinks_script" 2>&1 | while read -r line; do
-      log "DEBUG" "  $line"
-    done
-    return 1
-  fi
-
-  # Test dry-run capability
-  local dry_run_output
-  if ! dry_run_output=$("$symlinks_script" --dry-run 2>&1); then
-    log "ERROR" "Symlinks script dry-run failed: $dry_run_output"
-    return 1
-  fi
-
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Symlinks script validated"
-  return 0
-}
-
-# Test platform detection in install.sh (mac.sh/linux.sh were merged into install.sh)
-test_platform_setup_scripts() {
-  log "TRACE" "Testing platform detection in install.sh"
-
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-
-  if [[ ! -f "$setup_script" ]]; then
-    log "ERROR" "install.sh not found"
-    return 1
-  fi
-
-  # Verify install.sh handles both platforms
-  if grep -q "setup_macos\|darwin" "$setup_script" && grep -q "setup_linux\|linux-gnu" "$setup_script"; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "install.sh handles both macOS and Linux"
-  else
-    log "ERROR" "install.sh missing platform detection"
-    return 1
-  fi
-
-  return 0
-}
-
-# Test that setup would create necessary directories
-test_setup_creates_directories() {
-  log "TRACE" "Testing directory creation logic"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Verifying setup creates required directories"
-
-  # Directories that should be created
-  local required_dirs=(
-    "\$HOME/.config"
-    "\$HOME/.local/bin"
-    "\$HOME/.local/share"
-    "\$HOME/.cache"
-  )
-
-  # Check if setup script references these
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-  if [[ -f "$setup_script" ]]; then
-    for dir in "${required_dirs[@]}"; do
-      if grep -q "mkdir.*$(echo "$dir" | sed 's/\$HOME//')" "$setup_script" 2>/dev/null; then
-        [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setup creates: $dir"
-      else
-        log "WARNING" "Setup might not create: $dir"
-      fi
-    done
-  fi
-
-  return 0
-}
-
-# Test homebrew installation detection
-test_homebrew_detection() {
-  log "TRACE" "Testing Homebrew detection in setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if setup handles Homebrew properly"
-
-  if [[ "$(uname)" != "Darwin" ]]; then
-    log "INFO" "Skipping Homebrew test on non-macOS"
-    return 77 # Skip
-  fi
-
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-
-  # Check for Homebrew handling in install.sh
-  if grep -q "setup_homebrew\|brew install" "$setup_script" 2>/dev/null; then
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "install.sh handles Homebrew"
-
-    if grep -q "install.*Homebrew\|Homebrew/install" "$setup_script" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Setup can install Homebrew"
-    else
-      log "WARNING" "Setup might not install Homebrew if missing"
-    fi
-  else
-    log "ERROR" "install.sh doesn't handle Homebrew"
-    return 1
-  fi
-
-  return 0
-}
-
-# Test Git configuration setup
-test_git_setup() {
-  log "TRACE" "Testing Git configuration setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if setup configures Git properly"
-
-  local gitconfig="$DOTFILES_DIR/src/git/gitconfig"
-
-  if [[ ! -f "$gitconfig" ]]; then
-    log "ERROR" "Git config template not found: $gitconfig"
-    return 1
-  fi
-
-  # Check for essential Git settings
-  local essential_settings=(
-    "core.editor"
-    "user.name"
-    "user.email"
-  )
-
-  for setting in "${essential_settings[@]}"; do
-    if grep -q "$setting" "$gitconfig" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Git config includes: $setting"
-    else
-      log "WARNING" "Git config missing: $setting"
-    fi
+test_every_setup_script_can_be_started() {
+  local script before
+  new_sandbox
+  before="$(tree_listing "$SB_HOME")"
+  for script in install.sh symlinks.sh uninstall.sh update.sh; do
+    in_sandbox "$SB_REPO/src/setup/$script" --help
+    assert_equals "$RC" 0 "$script: $OUT_END"
+    assert_match "$OUT" "(USAGE|Usage):" "$script"
   done
-
-  return 0
+  # The one for a new Linux system has no help of its own and passes the option on
+  in_sandbox "$SB_REPO/src/setup/bootstrap.sh" --help
+  assert_equals "$RC" 0 "bootstrap.sh: $OUT_END"
+  assert_contains "$OUT" "install.sh [OPTIONS]" "bootstrap.sh"
+  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
 }
 
-# Test Neovim plugin manager installation
-test_neovim_plugin_manager_setup() {
-  log "TRACE" "Testing Neovim plugin manager setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for lazy.nvim installation logic"
-
-  local nvim_init="$DOTFILES_DIR/src/neovim/init.lua"
-
-  if [[ ! -f "$nvim_init" ]]; then
-    log "ERROR" "Neovim init.lua not found"
-    return 1
-  fi
-
-  # Check for lazy.nvim bootstrap
-  if grep -q "lazy.nvim\|lazypath" "$nvim_init" 2>/dev/null; then
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Neovim config includes lazy.nvim setup"
-
-    # Check for auto-installation
-    if grep -q "git clone.*lazy.nvim" "$nvim_init" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Lazy.nvim auto-installation found"
-    else
-      log "WARNING" "Lazy.nvim might not auto-install"
-    fi
-  else
-    log "ERROR" "No plugin manager setup found in Neovim config"
-    return 1
-  fi
-
-  return 0
+test_symlinks_dry_run_only_shows_the_links() {
+  local before
+  new_sandbox
+  before="$(tree_listing "$SB_HOME")"
+  in_sandbox "$SB_REPO/src/setup/symlinks.sh" --dry-run
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "$SB_HOME/.zshrc"
+  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
 }
 
-# Test shell plugin manager setup
-test_shell_plugin_manager() {
-  log "TRACE" "Testing shell plugin manager setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for Zinit or other plugin managers"
-
-  local zshrc="$DOTFILES_DIR/src/zsh/zshrc"
-
-  if [[ ! -f "$zshrc" ]]; then
-    log "ERROR" "Zsh config not found"
-    return 1
-  fi
-
-  # Check for Zinit
-  if grep -q "zinit" "$zshrc" 2>/dev/null; then
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Zsh uses Zinit plugin manager"
-
-    # Check for auto-installation
-    if grep -q "git clone.*zinit" "$zshrc" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Zinit auto-installation found"
-    fi
-  else
-    log "INFO" "No Zsh plugin manager found (might be intentional)"
-  fi
-
-  return 0
-}
-
-# Test dependency verification
-test_dependency_checks() {
-  log "TRACE" "Testing dependency verification in setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if setup verifies dependencies"
-
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-
-  if [[ ! -f "$setup_script" ]]; then
-    return 1
-  fi
-
-  # Check for command existence checks
-  local commands_to_check=(
-    "git"
-    "curl"
-    "wget"
-  )
-
-  for cmd in "${commands_to_check[@]}"; do
-    if grep -q "command -v $cmd\|which $cmd\|type $cmd" "$setup_script" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setup checks for: $cmd"
-    else
-      log "WARNING" "Setup might not check for: $cmd"
-    fi
+test_git_finds_its_settings_through_the_links() {
+  local setting
+  new_sandbox
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  rm "$SANDBOX/bin/git"
+  ln -s "$(whence -p git)" "$SANDBOX/tools/git"
+  for setting in user.name user.email core.editor; do
+    in_sandbox git config --global --get "$setting"
+    assert_equals "$RC" 0 "git has no $setting"
+    assert_not_empty "$OUT" "$setting"
   done
-
-  return 0
+  # Paths in the settings lead to other links
+  in_sandbox git config --global --type=path --get core.excludesFile
+  assert_file_exists "$OUT" "core.excludesFile"
 }
 
-# Test idempotency - setup can be run multiple times
-test_setup_idempotency() {
-  log "TRACE" "Testing setup script idempotency"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if setup can be run multiple times safely"
-
-  local symlinks_script="$DOTFILES_DIR/src/setup/symlinks.sh"
-
-  if [[ -f "$symlinks_script" ]]; then
-    # Check for backup functionality
-    if grep -q "backup\|.bak\|.old" "$symlinks_script" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Setup creates backups (idempotent)"
-    else
-      log "WARNING" "Setup might not be idempotent (no backup logic found)"
-    fi
-
-    # Check for force flag
-    if grep -q "force\|-f" "$symlinks_script" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setup supports force flag"
-    fi
-  fi
-
-  return 0
-}
-
-# Test error handling in setup
-test_setup_error_handling() {
-  log "TRACE" "Testing error handling in setup scripts"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for proper error handling"
-
-  local errors=0
-
-  for setup_file in "$DOTFILES_DIR"/src/setup/*.sh; do
-    [[ -f "$setup_file" ]] || continue
-
-    local basename=$(basename "$setup_file")
-
-    # Check for set -e or error handling
-    if grep -q "set -e\|set -o errexit\|\|\| exit\|\|\| return" "$setup_file" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "$basename has error handling"
-    else
-      log "WARNING" "$basename might lack error handling"
-      ((errors++))
-    fi
-  done
-
-  [[ $errors -eq 0 ]] && return 0
-  return 0 # Warning only, not a failure
-}
-
-# Test logging in setup scripts
-test_setup_logging() {
-  log "TRACE" "Testing logging capabilities in setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if setup provides adequate logging"
-
-  local setup_script="$DOTFILES_DIR/src/setup/install.sh"
-
-  if [[ -f "$setup_script" ]]; then
-    # Check for echo/printf statements
-    local log_count=$(grep -c "echo\|printf\|log" "$setup_script" 2>/dev/null || echo 0)
-
-    if [[ $log_count -gt 5 ]]; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Setup has logging ($log_count log statements)"
-    else
-      log "WARNING" "Setup has minimal logging ($log_count statements)"
-    fi
-
-    # Check for verbose mode
-    if grep -q "verbose\|VERBOSE\|-v" "$setup_script" 2>/dev/null; then
-      [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Setup supports verbose mode"
-    fi
-  fi
-
-  return 0
-}
-
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
 run_test_functions
 run_tests

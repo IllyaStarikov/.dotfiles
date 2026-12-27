@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# setup.sh - Unified dotfiles installation and configuration script
+# install.sh - Unified dotfiles installation and configuration script
 #
 # DESCRIPTION:
 #   Complete development environment setup for macOS and Linux. Installs packages,
@@ -8,11 +8,11 @@
 #   https://google.github.io/styleguide/shellguide.html
 #
 # USAGE:
-#   ./setup.sh [MODE] [OPTIONS]
+#   ./install.sh [MODE] [OPTIONS]
 #
-#   ./setup.sh                # Full installation (interactive)
-#   ./setup.sh --core        # Core packages only
-#   ./setup.sh --symlinks    # Create symlinks only
+#   ./install.sh              # Full installation (interactive)
+#   ./install.sh --core       # Core packages only
+#   ./install.sh --symlinks   # Create symlinks only
 #
 # MODES:
 #   full      - Complete setup with all packages and configurations (default)
@@ -23,7 +23,7 @@
 #   --skip-brew   - Skip Homebrew package installation
 #   --force-brew  - Cancel an earlier --skip-brew
 #   --dry-run     - With --symlinks: show the links without creating them
-#   --verbose     - Show detailed output
+#   --verbose     - Trace every command
 #   --help        - Display this help message
 #
 # PLATFORMS:
@@ -31,14 +31,16 @@
 #   Linux: Ubuntu, Debian, Fedora, Arch
 #
 # EXAMPLES:
-#   ./setup.sh                     # Full interactive setup
-#   ./setup.sh --core             # Quick essential setup
-#   ./setup.sh --symlinks         # Update symlinks after changes
-#   VERBOSE=true ./setup.sh       # Debug mode with detailed output
+#   ./install.sh                  # Full interactive setup
+#   ./install.sh --core           # Quick essential setup
+#   ./install.sh --symlinks       # Update symlinks after changes
+#   ./install.sh --verbose        # Full setup that shows every command
 #
 # FILES:
-#   Log: ~/.dotfiles-setup-YYYYMMDD_HHMMSS.log
-#   Backup: ~/.dotfiles-backup/ (if files exist)
+#   Packages: config/packages.json
+#   Log: ~/.local/state/dotfiles/setup-YYYYMMDD_HHMMSS.log, or below $XDG_STATE_HOME.
+#        The last ten are kept
+#   Backup: ~/.dotfiles.backups/<timestamp>/ (if files exist)
 #
 
 set -euo pipefail
@@ -62,7 +64,6 @@ export HOMEBREW_NO_ASK=1
 # Command line argument defaults
 # Initialize early to prevent undefined variable errors in strict mode
 INSTALL_MODE="full" # full, core, symlinks
-VERBOSE="${VERBOSE:-false}"
 SKIP_BREW_PACKAGES=""
 DRY_RUN=false
 
@@ -90,7 +91,6 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --verbose)
-      VERBOSE=true
       set -x
       shift
       ;;
@@ -135,7 +135,14 @@ fi
 if [[ "$DRY_RUN" == true ]]; then
   readonly LOG_FILE=/dev/null
 else
-  readonly LOG_FILE="$HOME/.dotfiles-setup-$(date +%Y%m%d_%H%M%S).log"
+  readonly LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+  readonly LOG_FILE="$LOG_DIR/setup-$(date +%Y%m%d_%H%M%S).log"
+  mkdir -p "$LOG_DIR"
+  # Keep ten logs with this one. Their names sort by age.
+  old_logs=("$LOG_DIR"/setup-*.log(NOn[10,-1]))
+  if (( ${#old_logs} > 0 )); then
+    rm -f -- "${old_logs[@]}"
+  fi
 fi
 
 # Logging utilities
@@ -208,6 +215,28 @@ run_logged() {
   done
   LAST_ERROR="${error:-${LAST_ERROR:-exit status $rc}}"
   return $rc
+}
+
+# Make sure that the package lists in config/packages.json can be read, or stop: without them
+# nothing would be installed, and that would look like success. jq reads them, and neither
+# Linux nor macOS before 15 comes with it.
+# Usage: require_package_lists <command that installs jq>...
+require_package_lists() {
+  local lists="$DOTFILES_DIR/config/packages.json"
+  if ! command -v jq &>/dev/null; then
+    info "Installing jq to read the package lists..."
+    "$@" || true
+    rehash
+  fi
+  if ! command -v jq &>/dev/null; then
+    info "To only link the dotfiles, run: $SCRIPT_DIR/install.sh --symlinks"
+    error "The package lists cannot be read without jq. Install it, then run this script again"
+    exit 1
+  fi
+  if ! jq empty "$lists" 2>/dev/null; then
+    error "The package lists cannot be read: $lists is missing or not valid JSON"
+    exit 1
+  fi
 }
 
 # Install Homebrew packages one at a time, so that one failure does not stop the rest.
@@ -364,6 +393,11 @@ setup_homebrew() {
 
   if ! command -v brew &>/dev/null; then
     info "Installing Homebrew..."
+    # jq looks up the address and the checksum of its installer
+    if ! command -v jq &>/dev/null; then
+      error "This macOS has no jq. Install Homebrew from https://brew.sh, then run this again"
+      exit 1
+    fi
     lib_load installer
     installer_run homebrew /bin/bash || die 1 "Homebrew installer failed (sha256 mismatch or network error)"
 
@@ -402,15 +436,6 @@ setup_homebrew() {
     else
       success "Homebrew directory permissions are correct."
     fi
-  fi
-
-  # Apply corporate environment workarounds to prevent conflicts
-  # Corporate networks often redirect Homebrew to non-standard paths like /usr/local/Homebrew
-  # Reference: https://docs.brew.sh/Installation for standard paths
-  # Use parameter expansion to prevent "unbound variable" errors in strict mode
-  if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
-    export HOMEBREW_PREFIX="/usr/local/Homebrew"
-    export HOMEBREW_CELLAR="/usr/local/Homebrew/Cellar"
   fi
 
   # Update Homebrew (with timeout for work machines)
@@ -456,58 +481,21 @@ install_macos_packages() {
   # Check if we should skip Homebrew packages
   if [[ "$SKIP_BREW_PACKAGES" == "true" ]]; then
     warning "Skipping Homebrew package installation (--skip-brew flag set)"
-    info "You can manually install packages later or use --force-brew to override"
+    info "To install them later, run this script again without --skip-brew"
     return 0
   fi
 
   progress "Installing packages via Homebrew..."
 
-  # Load packages from config/packages.json if available, fallback to hardcoded
   local -a core_packages dev_packages lsp_packages formatter_packages
-
-  if has_config "packages.json" 2>/dev/null; then
-    info "Loading package lists from config/packages.json..."
-    load_config_array core_packages "packages.json" ".brew.core"
-    load_config_array dev_packages "packages.json" ".brew.dev"
-    load_config_array lsp_packages "packages.json" ".brew.lsp"
-    load_config_array formatter_packages "packages.json" ".brew.formatters"
-  fi
-
-  # Fallback to hardcoded if config loading failed or returned empty
-  if [[ ${#core_packages[@]} -eq 0 ]]; then
-    core_packages=(
-      "git" "git-extras" "git-lfs" "neovim" "vim" "tmux" "tmuxinator"
-      "starship" "ripgrep" "fd" "bat" "eza" "fzf" "zoxide"
-      "gh" "jq" "tree" "htop" "ranger" "wget" "curl" "gnupg" "pinentry-mac"
-      "colordiff" "coreutils" "readline" "ncurses" "sqlite" "openssl@3"
-      "ca-certificates" "lua" "luajit" "luarocks" "git-delta" "gitleaks"
-    )
-  fi
-
-  if [[ ${#dev_packages[@]} -eq 0 ]]; then
-    dev_packages=(
-      "pyenv" "pyenv-virtualenv" "ruby" "rust" "rustup" "go"
-      "openjdk" "julia" "cmake" "ninja" "llvm" "gcc" "colima" "lima"
-      "cloc" "ctags" "dos2unix" "git-filter-repo" "git-quick-stats"
-      "gnu-sed" "texlab" "tree-sitter-cli" "telnet" "unbound"
-      "automake" "autoconf" "libtool" "pkgconf" "lazygit" "fnm"
-    )
-  fi
-
-  if [[ ${#lsp_packages[@]} -eq 0 ]]; then
-    lsp_packages=(
-      "lua-language-server" "typescript-language-server" "rust-analyzer"
-      "gopls" "pyright"
-    )
-  fi
-
-  if [[ ${#formatter_packages[@]} -eq 0 ]]; then
-    formatter_packages=(
-      "prettier" "shfmt" "stylua" "clang-format" "astyle" "swiftformat"
-      "taplo" "shellcheck" "yamllint" "xmlstarlet" "perl" "perltidy"
-      "latexindent" "pgformatter" "nasm"
-    )
-  fi
+  local -a font_packages gui_packages extra_packages
+  load_config_array core_packages "packages.json" ".brew.core"
+  load_config_array dev_packages "packages.json" ".brew.dev"
+  load_config_array lsp_packages "packages.json" ".brew.lsp"
+  load_config_array formatter_packages "packages.json" ".brew.formatters"
+  load_config_array font_packages "packages.json" ".brew.fonts"
+  load_config_array gui_packages "packages.json" ".brew.gui"
+  load_config_array extra_packages "packages.json" ".brew.extras"
 
   # On a work machine, proxies and firewalls can make a download hang. The limit covers a
   # package and all its dependencies.
@@ -524,29 +512,6 @@ install_macos_packages() {
   install_brew_packages formula 0 "${lsp_packages[@]}"
   info "Installing code formatters and linters..."
   install_brew_packages formula 0 "${formatter_packages[@]}"
-
-  # Load fonts, GUI apps, and extras from config if available
-  local -a font_packages gui_packages extra_packages
-
-  if has_config "packages.json" 2>/dev/null; then
-    load_config_array font_packages "packages.json" ".brew.fonts"
-    load_config_array gui_packages "packages.json" ".brew.gui"
-    load_config_array extra_packages "packages.json" ".brew.extras"
-  fi
-
-  # Fallback to hardcoded if config loading failed
-  if [[ ${#font_packages[@]} -eq 0 ]]; then
-    font_packages=("font-jetbrains-mono-nerd-font" "font-hack-nerd-font" "font-ibm-plex-mono")
-  fi
-  if [[ ${#gui_packages[@]} -eq 0 ]]; then
-    gui_packages=("wezterm" "raycast" "amethyst")
-  fi
-  if [[ ${#extra_packages[@]} -eq 0 ]]; then
-    extra_packages=(
-      "cmatrix" "cowsay" "figlet" "fastfetch"
-      "ffmpeg" "imagemagick" "yt-dlp" "tesseract"
-    )
-  fi
 
   info "Installing Nerd Fonts..."
   install_brew_packages cask 0 "${font_packages[@]}"
@@ -580,43 +545,28 @@ install_macos_packages() {
 setup_macos() {
   setup_macos_xcode
   setup_homebrew
+  require_package_lists run_logged brew install jq
   install_macos_packages
 
   # macOS specific settings
   if [[ "$INSTALL_MODE" == "full" ]]; then
     progress "Applying macOS settings..."
 
-    # Apply settings from config if available, otherwise use hardcoded defaults
-    if has_config "macos-defaults.json" 2>/dev/null && command -v jq &>/dev/null; then
-      info "Loading macOS defaults from config/macos-defaults.json..."
-      local config_file="${DOTFILES_DIR}/config/macos-defaults.json"
+    local config_file="${DOTFILES_DIR}/config/macos-defaults.json"
+    local domain key value_type value
+    for domain in $(jq -r 'keys[]' "$config_file"); do
+      for key in $(jq -r ".\"$domain\" | keys[]" "$config_file"); do
+        value_type=$(jq -r ".\"$domain\".\"$key\".type" "$config_file")
+        value=$(jq -r ".\"$domain\".\"$key\".value" "$config_file")
 
-      # Process each domain in the config
-      for domain in $(jq -r 'keys[]' "$config_file" 2>/dev/null | grep -v '^\$'); do
-        for key in $(jq -r ".\"$domain\" | keys[]" "$config_file" 2>/dev/null); do
-          local value_type=$(jq -r ".\"$domain\".\"$key\".type" "$config_file" 2>/dev/null)
-          local value=$(jq -r ".\"$domain\".\"$key\".value" "$config_file" 2>/dev/null)
-
-          case "$value_type" in
-            int) defaults write "$domain" "$key" -int "$value" ;;
-            bool) defaults write "$domain" "$key" -bool "$value" ;;
-            string) defaults write "$domain" "$key" -string "$value" ;;
-            float) defaults write "$domain" "$key" -float "$value" ;;
-          esac || warning "Could not set $domain $key"
-        done
+        case "$value_type" in
+          int) defaults write "$domain" "$key" -int "$value" ;;
+          bool) defaults write "$domain" "$key" -bool "$value" ;;
+          string) defaults write "$domain" "$key" -string "$value" ;;
+          float) defaults write "$domain" "$key" -float "$value" ;;
+        esac || warning "Could not set $domain $key"
       done
-    else
-      # Fallback to hardcoded defaults
-      # Keyboard repeat rate
-      defaults write NSGlobalDomain KeyRepeat -int 2
-      defaults write NSGlobalDomain InitialKeyRepeat -int 15
-
-      # Show hidden files
-      defaults write com.apple.finder AppleShowAllFiles -bool true
-
-      # Disable press-and-hold for keys
-      defaults write NSGlobalDomain ApplePressAndHoldEnabled -bool false
-    fi
+    done
 
     killall Finder || true
     success "macOS settings applied"
@@ -805,47 +755,10 @@ install_linux_packages() {
     *) warning "Cannot update unknown package manager" ;;
   esac || warning "Could not update the package lists, continuing"
 
-  # Core packages (varies by distro) - load from config if available
-  local -a packages
-
-  if has_config "packages.json" 2>/dev/null; then
-    info "Loading package lists from config/packages.json..."
-    case "$PKG_MANAGER" in
-      apt) load_config_array packages "packages.json" ".apt" ;;
-      dnf | yum) load_config_array packages "packages.json" ".dnf" ;;
-      pacman) load_config_array packages "packages.json" ".pacman" ;;
-    esac
-  fi
-
-  # Fallback to hardcoded if config loading failed or returned empty
-  if [[ ${#packages[@]} -eq 0 ]]; then
-    case "$PKG_MANAGER" in
-      apt)
-        packages=(
-          "build-essential" "git" "curl" "wget" "tmux" "neovim" "ripgrep"
-          "fd-find" "bat" "fzf" "jq" "tree" "gnupg" "unzip" "python3-pip"
-          "python3-venv" "cargo"
-        )
-        ;;
-      dnf | yum)
-        packages=(
-          "gcc" "gcc-c++" "make" "git" "curl" "wget" "tmux" "neovim"
-          "ripgrep" "fd-find" "bat" "fzf" "jq" "tree" "gnupg2" "unzip"
-          "python3-pip"
-        )
-        ;;
-      pacman)
-        packages=(
-          "base-devel" "git" "curl" "wget" "tmux" "neovim" "ripgrep" "fd"
-          "bat" "fzf" "jq" "tree" "gnupg" "unzip" "python-pip" "gitleaks"
-        )
-        ;;
-      *)
-        warning "Unknown package manager: $PKG_MANAGER"
-        return 1
-        ;;
-    esac
-  fi
+  require_package_lists linux_install jq
+  local -a packages optional_packages
+  load_config_array packages "packages.json" ".$PKG_MANAGER"
+  load_config_array optional_packages "packages.json" ".linux_optional"
 
   # Install packages
   if [[ ${#packages[@]} -gt 0 ]]; then
@@ -856,11 +769,6 @@ install_linux_packages() {
 
   # Not every supported release has these. One unknown name fails the whole transaction,
   # so each gets its own.
-  local -a optional_packages
-  load_config_array optional_packages "packages.json" ".linux_optional"
-  if [[ ${#optional_packages[@]} -eq 0 ]]; then
-    optional_packages=("git-delta")
-  fi
   local pkg
   for pkg in "${optional_packages[@]}"; do
     linux_install "$pkg" || {
@@ -881,66 +789,13 @@ install_linux_packages() {
     installer_run starship sh -- -y || report_failure starship
   fi
 
-  # Install lazygit
-  if ! command -v lazygit &>/dev/null; then
-    info "Installing lazygit..."
-    case "$PKG_MANAGER" in
-      apt)
-        # For Ubuntu/Debian - install from GitHub releases
-        local lazygit_api_url
-        lazygit_api_url=$(get_config "urls.json" ".apis.lazygit_releases" "https://api.github.com/repos/jesseduffield/lazygit/releases/latest")
-        # `|| LAZYGIT_VERSION=""`: under set -euo pipefail a failed curl (e.g. the
-        # GitHub API rate-limiting a shared CI runner) would otherwise exit the
-        # whole script here instead of reaching the skip-with-warning below.
-        LAZYGIT_VERSION=$(curl -sf "$lazygit_api_url" | jq -r '.tag_name' | sed 's/v//') \
-          || LAZYGIT_VERSION=""
-        if [[ -z "$LAZYGIT_VERSION" || "$LAZYGIT_VERSION" == "null" ]]; then
-          report_failure lazygit "could not fetch its version (GitHub API rate limit?)"
-        else
-          # Match the lazygit release asset for the current architecture so
-          # ARM Linux doesn't silently get an x86_64 binary.
-          local lazygit_arch
-          case "$(uname -m)" in
-            aarch64 | arm64) lazygit_arch="arm64" ;;
-            armv7l | armv6l) lazygit_arch="armv6" ;;
-            i386 | i686) lazygit_arch="32-bit" ;;
-            *) lazygit_arch="x86_64" ;;
-          esac
-          # Wrap in if/else to handle download/extraction failures gracefully
-          # This prevents flaky CI failures due to network issues
-          if curl -fLo lazygit.tar.gz "https://github.com/jesseduffield/lazygit/releases/latest/download/lazygit_${LAZYGIT_VERSION}_Linux_${lazygit_arch}.tar.gz" && \
-             tar xf lazygit.tar.gz lazygit 2>/dev/null && \
-             sudo install lazygit /usr/local/bin; then
-            rm -f lazygit lazygit.tar.gz
-            success "lazygit installed"
-          else
-            rm -f lazygit lazygit.tar.gz
-            report_failure lazygit "could not download or install the GitHub release"
-          fi
-        fi
-        ;;
-      dnf | yum)
-        # For Fedora/RHEL
-        if sudo dnf copr enable atim/lazygit -y && sudo dnf install -y lazygit; then
-          success "lazygit installed"
-        else
-          report_failure lazygit
-        fi
-        ;;
-      pacman)
-        # For Arch Linux
-        if sudo pacman -S --noconfirm lazygit; then
-          success "lazygit installed"
-        else
-          report_failure lazygit
-        fi
-        ;;
-      *)
-        warning "Cannot install lazygit for unknown package manager"
-        ;;
-    esac
-  else
+  # Install lazygit. Debian and Ubuntu package an old one, or none.
+  if command -v lazygit &>/dev/null; then
     success "lazygit already installed"
+  elif [[ "$PKG_MANAGER" == apt ]]; then
+    install_linux_binary lazygit --version || report_failure lazygit "could not install its release"
+  else
+    linux_install lazygit || report_failure lazygit
   fi
 
   # Install Terminal Emulators (Linux) - Both Alacritty and WezTerm
@@ -1133,8 +988,17 @@ setup_pyenv_python() {
   fi
 
   warning "No suitable Python found, will attempt installation"
-  info "Press Ctrl+C within 5 seconds to skip Python installation..."
-  sleep 5
+  if [[ -t 0 ]]; then
+    local key
+    # What was typed while the steps before this one ran is no answer
+    while read -t 0 -k 1 key; do :; done
+    info "Press any key within 5 seconds to skip building Python..."
+    if read -t 5 -k 1 key; then
+      echo
+      info "Skipped. To build it later, run this script again, or: pyenv install <version>"
+      return 0
+    fi
+  fi
 
   # Update pyenv to ensure latest Python versions are available
   # Corporate firewalls may block updates, so continue on failure
@@ -1185,25 +1049,18 @@ setup_python() {
   if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
     info "Work machine detected - using PyPy to avoid compilation"
 
-    if command -v pypy3 &>/dev/null; then
-      info "PyPy3 already installed: $(pypy3 --version)"
-      success "Python environment configured (PyPy)"
-      return 0
-    fi
-
-    # Install PyPy via Homebrew
-    if [[ "$OS" == "macos" ]] && command -v brew &>/dev/null; then
+    if ! command -v pypy3 &>/dev/null && [[ "$OS" == "macos" ]] \
+      && command -v brew &>/dev/null; then
       info "Installing PyPy3 via Homebrew..."
       run_logged brew install pypy3 || report_failure PyPy3 "$LAST_ERROR"
+    fi
 
-      # Create python3 symlink to pypy3 for compatibility
-      if command -v pypy3 &>/dev/null; then
-        info "Creating python3 -> pypy3 symlink for compatibility"
-        mkdir -p "$HOME/.local/bin"
-        ln -sf "$(which pypy3)" "$HOME/.local/bin/python3"
-        success "PyPy3 configured for work environment"
-        return 0
-      fi
+    # It is not linked as python3. Scripts that start python3 may need packages that PyPy does
+    # not have, and the link would replace one that the user made.
+    if command -v pypy3 &>/dev/null; then
+      info "PyPy3 is installed as pypy3: $(pypy3 --version)"
+      success "Python environment configured (PyPy)"
+      return 0
     fi
 
     # Fall back to system Python if PyPy installation fails
@@ -1229,39 +1086,17 @@ setup_python() {
       pip_flags="--break-system-packages"
     fi
 
-    # Load pip packages from config if available
-    local -a pip_required pip_optional
-    local pynvim_min_version="0.6.0"
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array pip_required "packages.json" ".pip.required"
-      load_config_array pip_optional "packages.json" ".pip.optional"
-    fi
-
-    # Get pynvim minimum version from config
-    if has_config "timeouts.json" 2>/dev/null; then
-      local config_pynvim_min
-      config_pynvim_min=$(get_config "timeouts.json" ".versions.pynvim_min" "0.6.0")
-      [[ -n "$config_pynvim_min" ]] && pynvim_min_version="$config_pynvim_min"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#pip_required[@]} -eq 0 ]]; then
-      pip_required=("pynvim>=${pynvim_min_version}")
-    fi
-    if [[ ${#pip_optional[@]} -eq 0 ]]; then
-      pip_optional=(
-        "black" "ruff" "mypy" "ipython" "yapf" "autopep8" "isort"
-        "sqlparse" "cmake-format" "toml-sort" "beautysh"
-      )
-    fi
+    local pynvim_requirement
+    pynvim_requirement="pynvim>=$(get_config "timeouts.json" ".versions.pynvim_min" "0.6.0")"
+    local -a pip_optional
+    load_config_array pip_optional "packages.json" ".pip.optional"
 
     # pynvim is ESSENTIAL for Neovim's Python integration
     # Install to system Python that Neovim uses (not --user which may not be in path)
     info "Installing pynvim for Neovim Python integration..."
     # The --user flag is the fallback
-    if run_logged pip3 install $pip_flags --upgrade "pynvim>=${pynvim_min_version}" \
-      || run_logged pip3 install --user --upgrade "pynvim>=${pynvim_min_version}"; then
+    if run_logged pip3 install $pip_flags --upgrade "$pynvim_requirement" \
+      || run_logged pip3 install --user --upgrade "$pynvim_requirement"; then
       success "pynvim installed successfully"
     else
       local pynvim_error="$LAST_ERROR" pynvim_package=""
@@ -1295,22 +1130,8 @@ setup_go_tools() {
   if command -v go &>/dev/null; then
     info "Installing Go tools..."
 
-    # Load Go packages from config if available
     local -a go_packages
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array go_packages "packages.json" ".go"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#go_packages[@]} -eq 0 ]]; then
-      go_packages=(
-        "golang.org/x/tools/cmd/goimports@latest"
-        "github.com/google/keep-sorted@latest"
-        "github.com/klauspost/asmfmt/cmd/asmfmt@latest"
-      )
-    fi
-
+    load_config_array go_packages "packages.json" ".go"
     for pkg in "${go_packages[@]}"; do
       local pkg_name="${pkg##*/}"
       pkg_name="${pkg_name%@*}"
@@ -1330,17 +1151,8 @@ setup_ruby_tools() {
   if command -v gem &>/dev/null; then
     info "Installing Ruby gems..."
 
-    # Load Ruby gems from config if available
     local -a gem_packages
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array gem_packages "packages.json" ".gem"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#gem_packages[@]} -eq 0 ]]; then
-      gem_packages=("rubocop" "rufo")
-    fi
+    load_config_array gem_packages "packages.json" ".gem"
 
     # The directory where gem puts commands by default is on nobody's PATH.
     for pkg in "${gem_packages[@]}"; do
@@ -1382,18 +1194,8 @@ setup_node() {
   if command -v npm &>/dev/null; then
     info "Installing global npm packages for Neovim and formatters..."
 
-    # Load npm packages from config if available
     local -a npm_packages
-
-    if has_config "packages.json" 2>/dev/null; then
-      load_config_array npm_packages "packages.json" ".npm"
-    fi
-
-    # Fallback to hardcoded if config loading failed
-    if [[ ${#npm_packages[@]} -eq 0 ]]; then
-      npm_packages=("neovim" "eslint" "@fsouza/prettierd" "@mermaid-js/mermaid-cli")
-    fi
-
+    load_config_array npm_packages "packages.json" ".npm"
     for pkg in "${npm_packages[@]}"; do
       run_logged npm install -g "$pkg" || report_failure "$pkg" "$LAST_ERROR"
     done
@@ -1511,12 +1313,6 @@ main() {
     info "• PyPy will be used instead of compiling Python from source"
     info "• Work-specific configurations will be applied"
     echo ""
-
-    # Check for corporate Homebrew configurations that need special handling
-    # Some corporate environments force non-standard Homebrew paths
-    if [[ -n "${HOMEBREW_CELLAR:-}" ]] && [[ "${HOMEBREW_CELLAR:-}" == "/usr/local/Homebrew/Cellar" ]]; then
-      warning "Corporate Homebrew environment detected. Applying workarounds."
-    fi
   fi
 
   # Create necessary directories

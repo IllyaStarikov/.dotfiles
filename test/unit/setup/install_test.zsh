@@ -45,8 +45,48 @@ test_symlinks_dry_run_creates_no_links() {
   assert_not_contains "$OUT" "Setup complete"
   local -a links=("$SB_HOME"/*(DN@) "$SB_HOME"/.config/**/*(DN@) "$SB_HOME"/.local/**/*(DN@))
   assert_empty "$links" "a dry run created links"
-  local -a logs=("$SB_HOME"/.dotfiles-setup-*(DN))
-  assert_empty "$logs" "a dry run left a log"
+  [[ ! -e "$SB_HOME/.local/state" ]] || fail "a dry run left a log"
+}
+
+# ── Log files ───────────────────────────────────────────────────────────────
+
+test_the_log_is_not_in_the_home_directory() {
+  local -a logs
+  new_sandbox
+  run_install --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  logs=("$SB_HOME"/.local/state/dotfiles/setup-*.log(N))
+  assert_equals "${#logs}" 1 "logs in the state directory"
+  assert_contains "$OUT" "Log file: ${logs[1]}"
+  assert_contains "$(install_log)" "Setup mode: symlinks"
+  logs=("$SB_HOME"/*.log(DN))
+  assert_empty "$logs" "logs in the home directory"
+
+  in_sandbox env XDG_STATE_HOME="$SANDBOX/state" \
+    zsh -f "$SB_REPO/src/setup/install.sh" --symlinks
+  assert_equals "$RC" 0 "$OUT_END"
+  logs=("$SANDBOX"/state/dotfiles/setup-*.log(N))
+  assert_equals "${#logs}" 1 "logs in XDG_STATE_HOME"
+}
+
+test_only_the_last_ten_logs_are_kept() {
+  local existing oldest dir
+  local -a logs
+  for existing oldest in 9 01 12 04; do
+    new_sandbox
+    dir="$SB_HOME/.local/state/dotfiles"
+    mkdir -p "$dir"
+    touch "$dir/other.log" "$dir"/setup-20200101_0000{01..$existing}.log
+    # Loading the script is enough: main would only take longer
+    in_sandbox zsh -f -c 'source "$1" --core; info "this run"' \
+      install "$SB_REPO/src/setup/install.sh"
+    assert_equals "$RC" 0 "$OUT_END"
+    logs=("$dir"/setup-*.log(N:t))
+    assert_equals "${#logs}" 10 "logs after a run with $existing older ones"
+    assert_equals "${logs[1]}" "setup-20200101_0000$oldest.log" "the oldest log"
+    assert_contains "$(cat "$dir/${logs[10]}")" "this run"
+    assert_file_exists "$dir/other.log"
+  done
 }
 
 # ── System detection ────────────────────────────────────────────────────────
@@ -140,7 +180,7 @@ test_neovim_plugin_failures_are_reported() {
     assert_not_contains "$OUT" "Neovim configured" "$problem"
     assert_contains "$OUT" "still-running" "$problem"
   done
-  assert_contains "$(cat "$SB_HOME"/.dotfiles-setup-*.log)" "missing plugins: x"
+  assert_contains "$(install_log)" "missing plugins: x"
 }
 
 test_neovim_setup_without_nvim_is_a_warning() {

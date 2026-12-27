@@ -89,6 +89,11 @@ calls() {
   cat "$SB_CALLS"
 }
 
+# Print a command for the body of a fake that "installs" a tool which new_sandbox left out.
+installs_tool() {
+  print -r -- "ln -sf '$(whence -p "$1")' '$SANDBOX/bin/$1'"
+}
+
 # A fake Homebrew with nothing installed.
 fake_brew() {
   fake brew 'case "$1" in --prefix) echo /opt/homebrew ;; list) exit 1 ;; esac'
@@ -100,6 +105,11 @@ use_short_package_lists() {
     "formatters": ["shfmt"], "fonts": ["font"], "gui": ["app"], "extras": ["figlet"]}'
   jq --argjson lists "$lists" '.brew = $lists' "$DOTFILES_DIR/config/packages.json" \
     >"$SB_REPO/config/packages.json"
+}
+
+# What install.sh wrote to its log files.
+install_log() {
+  cat "$SB_HOME"/.local/state/dotfiles/setup-*.log
 }
 
 # Everything below a directory, with symlink targets, one entry per line.
@@ -115,38 +125,45 @@ tree_listing() {
 # lines, for messages) and RC.
 in_sandbox() {
   RC=0
-  OUT="$(cd "$SB_HOME" && env -i \
+  OUT="$(sandbox_env "$@" </dev/null 2>&1)" || RC=$?
+  OUT_END="${(F)${(@f)OUT}[-5,-1]}"
+}
+
+# The same, with the streams of the caller.
+sandbox_env() {
+  (cd "$SB_HOME" && env -i \
     HOME="$SB_HOME" ZDOTDIR="$SANDBOX/zdotdir" TMPDIR="$SANDBOX/tmp" \
     PATH="$SANDBOX/bin:$SANDBOX/tools" SHELL=/bin/zsh USER=tester TERM=dumb \
-    DOTFILES_SKIP_THEME_CACHE=1 "$@" </dev/null 2>&1)" || RC=$?
-  OUT_END="${(F)${(@f)OUT}[-5,-1]}"
+    DOTFILES_SKIP_THEME_CACHE=1 "$@")
 }
 
 run_install() {
   in_sandbox zsh -f "$SB_REPO/src/setup/install.sh" "$@"
 }
 
-# Run code after sourcing install.sh as if on the given system.
-# Usage: _source_install <macos|apt|dnf|pacman> <code> <install.sh arguments>...
-_source_install() {
+# Set reply to the command that sources install.sh as if on the given system, then runs code.
+# Usage: install_command <macos|apt|dnf|pacman> <code> <install.sh arguments>...
+install_command() {
   local ostype=darwin
   if [[ "$1" != macos ]]; then
     ostype=linux-gnu
     fake "${${1/#%apt/apt-get}}"
   fi
-  in_sandbox zsh -f -c "
+  reply=(zsh -f -c "
     OSTYPE=$ostype
     source '$SB_REPO/src/setup/install.sh' \"\$@\"
-    $2" install "${@:3}"
+    $2" install "${@:3}")
 }
 
 # Usage: run_install_on <macos|apt|dnf|pacman> <install.sh arguments>...
 run_install_on() {
-  _source_install "$1" main "${@:2}"
+  install_command "$1" main "${@:2}"
+  in_sandbox "${reply[@]}"
 }
 
 # Usage: run_install_code <macos|apt|dnf|pacman> <full|core|symlinks> <code>
 run_install_code() {
-  _source_install "$1" "detect_system
+  install_command "$1" "detect_system
     $3" "$2"
+  in_sandbox "${reply[@]}"
 }
