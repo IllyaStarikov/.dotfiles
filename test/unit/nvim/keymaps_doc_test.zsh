@@ -31,7 +31,21 @@ export CI=true GIT_CONFIG_NOSYSTEM=1
 unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON MACHINE_TYPE HOSTNAME
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/nvim" "$XDG_STATE_HOME/nvim/lazy" "$XDG_CACHE_HOME"
 ln -s "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
-ln -s "$plugin_data/lazy" "$XDG_DATA_HOME/nvim/lazy"
+# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
+# would download the right one into its directory, and note in the file "version" that it did.
+# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
+zmodload -F zsh/files b:zf_mkdir b:zf_ln
+matcher="$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release"
+zf_mkdir -p "$matcher"
+touch "$matcher"/libblink_cmp_fuzzy.{dylib,so}
+print -n v1.0.0 >"$matcher/version"
+for plugin in "$plugin_data"/lazy/*(-/); do
+  zf_mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
+  for entry in "$plugin"/*(DN); do
+    [[ "$entry" == */blink.cmp/target ]] \
+      || zf_ln -s "$entry" "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/${entry:t}"
+  done
+done
 [[ -d "$plugin_data/site" ]] && ln -s "$plugin_data/site" "$XDG_DATA_HOME/nvim/site"
 # A fresh time of the last check keeps lazy.nvim from fetching updates.
 print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$XDG_STATE_HOME/nvim/lazy/state.json"
@@ -50,6 +64,12 @@ local function nothing() end
 vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
 vim.loader.enable = nothing
+-- For its matcher in Lua, blink.cmp needs neither a download nor a note in its own directory.
+package.preload["plugins.completion"] = function()
+  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
+  options.fuzzy.implementation = "lua"
+  return options
+end
 for name, module in pairs({
   ["mason"] = { setup = nothing },
   ["mason-lspconfig"] = { setup = nothing },
@@ -238,7 +258,8 @@ test_the_key_tables_match_the_live_mappings() {
     nvim --headless -i NONE --cmd "luafile $sandbox/before.lua" \
     -c "luafile $sandbox/compare.lua" 2>&1 </dev/null)"
   [[ -f "$REPORT" ]] || { fail "the comparison did not finish: $errors"; return }
-  assert_equals "$(<"$REPORT")" "done"
+  assert_equals "$(<"$REPORT")" "done" || return
+  assert_equals "$(<"$matcher/version")" v1.0.0 "blink.cmp changed the installed plugin"
 }
 
 run_test_functions
