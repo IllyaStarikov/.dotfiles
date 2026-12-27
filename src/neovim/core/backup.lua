@@ -34,8 +34,10 @@ vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile", "BufWritePre" }, {
     "/dev/shm/*", -- where password managers put the entry that is being edited
   },
   callback = function(args)
-    -- `:write other.pem` writes a copy, and this buffer keeps its own name.
-    if args.event == "BufWritePre" and args.match ~= vim.api.nvim_buf_get_name(args.buf) then
+    -- `:write other.pem` writes a copy, and this buffer keeps its own name. That name has the
+    -- links of its directory resolved, and the name in the event is as it was typed.
+    local own_name = vim.fn.resolve(vim.api.nvim_buf_get_name(args.buf))
+    if args.event == "BufWritePre" and vim.fn.resolve(args.match) ~= own_name then
       return
     end
     vim.bo[args.buf].undofile = false

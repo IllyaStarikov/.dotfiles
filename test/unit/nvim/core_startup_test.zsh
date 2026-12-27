@@ -431,7 +431,7 @@ local function undo_file_after_writing(name, write_first)
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "new key" })
   vim.cmd("silent write")
   assert(vim.fn.expand("%") == name, "the buffer is " .. vim.fn.expand("%"))
-  return vim.fn.filereadable(vim.fn.undofile(vim.fn.expand("%:p"))) == 1
+  return vim.fn.filereadable(vim.fn.undofile(vim.api.nvim_buf_get_name(0))) == 1
 end
 vim.fn.writefile({ "already there" }, ".env.zsh")
 for _, name in ipairs({ ".env", ".env.zsh", "api.env", ".ssh/config", "server.pem", "tls.key" }) do
@@ -445,6 +445,19 @@ vim.cmd("enew")
 assert(not undo_file_after_writing("new.pem", "write new.pem"), "undo file of an unnamed buffer")
 vim.cmd("enew")
 assert(undo_file_after_writing("new.txt", "write new.txt"), "an ordinary file has no undo file")
+
+-- Neovim resolves the links in the name of a buffer, but not in the name that the event gets.
+-- ~/Documents and /tmp are such links on a Mac.
+vim.fn.mkdir("real")
+assert(vim.uv.fs_symlink("real", "link"))
+local link = vim.fn.getcwd() .. "/link/"
+for name, command in pairs({ ["first.pem"] = "write", ["saved.pem"] = "saveas" }) do
+  vim.cmd("enew")
+  assert(
+    not undo_file_after_writing(link .. name, command .. " " .. link .. name),
+    "undo file after :" .. command .. " into a linked directory"
+  )
+end
 LUA
 }
 
@@ -461,9 +474,12 @@ local function undo_steps_after_writing(copy)
   vim.cmd.edit(copy.of)
   return #vim.fn.undotree().entries
 end
+vim.fn.mkdir("copies")
+assert(vim.uv.fs_symlink("copies", "copies_link"))
 for _, copy in ipairs({
   { of = "all.txt", command = "write copy.pem" },
   { of = "part.txt", command = "1,1write part.key" },
+  { of = "linked.txt", command = "write " .. vim.fn.getcwd() .. "/copies_link/copy.pem" },
 }) do
   local steps = undo_steps_after_writing(copy)
   assert(steps == 2, copy.command .. " left " .. steps .. " undo steps")
