@@ -1,99 +1,202 @@
 #!/usr/bin/env zsh
-# Integration tests for dotfiles sync workflow
+# Integration tests for the dotfiles step of src/setup/update.sh.
+#
+# Each case runs the script inside a temporary clone of a temporary upstream
+# repository, with real git, a private HOME and a fake Neovim that rewrites the
+# tracked lockfile as the plugin sync does.
 
-set -euo pipefail
-
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/..}"
+export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-describe "Dotfiles sync integration tests"
+command_exists git || { echo "git is not installed"; exit 77; }
 
+LOCK="src/neovim/lazy-lock.json"
+
+# Ignore the git configuration and repository of whoever runs the tests.
+unset ${(k)parameters[(I)GIT_*]}
+export GIT_CONFIG_NOSYSTEM=1
+
+commit_upstream() {
+  git -C "$UPSTREAM" add -A && git -C "$UPSTREAM" commit -qm "$1"
+}
+
+# Give the case its own upstream, guide submodule, clone and HOME.
+new_sandbox() {
+  SANDBOX="$(mktemp -d "$TEST_TMP_DIR/sync.XXXXXX")" || return 1
+  UPSTREAM="$SANDBOX/upstream"
+  CLONE="$SANDBOX/clone"
+  export GIT_CONFIG_GLOBAL="$SANDBOX/gitconfig"
+  mkdir -p "$SANDBOX"/{home,bin} "$UPSTREAM"/src/{setup,scripts,neovim}
+  print -l '[user]' 'name = Test' 'email = test@example.org' \
+    '[init]' 'defaultBranch = main' '[pull]' 'rebase = true' \
+    '[protocol "file"]' 'allow = always' >"$GIT_CONFIG_GLOBAL"
+
+  git init -q "$SANDBOX/guide"
+  git -C "$SANDBOX/guide" commit -q --allow-empty -m one
+
+  git init -q "$UPSTREAM"
+  cp "$DOTFILES_DIR"/src/setup/{update,symlinks}.sh "$UPSTREAM/src/setup/"
+  cp -R "$DOTFILES_DIR/src/lib" "$UPSTREAM/src/lib"
+  print -l one two three >"$UPSTREAM/$LOCK"
+  echo notes >"$UPSTREAM/notes"
+  git -C "$UPSTREAM" submodule --quiet add "$SANDBOX/guide" guide
+  commit_upstream base
+  git clone -q --recurse-submodules "$UPSTREAM" "$CLONE" 2>/dev/null
+
+  local tool
+  for tool in zsh sh git cat head tail sort grep sed awk find xargs rm mkdir mv ln readlink \
+    dirname basename date uname tr; do
+    ln -s "$(whence -p "$tool")" "$SANDBOX/bin/$tool"
+  done
+  print -l '#!/bin/sh' 'exit 0' >"$SANDBOX/bin/du"
+  cp "$SANDBOX/bin/du" "$SANDBOX/bin/df"
+  cat >"$SANDBOX/bin/nvim" <<STUB
+#!/bin/sh
+git -C '$CLONE' rev-parse HEAD >>'$SANDBOX/head_at_plugin_sync'
+echo plugin >>'$CLONE/$LOCK'
+STUB
+  chmod +x "$SANDBOX"/bin/{du,df,nvim}
+}
+
+# Usage: in_sandbox <script below the clone> [arguments]
+in_sandbox() {
+  local script="$1"
+  shift
+  env -i HOME="$SANDBOX/home" TERM=dumb DOTFILES="$CLONE" PATH="$SANDBOX/bin" \
+    GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM=1 DOTFILES_SKIP_THEME_CACHE=1 \
+    zsh -f "$CLONE/$script" "$@" 2>&1 </dev/null
+}
+
+# Sets OUTPUT and RC.
+run_update() {
+  OUTPUT="$(in_sandbox src/setup/update.sh --skip-system --skip-packages --skip-languages "$@")"
+  RC=$?
+}
+
+head_of() { git -C "$1" rev-parse HEAD; }
+
+test_pulls_before_the_plugin_sync() {
+  new_sandbox
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  run_update
+  assert_equals "$RC" 0
+  assert_equals "$(head_of "$CLONE")" "$(head_of "$UPSTREAM")"
+  assert_equals "$(head -1 "$SANDBOX/head_at_plugin_sync")" "$(head_of "$UPSTREAM")" \
+    "Neovim should sync plugins with the pulled config"
+  assert_file_contains "$CLONE/$LOCK" plugin
+}
+
+test_pulls_when_unrelated_files_have_local_edits() {
+  new_sandbox
+  echo local >>"$CLONE/$LOCK"
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  run_update
+  assert_equals "$RC" 0
+  assert_equals "$(head_of "$CLONE")" "$(head_of "$UPSTREAM")"
+  assert_file_contains "$CLONE/$LOCK" local
+}
+
+test_overlapping_edits_are_kept_and_reported() {
+  new_sandbox
+  echo local >>"$CLONE/$LOCK"
+  echo upstream >>"$UPSTREAM/$LOCK"
+  commit_upstream lock
+  local before="$(head_of "$CLONE")"
+  run_update
+  assert_equals "$RC" 1
+  assert_contains "$OUTPUT" "⚠ dotfiles"
+  assert_equals "$(head_of "$CLONE")" "$before"
+  assert_file_contains "$CLONE/$LOCK" local
+  assert_not_contains "$(<"$CLONE/$LOCK")" "<<<<<<<"
+  assert_empty "$(git -C "$CLONE" stash list)"
+}
+
+test_local_commits_are_rebased_onto_upstream() {
+  new_sandbox
+  echo mine >"$CLONE/mine"
+  git -C "$CLONE" add mine
+  git -C "$CLONE" commit -qm mine
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  run_update
+  assert_equals "$RC" 0
+  assert_equals "$(git -C "$CLONE" rev-parse HEAD^)" "$(head_of "$UPSTREAM")"
+}
+
+bump_guide_upstream() {
+  git -C "$SANDBOX/guide" commit -q --allow-empty -m two
+  git -C "$UPSTREAM/guide" pull -q
+  commit_upstream "bump guide"
+}
+
+test_a_submodule_bump_is_checked_out() {
+  new_sandbox
+  bump_guide_upstream
+  run_update
+  assert_equals "$RC" 0
+  assert_equals "$(head_of "$CLONE/guide")" "$(head_of "$SANDBOX/guide")"
+}
+
+test_a_submodule_that_was_never_cloned_stays_that_way() {
+  new_sandbox
+  git -C "$CLONE" submodule --quiet deinit -f guide
+  git -C "$CLONE" config --unset submodule.active  # set by clone --recurse-submodules
+  bump_guide_upstream
+  run_update
+  assert_equals "$RC" 0
+  assert_match "$(git -C "$CLONE" submodule status)" '^-'
+}
+
+test_a_local_submodule_checkout_is_kept() {
+  new_sandbox
+  git -C "$CLONE/guide" commit -q --allow-empty -m local
+  local before="$(head_of "$CLONE/guide")"
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  run_update
+  assert_equals "$RC" 0
+  assert_equals "$(head_of "$CLONE")" "$(head_of "$UPSTREAM")"
+  assert_equals "$(head_of "$CLONE/guide")" "$before"
+}
+
+test_new_files_that_need_a_link_are_named() {
+  new_sandbox
+  in_sandbox src/setup/symlinks.sh >/dev/null
+  print '#!/bin/sh' >"$UPSTREAM/src/scripts/new-tool"
+  chmod +x "$UPSTREAM/src/scripts/new-tool"
+  commit_upstream "add new-tool"
+  run_update
+  assert_equals "$RC" 0
+  assert_contains "$OUTPUT" "$SANDBOX/home/.local/bin/new-tool"
+  assert_contains "$OUTPUT" "$CLONE/src/setup/symlinks.sh"
+  [[ ! -e "$SANDBOX/home/.local/bin/new-tool" ]] || fail "update should not create links"
+
+  # Once it is linked there is nothing to report.
+  in_sandbox src/setup/symlinks.sh >/dev/null
+  git -C "$CLONE" checkout -q -- "$LOCK"
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  run_update
+  assert_equals "$(head_of "$CLONE")" "$(head_of "$UPSTREAM")"
+  assert_not_contains "$OUTPUT" "symlinks.sh"
+}
+
+test_dry_run_does_not_pull() {
+  new_sandbox
+  echo new >"$UPSTREAM/notes"
+  commit_upstream notes
+  local before="$(head_of "$CLONE")"
+  run_update --dry-run
+  assert_equals "$RC" 0
+  assert_equals "$(head_of "$CLONE")" "$before"
+  assert_empty "$(git -C "$CLONE" status --porcelain)"
+}
+
+describe "Dotfiles sync"
 setup_test
-TEST_HOME="$TEST_TMP_DIR/home"
-mkdir -p "$TEST_HOME"
-
-it "should check git repository status" && {
-  # Verify we're in a git repo
-  cd "$DOTFILES_DIR"
-  output=$(git status --porcelain 2>&1 || true)
-  assert_success $?
-  pass
-}
-
-it "should handle uncommitted changes" && {
-  local update_script="$DOTFILES_DIR/src/setup/update.sh"
-  if [[ -f "$update_script" ]]; then
-    local script_content=$(cat "$update_script")
-    assert_contains "$script_content" "status" || assert_contains "$script_content" "diff"
-    pass
-  else
-    skip "update-dotfiles script not found"
-  fi
-}
-
-it "should sync with remote repository" && {
-  local update_script="$DOTFILES_DIR/src/setup/update.sh"
-  if [[ -f "$update_script" ]]; then
-    local script_content=$(cat "$update_script")
-    assert_contains "$script_content" "pull" || assert_contains "$script_content" "fetch"
-    pass
-  else
-    skip "update-dotfiles script not found"
-  fi
-}
-
-it "should handle submodules" && {
-  if [[ -f "$DOTFILES_DIR/.gitmodules" ]]; then
-    local update_script="$DOTFILES_DIR/src/setup/update.sh"
-    local script_content=$(cat "$update_script")
-    # Check for explicit submodule handling, or skip if not implemented
-    if [[ "$script_content" == *"submodule"* ]] || [[ "$script_content" == *"recurse"* ]]; then
-      pass
-    else
-      skip "Submodule updates not explicitly handled in update script"
-    fi
-  else
-    skip "No submodules configured"
-  fi
-}
-
-it "should preserve local modifications" && {
-  export HOME="$TEST_HOME"
-
-  # Create a local modification
-  echo "test" >"$TEST_HOME/.test_file"
-
-  # Sync should not destroy local files - check for backup or safe update patterns
-  local update_script="$DOTFILES_DIR/src/setup/update.sh"
-  if [[ -f "$update_script" ]]; then
-    local script_content=$(cat "$update_script")
-    # Accept backup, stash, or skip patterns (safe update handling)
-    if [[ "$script_content" == *"backup"* ]] || [[ "$script_content" == *"stash"* ]] || [[ "$script_content" == *"skip"* ]]; then
-      pass
-    else
-      skip "No explicit local modification handling found"
-    fi
-  else
-    skip "update-dotfiles script not found"
-  fi
-}
-
-it "should update symlinks after sync" && {
-  local update_script="$DOTFILES_DIR/src/setup/update.sh"
-  if [[ -f "$update_script" ]]; then
-    local script_content=$(cat "$update_script")
-    # Accept symlink, link, or config patterns (update handling)
-    if [[ "$script_content" == *"symlink"* ]] || [[ "$script_content" == *"link"* ]] || [[ "$script_content" == *"config"* ]]; then
-      pass
-    else
-      skip "No explicit symlink update found in script"
-    fi
-  else
-    skip "update-dotfiles script not found"
-  fi
-}
-
+run_test_functions
 cleanup_test
-echo -e "\n${GREEN}Dotfiles sync integration tests completed${NC}"
+run_tests

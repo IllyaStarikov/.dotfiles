@@ -15,6 +15,11 @@
 #   --skip-packages Skip package manager updates
 #   --skip-languages Skip language tool updates
 #   --skip-tools    Skip development tool updates
+#   --docker-prune  Also delete unused Docker containers, images, volumes, networks
+#
+# EXIT STATUS:
+#   0 when every step succeeded, 1 when a step failed (the summary names it).
+#   A dry run changes nothing and exits 0.
 #
 # UPDATES:
 #   - System: macOS updates, Linux package managers
@@ -38,6 +43,8 @@ SKIP_SYSTEM=false
 SKIP_PACKAGES=false
 SKIP_LANGUAGES=false
 SKIP_TOOLS=false
+DOCKER_PRUNE=false
+INTERRUPTED=false
 
 # Track update status
 UPDATED_LIST=""
@@ -78,22 +85,26 @@ update_with_fallback() {
     return 0
 }
 
-# Cleanup function (runs silently)
+# Run a command whose output is only information. Tools such as `npm outdated`
+# and `dnf check-update` use their exit status to say that updates exist.
+report() {
+    "$@" || true
+}
+
+# Remove files that are safe to lose. Neovim swap files are not: this config
+# writes none, so one that exists is some other session's only recovery copy.
 cleanup() {
-    # Clean tmux cache files
-    rm -f /tmp/.tmux_*_cache 2>/dev/null || true
-
-    # Clean old Neovim swap files
-    rm -f ~/.local/state/nvim/swap/* 2>/dev/null || true
-
-    # Remove old Neovim log files (keep last 5)
-    if [[ -d ~/.local/state/nvim ]]; then
-        find ~/.local/state/nvim -name "*.log" -type f 2>/dev/null \
-          | sort -r | tail -n +6 | xargs rm -f 2>/dev/null || true
+    if [[ "${DRY_RUN}" == true ]]; then
+        echo "[DRY RUN] Would remove old Neovim logs, .zcompdump and .DS_Store files"
+        return 0
     fi
 
+    # Remove Neovim logs that are a month old or have grown large
+    find ~/.local/state/nvim -name "*.log" -type f \( -mtime +30 -o -size +10240k \) \
+        -exec rm -f {} + 2>/dev/null || true
+
     # Regenerate zsh completion dump
-    rm -f ~/.zcompdump* 2>/dev/null || true
+    rm -f ~/.zcompdump*(N) 2>/dev/null || true
 
     # Remove .DS_Store files from dotfiles directory
     find "${DOTFILES_DIR}" -name ".DS_Store" -delete 2>/dev/null || true
@@ -115,6 +126,8 @@ OPTIONS:
   --skip-packages    Skip Homebrew updates
   --skip-languages   Skip language package managers
   --skip-tools       Skip development tools
+  --docker-prune     Also delete stopped Docker containers, unused images built
+                     over 7 days ago, unused networks and anonymous volumes
 
 WHAT GETS UPDATED:
   System:    OS packages, Mac App Store
@@ -162,6 +175,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_TOOLS=true
       shift
       ;;
+    --docker-prune)
+      DOCKER_PRUNE=true
+      shift
+      ;;
     *)
       echo -e "${RED}Unknown option: $1${NC}"
       usage
@@ -170,13 +187,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Set trap to cleanup on interrupt only (not normal exit)
-trap 'cleanup; exit 130' INT TERM
+# On interrupt, say what was done so far. Do not start deleting files.
+trap 'INTERRUPTED=true; show_summary; exit 130' INT TERM
 
 echo -e "${GREEN}🚀 Universal System Update${NC}"
-echo "OS: $(is_macos && echo macOS || is_linux && echo Linux || echo Unknown)"
-if is_linux; then
+if is_macos; then
+    echo "OS: macOS"
+elif is_linux; then
+    echo "OS: Linux"
     echo "Package Manager: $(detect_package_manager)"
+else
+    echo "OS: Unknown"
 fi
 echo
 
@@ -197,7 +218,7 @@ update_system() {
     if command_exists mas; then
         echo "Checking Mac App Store updates..."
         if [[ "${DRY_RUN}" == true ]]; then
-            mas outdated
+            report mas outdated
         else
             update_with_fallback "Mac App Store" mas upgrade
         fi
@@ -210,8 +231,8 @@ update_system() {
       apt)
         echo "Updating APT packages..."
         if [[ "${DRY_RUN}" == true ]]; then
-            sudo apt-get update
-            apt list --upgradable
+            echo "From the package lists of the last 'apt-get update':"
+            report apt list --upgradable
         else
             update_with_fallback "APT update" sudo apt-get update
             update_with_fallback "APT upgrade" sudo apt-get upgrade -y
@@ -221,7 +242,7 @@ update_system() {
       dnf)
         echo "Updating DNF packages..."
         if [[ "${DRY_RUN}" == true ]]; then
-            dnf check-update
+            report dnf check-update
         else
             update_with_fallback "DNF upgrade" sudo dnf upgrade -y
             update_with_fallback "DNF autoremove" sudo dnf autoremove -y
@@ -230,7 +251,7 @@ update_system() {
       pacman)
         echo "Updating Pacman packages..."
         if [[ "${DRY_RUN}" == true ]]; then
-            pacman -Qu
+            report pacman -Qu
         else
             update_with_fallback "Pacman sync" sudo pacman -Syu --noconfirm
         fi
@@ -251,44 +272,106 @@ update_homebrew() {
   echo -e "${BLUE}🍺 Updating Homebrew...${NC}"
 
   if [[ "${DRY_RUN}" == true ]]; then
-    brew update
-    brew outdated
-    brew outdated --cask
+    echo "From the package lists of the last 'brew update':"
+    HOMEBREW_NO_AUTO_UPDATE=1 report brew outdated
+    HOMEBREW_NO_AUTO_UPDATE=1 report brew outdated --cask
   else
     update_with_fallback "Homebrew update" brew update
 
-    # Check for deprecated packages and remove them
-    echo "Checking for deprecated packages..."
-    deprecated_packages=()
-    while IFS= read -r pkg; do
-      if [[ -n "$pkg" ]] && [[ "$pkg" =~ ^[a-zA-Z0-9._@+-]+$ ]]; then
-        deprecated_packages+=("$pkg")
-      fi
-    done < <(brew outdated --formula 2>&1 | grep -F "has been disabled because it is deprecated" | awk '{print $2}')
-
-    if [[ ${#deprecated_packages[@]} -gt 0 ]]; then
-      echo "Found deprecated packages: ${deprecated_packages[*]}"
-      for pkg in "${deprecated_packages[@]}"; do
-        if [[ "$pkg" =~ ^[a-zA-Z0-9._@+-]+$ ]]; then
-          update_with_fallback "Removing $pkg" brew uninstall --ignore-dependencies -- "$pkg"
-        fi
-      done
-    fi
-
-    # Upgrade remaining packages
-    update_with_fallback "Homebrew formula upgrade" brew upgrade
-    update_with_fallback "Homebrew cask upgrade" brew upgrade --cask
+    # Without a name this upgrades formulae and casks
+    update_with_fallback "Homebrew upgrade" brew upgrade
 
     # Comprehensive Homebrew cleanup
     echo "Performing Homebrew cleanup..."
     update_with_fallback "Homebrew cleanup" brew cleanup -s
-    update_with_fallback "Homebrew doctor" brew doctor || true
-    update_with_fallback "Homebrew autoremove" brew autoremove || true
+    update_with_fallback "Homebrew autoremove" brew autoremove
+
+    # Doctor also names deprecated and disabled packages. It exits 1 for any
+    # warning, so it does not count as a failed step.
+    echo "Homebrew doctor (for information):"
+    report brew doctor
 
     # Refresh font cache after Homebrew updates (fonts may have been installed/updated)
     if command_exists fc-cache; then
       echo "Refreshing font cache..."
       update_with_fallback "Font cache refresh" fc-cache -fv
+    fi
+  fi
+}
+
+# Print the global npm packages of a Node version that fnm manages, one per line
+npm_globals() {
+  local root
+  root="$(fnm exec --using="$1" npm root -g 2>/dev/null)" || return 0
+  [[ -d "$root" ]] || return 0
+  local -a dirs=("$root"/[^@]*(N-/) "$root"/@*/*(N-/))
+  print -rl -- "${dirs[@]#$root/}"
+}
+
+# Move the default Node to the latest LTS. This runs before the npm step, which
+# updates the packages of the default version.
+update_node() {
+  if ! command_exists fnm; then
+    return
+  fi
+
+  echo "Updating Node.js via fnm to latest LTS..."
+  local previous current
+  previous="$(fnm default 2>/dev/null)" || previous=""
+  update_with_fallback "fnm Node.js update" fnm install --lts
+  update_with_fallback "Setting default Node.js version" fnm default lts-latest
+  current="$(fnm default 2>/dev/null)" || current=""
+
+  if [[ -z "$previous" || "$previous" == "$current" ]]; then
+    return
+  fi
+
+  # Each Node version has its own global packages.
+  echo -e "${YELLOW}The default Node changed from $previous to $current.${NC}"
+  local -a before after
+  before=("${(@f)$(npm_globals "$previous")}")
+  after=("${(@f)$(npm_globals "$current")}" npm corepack)
+  before=("${(@)before:|after}")
+  if [[ -n "${before[*]}" ]]; then
+    echo "To install the global packages that only $previous has, run:"
+    echo "  fnm exec --using=default npm install -g ${before[*]}"
+  fi
+}
+
+# Update npm and the global packages of the default Node
+update_npm() {
+  # This shell's PATH still points at the Node it started with, so when fnm has
+  # a default version, run npm under that one.
+  local -a node_env=()
+  if command_exists fnm && fnm default &>/dev/null; then
+    node_env=(fnm exec --using=default)
+  elif ! command_exists npm; then
+    return
+  fi
+
+  echo "Updating npm packages..."
+  if [[ "${DRY_RUN}" == true ]]; then
+    report "${node_env[@]}" npm outdated -g
+  else
+    update_with_fallback "npm global update" "${node_env[@]}" npm update -g
+    # Skip npm self-update if managed by Homebrew (causes EEXIST errors)
+    if [[ "$("${node_env[@]}" which npm)" != /opt/homebrew/* ]]; then
+      update_with_fallback "npm self-update" "${node_env[@]}" npm install -g npm@latest
+    fi
+  fi
+
+  # Name the packages from config/packages.json that this Node does not have
+  local root package
+  root="$("${node_env[@]}" npm root -g 2>/dev/null)" || root=""
+  if [[ -d "$root" ]]; then
+    local -a missing=()
+    lib_load config
+    while IFS= read -r package; do
+      [[ -z "$package" || -d "$root/$package" ]] || missing+=("$package")
+    done < <(get_config_array packages.json .npm)
+    if (( ${#missing} > 0 )); then
+      echo "Not installed for this Node, but listed in config/packages.json. To install, run:"
+      echo "  ${node_env:+${node_env[*]} }npm install -g ${missing[*]}"
     fi
   fi
 }
@@ -312,18 +395,7 @@ update_languages() {
   fi
 
   # Node.js/npm
-  if command_exists npm; then
-    echo "Updating npm packages..."
-    if [[ "${DRY_RUN}" == true ]]; then
-        npm outdated -g
-    else
-        update_with_fallback "npm global update" npm update -g
-        # Skip npm self-update if managed by Homebrew (causes EEXIST errors)
-        if [[ "$(which npm)" != /opt/homebrew/* ]]; then
-            update_with_fallback "npm self-update" npm install -g npm@latest
-        fi
-    fi
-  fi
+  update_npm
 
   # Ruby/gem - Skip system Ruby (macOS built-in is read-only and deprecated)
   if command_exists gem; then
@@ -355,11 +427,9 @@ update_languages() {
         update_with_fallback "cargo-update installation" cargo install cargo-update
     fi
 
-    # Use cargo-update if available
-    if command_exists cargo-install-update; then
-        if [[ "${DRY_RUN}" == false ]]; then
-            update_with_fallback "Cargo package update" cargo install-update -a
-        fi
+    # Use cargo-update if available (a dry run prints what it would do)
+    if [[ "${DRY_RUN}" == true ]] || command_exists cargo-install-update; then
+        update_with_fallback "Cargo package update" cargo install-update -a
     else
         # Fallback to manual method
         cargo install --list | grep -E '^[a-zA-Z0-9_-]+ v[0-9\.]+' | awk '{print $1}' | xargs -n1 cargo install 2>/dev/null || true
@@ -372,14 +442,106 @@ update_languages() {
     if [[ "${DRY_RUN}" == false ]]; then
         update_with_fallback "gopls update" go install golang.org/x/tools/gopls@latest
         update_with_fallback "gofumpt update" go install mvdan.cc/gofumpt@latest
-        update_with_fallback "Go cache clean" go clean -modcache
     fi
+  fi
+}
+
+# Pull the dotfiles repository. Returns 1 when git refuses.
+pull_dotfiles() {
+  local repo="$1"
+  local before after
+  before="$(git -C "$repo" rev-parse HEAD)" || return 1
+
+  # A rebase needs a clean tree, and the plugin sync below leaves the tracked
+  # lazy-lock.json modified. A fast-forward works around local edits and stops
+  # when upstream changed the same file. No autostash: when its stash conflicts,
+  # git exits 0 and leaves conflict markers in files that live programs read.
+  if git -C "$repo" diff --quiet --ignore-submodules=all HEAD; then
+    git -C "$repo" pull --rebase || return 1
+  else
+    echo "There are local edits, so only a fast-forward is possible."
+    git -C "$repo" pull --ff-only --no-rebase || return 1
+  fi
+
+  after="$(git -C "$repo" rev-parse HEAD)" || return 1
+  if [[ "$before" == "$after" ]]; then
+    return 0
+  fi
+
+  # Check out the submodules that the pull moved. Without --init, one that was
+  # never cloned stays that way.
+  local -a moved
+  moved=(${(f)"$(git -C "$repo" diff --raw "$before" "$after" \
+    | awk -F'\t' '/^:160000 160000/ {print $2}')"})
+  if (( ${#moved} > 0 )); then
+    git -C "$repo" submodule update -- "${moved[@]}" || return 1
+  fi
+
+  # Name new files that have no link yet. symlinks.sh moves files that are in
+  # its way, so running it is left to the user.
+  local links
+  links="$("$repo/src/setup/symlinks.sh" --dry-run 2>/dev/null | grep -F '[DRY RUN]' || true)"
+  if [[ -n "$links" ]]; then
+    echo "$links"
+    echo "To create these links, run: $repo/src/setup/symlinks.sh"
+  fi
+}
+
+# Delete unused Docker resources. Only runs when --docker-prune asks for it.
+docker_prune() {
+  if ! command_exists docker; then
+    echo "Docker is not installed, nothing to prune"
+  elif [[ "${DRY_RUN}" != true ]] && ! docker info &>/dev/null; then
+    echo "Docker daemon not running, skipping cleanup"
+  else
+    echo "Cleaning up Docker resources..."
+    update_with_fallback "Docker container prune" docker container prune -f
+    # "until" compares the time an image was built, not when it was last used.
+    update_with_fallback "Docker image prune (built >7 days ago)" \
+      docker image prune -a --filter "until=168h" -f
+    update_with_fallback "Docker volume prune" docker volume prune -f
+    update_with_fallback "Docker network prune" docker network prune -f
+  fi
+}
+
+# Say whether TeX Live has updates. Installing them needs sudo.
+check_texlive() {
+  echo "Checking TeX Live packages (tlmgr)..."
+  local output count
+  if ! output="$(tlmgr update --list --machine-readable 2>&1)"; then
+    echo -e "${YELLOW}TeX Live check failed:${NC}"
+    echo "$output"
+    return
+  fi
+
+  # Package lines are tab-separated. Status "u" is an update and "a" a package
+  # that is new in an installed collection. See MACHINE-READABLE OUTPUT in
+  # `tlmgr --help`.
+  count="$(echo "$output" | awk -F'\t' '
+    { sub(/\r$/, "") }
+    $1 == "end-of-updates" { listing = 0 }
+    listing && $2 ~ /^[ua]$/ { count++ }
+    $1 == "end-of-header" { listing = 1 }
+    END { print count + 0 }')"
+  if (( count > 0 )); then
+    echo "TeX Live updates available: $count. Run 'sudo tlmgr update --all' to install them."
+  else
+    echo "No TeX Live updates available."
   fi
 }
 
 # Update development tools function
 update_tools() {
   echo -e "${BLUE}🛠️  Updating development tools...${NC}"
+
+  # dotfiles repository, before the Neovim step so that it uses the new config
+  local dotfiles_dir="${DOTFILES:-$HOME/.dotfiles}"
+  if [[ -d "${dotfiles_dir}/.git" ]]; then
+    echo "Updating dotfiles..."
+    if [[ "${DRY_RUN}" == false ]]; then
+        update_with_fallback "dotfiles" pull_dotfiles "$dotfiles_dir"
+    fi
+  fi
 
   # Neovim plugins
   if command_exists nvim; then
@@ -392,17 +554,6 @@ update_tools() {
         # installs the newer versions of outdated LSPs, linters and formatters.
         update_with_fallback "Mason registry update" nvim --headless +"MasonUpdate" +qa
         update_with_fallback "Mason package upgrade" nvim --headless +"MasonUpgradeAll" +qa
-        # Archive Neovim plugin caches for rebuild
-        echo "Archiving Neovim caches..."
-        local NVIM_CACHE_BACKUP="$HOME/.dotfiles-cleanup-backups/nvim-cache-$(date +%Y%m%d_%H%M%S)"
-        if [[ -d ~/.local/share/nvim/lazy/readme ]]; then
-            mkdir -p "$NVIM_CACHE_BACKUP"
-            mv ~/.local/share/nvim/lazy/readme "$NVIM_CACHE_BACKUP/lazy-readme" 2>/dev/null || true
-        fi
-        if [[ -d ~/.cache/nvim/luac ]]; then
-            mkdir -p "$NVIM_CACHE_BACKUP"
-            mv ~/.cache/nvim/luac "$NVIM_CACHE_BACKUP/luac" 2>/dev/null || true
-        fi
     fi
   fi
 
@@ -412,15 +563,6 @@ update_tools() {
     if [[ "${DRY_RUN}" == false ]]; then
         zsh -ic "zinit self-update" 2>/dev/null || true
         update_with_fallback "Zinit plugins" zsh -ic "zinit update --all" 2>/dev/null
-    fi
-  fi
-
-  # dotfiles repository
-  local dotfiles_dir="${DOTFILES:-$HOME/.dotfiles}"
-  if [[ -d "${dotfiles_dir}/.git" ]]; then
-    echo "Updating dotfiles..."
-    if [[ "${DRY_RUN}" == false ]]; then
-        update_with_fallback "dotfiles" sh -c "cd '$dotfiles_dir' && git pull --rebase"
     fi
   fi
 
@@ -441,34 +583,20 @@ update_tools() {
 
   # TeX Live Manager Updates (tlmgr)
   if command_exists tlmgr; then
-    echo "Checking TeX Live packages (tlmgr)..."
-    tlmgr update --list 2>/dev/null | grep -q "update available" && echo "TeX Live updates available. Run 'sudo tlmgr update --all' manually." || echo "No TeX Live updates available."
-  fi
-
-  # fnm (Fast Node Manager) Updates
-  if command_exists fnm; then
-    echo "Updating Node.js via fnm to latest LTS..."
-    if [[ "${DRY_RUN}" == false ]]; then
-        update_with_fallback "fnm Node.js update" fnm install --lts
-        update_with_fallback "Setting default Node.js version" fnm default lts-latest
-    fi
+    check_texlive
   fi
 
   # pyenv Python Updates
   if command_exists pyenv; then
     echo "Checking for new Python versions..."
     if [[ "${DRY_RUN}" == false ]]; then
-        # Update pyenv itself first
-        if is_macos && command_exists brew; then
-            update_with_fallback "pyenv update" brew upgrade pyenv
-        fi
         # List available Python versions
         echo "Latest stable Python versions available:"
-        pyenv install --list | grep -E "^\s*3\.[0-9]+\.[0-9]+$" | tail -5
+        pyenv install --list | grep -E "^\s*3\.[0-9]+\.[0-9]+$" | tail -5 || true
 
         # List Python versions for manual cleanup
         echo "Installed Python versions:"
-        pyenv versions
+        report pyenv versions
         echo ""
         echo "To remove unused versions, run: pyenv uninstall <version>"
 
@@ -483,7 +611,8 @@ update_tools() {
   if [[ -d "$HOME/.fzf" ]]; then
     echo "Updating fzf..."
     if [[ "${DRY_RUN}" == false ]]; then
-        (cd "$HOME/.fzf" && update_with_fallback "fzf update" git pull && update_with_fallback "fzf install" ./install --all)
+        update_with_fallback "fzf update" git -C "$HOME/.fzf" pull
+        update_with_fallback "fzf install" "$HOME/.fzf/install" --all
     fi
   fi
 
@@ -503,21 +632,6 @@ update_tools() {
         fi
       else
         echo "Ollama not running, skipping model updates"
-      fi
-    fi
-  fi
-
-  # Docker cleanup (containers, images, volumes)
-  if command_exists docker; then
-    echo "Cleaning up Docker resources..."
-    if [[ "${DRY_RUN}" == false ]]; then
-      if docker info &>/dev/null; then
-        update_with_fallback "Docker container prune" docker container prune -f
-        update_with_fallback "Docker image prune (>7 days)" docker image prune -a --filter "until=168h" -f
-        update_with_fallback "Docker volume prune" docker volume prune -f
-        update_with_fallback "Docker network prune" docker network prune -f
-      else
-        echo "Docker daemon not running, skipping cleanup"
       fi
     fi
   fi
@@ -541,11 +655,13 @@ show_summary() {
   echo
   echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-  if [[ "${DRY_RUN}" == true ]]; then
+  if [[ "${DRY_RUN}" == true && "${INTERRUPTED}" == false ]]; then
     echo -e "${YELLOW}🔍 DRY RUN COMPLETE${NC}"
     echo "Run without --dry-run to apply updates"
   else
-    if [[ -z "${FAILED_LIST}" ]]; then
+    if [[ "${INTERRUPTED}" == true ]]; then
+      echo -e "${YELLOW}⚠️  UPDATE INTERRUPTED${NC}"
+    elif [[ -z "${FAILED_LIST}" ]]; then
       echo -e "${GREEN}✅ UPDATE COMPLETED SUCCESSFULLY${NC}"
     else
       echo -e "${YELLOW}⚠️  UPDATE COMPLETED WITH WARNINGS${NC}"
@@ -579,6 +695,10 @@ main() {
     update_homebrew
   fi
 
+  if [[ "${SKIP_TOOLS}" != true ]]; then
+    update_node
+  fi
+
   if [[ "${SKIP_LANGUAGES}" != true ]]; then
     update_languages
   fi
@@ -587,12 +707,23 @@ main() {
     update_tools
   fi
 
+  if [[ "${DOCKER_PRUNE}" == true ]]; then
+    docker_prune
+  fi
+
   # Cleanup, disk report, then summary
   cleanup
   disk_report
   show_summary
 
+  if [[ -n "${FAILED_LIST}" ]]; then
+    return 1
+  fi
+
   # Final success message
+  if [[ "${DRY_RUN}" == true ]]; then
+    return 0
+  fi
   echo ""
   echo -e "${GREEN}✅ Update complete!${NC}"
 }
