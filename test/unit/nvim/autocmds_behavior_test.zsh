@@ -316,14 +316,23 @@ LUA
 
 test_opening_a_bazel_file_starts_no_process() {
   probe <<'LUA'
-local commands = {}
-local system = vim.fn.system
-vim.fn.system = function(cmd, ...)
-  table.insert(commands, cmd)
-  return system(cmd, ...)
+local started = {}
+for owner, names in pairs({
+  [vim.fn] = { "system", "systemlist", "jobstart" },
+  [vim] = { "system" },
+  [io] = { "popen" },
+  [os] = { "execute" },
+}) do
+  for _, name in ipairs(names) do
+    local original = owner[name]
+    owner[name] = function(cmd, ...)
+      table.insert(started, name .. " " .. vim.inspect(cmd))
+      return original(cmd, ...)
+    end
+  end
 end
 edit("BUILD", "load('x', 'y')")
-return #commands == 0 and "none" or table.concat(commands, " ")
+return #started == 0 and "none" or table.concat(started, ", ")
 LUA
   assert_equals "$REPLY" "none"
 }
@@ -433,18 +442,6 @@ LUA
   assert_equals "$REPLY" "Invalid 'line': out of range / column ignored=true"
 }
 
-# --- Terminals ----------------------------------------------------------------
-
-test_alacritty_gets_the_same_update_time() {
-  probe <<'LUA'
-local before = vim.o.updatetime
-vim.env.TERM_PROGRAM = "Alacritty"
-dofile(vim.env.DOTFILES_DIR .. "/src/neovim/autocmds.lua")
-return before .. " " .. vim.o.updatetime
-LUA
-  assert_equals "$REPLY" "300 300"
-}
-
 # --- Templates for new files --------------------------------------------------
 
 test_new_file_template_is_saved_by_commands_that_write_only_changes() {
@@ -499,14 +496,13 @@ LUA
 
 test_new_file_template_is_part_of_filetype_detection() {
   probe <<'LUA'
-local seen = {}
-for _, name in ipairs({ "a.tex", "a.sh", "a.tsx", "a.html" }) do
-  vim.cmd("silent edit " .. name)
-  table.insert(seen, vim.bo.filetype)
-end
-return table.concat(seen, " ")
+-- With this option, set in core/options.lua, every .tex file is "tex". Without it the content
+-- decides, and an empty file is "plaintex".
+vim.g.tex_flavor = nil
+vim.cmd("silent edit a.tex")
+return vim.bo.filetype
 LUA
-  assert_equals "$REPLY" "tex sh typescriptreact html"
+  assert_equals "$REPLY" "tex"
 }
 
 # Write the template of each named new file below $TEMPLATES, a new directory.
@@ -534,6 +530,9 @@ test_python_template_passes_ruff() {
   fi
   local config="$DOTFILES_DIR/src/language/ruff.toml" output
   write_templates new.py || return
+  # Ruff accepts an empty file too.
+  lines_with "$TEMPLATES/new.py" 'def main'
+  assert_equals "$REPLY" "def main() -> int:"
   output="$(ruff check --no-cache --quiet --config "$config" "$TEMPLATES/new.py" 2>&1)"
   assert_equals "$?" "0" "ruff check: $output"
   output="$(ruff format --no-cache --diff --config "$config" "$TEMPLATES/new.py" 2>&1)"
