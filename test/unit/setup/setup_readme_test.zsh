@@ -4,19 +4,15 @@
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/install_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 README="$DOTFILES_DIR/src/setup/README.md"
 SCRIPTS=(install.sh update.sh symlinks.sh uninstall.sh)
 
-# Print the README's section about a script.
-section() {
-  awk -v heading="### $1" '/^##/ { on = ($0 == heading) } on' "$README"
-}
-
-# Print a "##" section of the README on one line, so that a phrase in it can be found where
-# the text wraps, also in a list.
+# Print a section of the README on one line, so that a phrase in it can be found where the text
+# wraps, also in a list.
 prose_of() {
-  awk -v heading="## $1" '/^## / { on = ($0 == heading) } on' "$README" | tr '\n' ' ' | tr -s ' '
+  section "$README" "$1" | tr '\n' ' ' | tr -s ' '
 }
 
 # Print the long options in the input, each one once.
@@ -30,7 +26,7 @@ test_documented_options_are_accepted() {
   local -a options
   new_sandbox
   for script in $SCRIPTS; do
-    options=("${(@f)$(section "$script" | options_in)}")
+    options=("${(@f)$(section "$README" "$script" | options_in)}")
     assert_not_empty "$options" "$script has no options in the README"
     for option in $options; do
       in_sandbox zsh -f "$SB_REPO/src/setup/$script" "$option" --help
@@ -47,7 +43,7 @@ test_every_option_is_documented() {
     in_sandbox zsh -f "$SB_REPO/src/setup/$script" --help
     assert_equals "$RC" 0 "$OUT_END"
     # Options that open a line of the help. A mode may be named without the dashes first.
-    assert_empty "$(comm -13 <(section "$script" | options_in) \
+    assert_empty "$(comm -13 <(section "$README" "$script" | options_in) \
       <(print -r -- "$OUT" | grep -oE '^ +([a-z]+, |-[a-z], )?--[a-z-]+' | options_in \
         | grep -vx -e --help))" "$script has options that the README does not mention"
   done
@@ -61,7 +57,7 @@ test_documented_links_and_backup_directory() {
   in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
   assert_equals "$RC" 0 "$OUT_END"
 
-  section symlinks.sh | sed -nE 's/^(src\/[^ ]+) → (~[^ ]+)$/\1 \2/p' \
+  section "$README" symlinks.sh | sed -nE 's/^(src\/[^ ]+) → (~[^ ]+)$/\1 \2/p' \
     | while read -r source target; do
       count+=1
       assert_equals "$(readlink "${target/#\~/$SB_HOME}")" "$SB_REPO/$source" "$target"
@@ -76,7 +72,7 @@ test_documented_links_and_backup_directory() {
 
 test_log_directory_and_its_limit_are_as_documented() {
   local text dir limit
-  text="$(section install.sh | tr '\n' ' ')"
+  text="$(section "$README" install.sh | tr '\n' ' ')"
   dir="$(print -r -- "$text" | sed -nE 's/.* a log to `~\/([^`]+)\/`.*/\1/p')"
   limit="$(print -r -- "$text" | sed -nE 's/.* keeps the last ([0-9]+).*/\1/p')"
   assert_not_empty "$dir" "the README should name the directory of the logs" || return
@@ -101,7 +97,7 @@ test_log_directory_and_its_limit_are_as_documented() {
 test_modes_on_other_linux_systems_are_as_documented() {
   local documented mode
   local -a working=()
-  documented="$(section install.sh | tr '\n' ' ' | tr -s ' ' \
+  documented="$(section "$README" install.sh | tr '\n' ' ' | tr -s ' ' \
     | sed -nE 's/.*On other Linux systems only `([^`]+)` works.*/\1/p')"
   assert_not_empty "$documented" "the README should say what works on other systems" || return
   for mode in --full --core --symlinks; do
@@ -127,7 +123,8 @@ test_core_on_macos_is_as_documented() {
 
 # Write what an installation on Linux runs to a file. The steps that the README says --core
 # skips are left out, but for setup_node, which installs fnm. The sandbox has no cargo until
-# something installs it: a package of that name, or the installer of Rust.
+# something installs it: a package of that name, or the release of rustup. That is the only
+# release with the right digest, so no other one gets installed.
 # Usage: record_linux_install <apt|dnf|pacman> <core|full> <file>
 record_linux_install() {
   local install_cargo
@@ -136,9 +133,8 @@ record_linux_install() {
   rm "$SANDBOX/bin/cargo"
   install_cargo="ln -sf '$TEST_TMP_DIR/recorder' '$SANDBOX/bin/cargo'"
   fake sudo "case \" \$* \" in *' cargo '*) $install_cargo ;; esac"
-  fake curl "case \"\$*\" in *rustup*) ;; *) exit 1 ;; esac
-    while [ \"\$1\" != --output ]; do shift; done
-    echo \"$install_cargo\" >\"\$2\""
+  print -rl -- '#!/bin/sh' "$install_cargo" >"$SANDBOX/rustup-init"
+  serve_release rustup "$SANDBOX/rustup-init"
   rm "$SB_REPO/src/git/install-git-hooks"
   run_install_code $1 $2 'setup_shell() { :; }; create_symlinks() { :; }
     setup_python() { :; }; setup_go_tools() { :; }; setup_ruby_tools() { :; }
@@ -178,19 +174,16 @@ test_docker_prune_age_is_as_documented() {
   in_sandbox zsh -f "$SB_REPO/src/setup/update.sh" --skip-system --skip-packages \
     --skip-languages --skip-tools --docker-prune
   assert_equals "$RC" 0 "$OUT_END"
-  days="$(section update.sh | sed -nE 's/.*over ([0-9]+) days.*/\1/p')"
+  days="$(section "$README" update.sh | sed -nE 's/.*over ([0-9]+) days.*/\1/p')"
   assert_contains "$(calls)" "docker image prune -a --filter until=$(( days * 24 ))h"
 }
 
 test_work_machine_time_limits_are_as_documented() {
-  local text check_machine tool limit
+  local text tool limit
   text="$(prose_of 'Work Machine Detection')"
   new_sandbox
   use_short_package_lists
-  check_machine="$SB_REPO/.dotfiles.private/bin/check-machine"
-  mkdir -p "${check_machine:h}"
-  print -r -- $'#!/bin/sh\necho work' >"$check_machine"
-  chmod +x "$check_machine"
+  make_work_machine
   fake_brew
   for tool in xcode-select starship; do fake "$tool"; done
   fake timeout 'shift; exec "$@"'
