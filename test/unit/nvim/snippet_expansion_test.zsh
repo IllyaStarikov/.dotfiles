@@ -662,6 +662,10 @@ for _, ft in ipairs({ "c", "cpp", "go", "java", "javascript", "css" }) do
 end
 H.eq(H.expand("java", "", "/** todo"), { "/** TODO: " }, "first line of a doc comment")
 H.eq(H.expand("java", "", "/* a */ /* todo"), { "/* a */ /* TODO: " }, "second block comment")
+-- No space has to precede the marker.
+H.eq(H.expand("typescriptreact", "", "<p>{/* todo"), { "<p>{/* TODO: " }, "JSX comment")
+H.eq(H.expand("cpp", "", "f(/* todo"), { "f(/* TODO: " }, "comment after a parenthesis")
+H.eq(H.expand("css", "", "a{color:red;/* todo"), { "a{color:red;/* TODO: " }, "css, no space")
 LUA
 }
 
@@ -674,6 +678,24 @@ for _, case in ipairs({
   { "java", " */ todo", " */ // TODO: " },
   { "css", "/* a */ todo", "/* a */ /* TODO:  */" },
   { "html", "<!-- a --> todo", "<!-- a --> <!-- TODO:  -->" },
+}) do
+  local ft, text, expected = unpack(case)
+  H.eq(H.expand(ft, "", text), { expected }, ("%s, %q"):format(ft, text))
+end
+LUA
+}
+
+# "src/*.ts" has the marker of a block comment in it, but starts none.
+test_todo_after_a_glob_in_a_string_is_a_comment() {
+  run_case <<'LUA'
+local H = ...
+for _, case in ipairs({
+  { "typescript", 'include: ["src/*.ts"], todo', 'include: ["src/*.ts"], // TODO: ' },
+  { "javascript", 'glob("lib/**/*.js"); todo', 'glob("lib/**/*.js"); // TODO: ' },
+  { "go", 'filepath.Glob("/etc/*") todo', 'filepath.Glob("/etc/*") // TODO: ' },
+  { "cpp", 'glob("a/*") /* todo', 'glob("a/*") /* TODO: ' },
+  { "java", "/* a/*.b todo", "/* a/*.b TODO: " },
+  { "java", " * a/*.b todo", " * a/*.b TODO: " },
 }) do
   local ft, text, expected = unpack(case)
   H.eq(H.expand(ft, "", text), { expected }, ("%s, %q"):format(ft, text))

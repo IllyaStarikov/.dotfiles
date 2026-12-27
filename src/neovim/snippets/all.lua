@@ -41,14 +41,16 @@ local function in_comment(before, open, close)
   if close == "" and before:find(open, 1, true) then
     return true
   end
-  -- The languages with // comments have block comments too.
+  local before_open = ""
   if open == "//" then
-    open, close = "/*", "*/"
+    -- These languages have block comments too. In a string such as "src/*.ts" none starts, so the
+    -- marker counts only after white space or an opening bracket, as in JSX.
+    open, close, before_open = "/*", "*/", "[%s(%[{]"
   end
   if close == "" then
     return false
   end
-  local comment = before:match(".*" .. vim.pesc(open) .. "(.*)")
+  local comment = (" " .. before):match(".*" .. before_open .. vim.pesc(open) .. "(.*)")
   if not comment and open == "/*" then
     -- A continuation line: " * todo"
     comment = before:match("^%s*%*%s(.*)")
