@@ -1073,6 +1073,32 @@ require("lazy").setup({
       -- Language-specific DAP adapters
       "jay-babu/mason-nvim-dap.nvim", -- Auto-install debug adapters
     },
+    event = "BufNewFile */.vscode/launch.json", -- nvim-dap starts this file with a template
+    cmd = {
+      -- keep-sorted start
+      "DapClearBreakpoints",
+      "DapContinue",
+      "DapDisconnect",
+      "DapEval",
+      "DapInstall",
+      "DapNew",
+      "DapPause",
+      "DapRestartFrame",
+      "DapSetLogLevel",
+      "DapShowLog",
+      "DapStepInto",
+      "DapStepOut",
+      "DapStepOver",
+      "DapTerminate",
+      "DapToggleBreakpoint",
+      "DapToggleRepl",
+      "DapUninstall",
+      "DapVirtualTextDisable",
+      "DapVirtualTextEnable",
+      "DapVirtualTextForceRefresh",
+      "DapVirtualTextToggle",
+      -- keep-sorted end
+    },
     config = function()
       -- The interpreter to debug a Python program with: the active environment, then a virtual
       -- environment at or above the file, then python3 from PATH.
@@ -1921,8 +1947,8 @@ require("lazy").setup({
       task = "📌",
     },
   },
-  -- Nothing here shows its result, and it would hold up the UI and fetch every plugin hourly.
-  -- :Lazy check looks for updates on demand.
+  -- It would hold up the UI and fetch every plugin hourly, only to list the updates in :Lazy.
+  -- :Lazy check does that on demand.
   checker = {
     enabled = false,
   },

@@ -284,7 +284,8 @@ local function commands()
 end
 -- fugitive keeps these names only to say what replaced them, or as a second spelling.
 local outdated = { "Gremove", "Gdelete", "Gmove", "Grename", "Gbrowse", "GcLog", "GlLog" }
-for _, name in ipairs({ "aerial.nvim", "diffview.nvim", "vim-fugitive", "minuet-ai.nvim" }) do
+local names = { "aerial.nvim", "diffview.nvim", "vim-fugitive", "minuet-ai.nvim", "nvim-dap" }
+for _, name in ipairs(names) do
   local plugin = require("lazy.core.config").plugins[name]
   local before = commands()
   out("loaded_" .. name, is_loaded(name))
@@ -303,7 +304,7 @@ for _, name in ipairs({ "aerial.nvim", "diffview.nvim", "vim-fugitive", "minuet-
 end
 LUA
 
-for name in aerial.nvim diffview.nvim vim-fugitive minuet-ai.nvim; do
+for name in aerial.nvim diffview.nvim vim-fugitive minuet-ai.nvim nvim-dap; do
   expect_fact "$name is not loaded at startup" loaded_$name false
   expect_fact "Every command of $name works before it is loaded" no_stub_$name ""
   expect_fact "$name defines every command that loads it" no_command_$name ""
@@ -689,6 +690,18 @@ expect_fact "<leader>db still works once the debugger is loaded" \
 expect_fact "Every debug key calls its function" wrong_debug_keys ""
 expect_fact "A debug key does nothing when its prompt is cancelled" calls_after_cancel ""
 expect_fact "The statusline names a running debug session" session_in_statusline true
+
+# nvim-dap fills in a new launch.json, so that file has to load it, and no other new file may.
+probe personal <<'LUA'
+vim.fn.mkdir(vim.env.SANDBOX .. "/files/new_project")
+vim.cmd.cd(vim.env.SANDBOX .. "/files/new_project")
+vim.cmd("edit .vscode/settings.json")
+out("dap_after_new_file", is_loaded("nvim-dap"))
+vim.cmd("edit .vscode/launch.json")
+out("template", text():find('"configurations"', 1, true) ~= nil)
+LUA
+expect_fact "Another new file does not load the debugger" dap_after_new_file false
+expect_fact "A new launch.json starts with a template" template true
 
 # A debug adapter that accepts every request and starts no program.
 cat >"$SANDBOX/adapter.lua" <<'LUA'
