@@ -11,6 +11,8 @@ readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitscripts.XXXXXX")"
 # Assembled here, because the repo's own secret scan would stop on the whole string.
 readonly FAKE_SECRET="ghp_""aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zC3"
 
+# TEST_TMP_DIR may lie in a checkout, which must not get the hooks and commits of the tests.
+export GIT_CEILING_DIRECTORIES="$WORK"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Tester GIT_AUTHOR_EMAIL=tester@example.invalid
 export GIT_COMMITTER_NAME=Tester GIT_COMMITTER_EMAIL=tester@example.invalid
@@ -148,9 +150,11 @@ test_dir_option_without_a_value_is_a_usage_error() {
 test_installer_fails_outside_a_repo() {
   fresh
   mkdir "$ROOT/plain"
+  git init -q "$WORK" # as when TEST_TMP_DIR lies in a checkout
   run "$CHECKOUT/src/git/install-git-hooks" -d "$ROOT/plain"
   assert_failure $RC
   assert_contains "$OUT" "not a git repository"
+  [[ ! -L "$WORK/.git/hooks/pre-commit" ]] || fail "a hook went into the repo around the test"
 }
 
 test_installer_leaves_a_shared_hooks_directory_alone() {
