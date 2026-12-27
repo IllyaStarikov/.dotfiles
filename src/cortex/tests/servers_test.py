@@ -5,6 +5,7 @@ Tests for servers.py module. The processes are stand-ins started by the tests.
 import http.server
 import os
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -91,19 +92,34 @@ class TestProcesses(unittest.TestCase):
         self.assertTrue(self.pid_file.exists())
 
 
+class LocalServer(http.server.HTTPServer):
+    """HTTPServer without the lookup of its own name, which takes seconds on some machines."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 class TestProbe(unittest.TestCase):
     """Test the live probe against a local HTTP server."""
 
     def setUp(self):
+        # The type and the body of the answer to each path; any other path is not found
+        self.answers = {"/api/tags": ("application/json; charset=utf-8", '{"models": []}')}
+        answers = self.answers
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                self.send_response(200 if self.path == "/api/tags" else 404)
+                content_type, body = answers.get(self.path, ("text/plain", "Not Found"))
+                self.send_response(200 if self.path in answers else 404)
+                self.send_header("Content-Type", content_type)
                 self.end_headers()
+                self.wfile.write(body.encode())
 
             def log_message(self, *args):
                 pass
 
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_port
         thread = threading.Thread(target=self.server.serve_forever, args=(0.01,))
         thread.start()
@@ -115,6 +131,29 @@ class TestProbe(unittest.TestCase):
         """Something else on the port is not the server asked for."""
         self.assertTrue(servers.is_responding("ollama", self.port))
         self.assertFalse(servers.is_responding("mlx", self.port))
+
+    def test_other_web_servers_do_not_count(self):
+        """Some answer every path with status 200, mostly with a page of their own."""
+        endpoints = (("mlx", "/v1/models", "data"), ("ollama", "/api/tags", "models"))
+        for provider, path, key in endpoints:
+            for content_type, body, expected in (
+                ("application/json", f'{{"{key}": [{{"id": "m"}}]}}', True),
+                ("application/json", f'{{"{key}": []}}', True),
+                ("application/json", '{"status": "ok"}', False),
+                ("application/json", "[]", False),
+                ("application/json", "1", False),
+                ("application/json", "{", False),
+                ("text/html", "<!DOCTYPE html>", False),
+                ("text/html", "", False),
+            ):
+                with self.subTest(provider=provider, content_type=content_type, body=body):
+                    self.answers[path] = (content_type, body)
+                    self.assertEqual(servers.is_responding(provider, self.port), expected)
+
+    def test_mlx_server_without_a_huggingface_cache(self):
+        """mlx_lm lists the models of that cache, and sends no body when there is none."""
+        self.answers["/v1/models"] = ("application/json", "")
+        self.assertTrue(servers.is_responding("mlx", self.port))
 
     def test_proxy_is_not_asked(self):
         """A proxy from the environment cannot reach the ports of this machine."""

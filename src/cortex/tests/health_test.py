@@ -152,6 +152,12 @@ class TestHealthMonitor(unittest.TestCase):
             self.assertEqual(url, f"http://localhost:{port}{path}")
             self.assertEqual(result["port"], port)
 
+    def test_mlx_server_without_a_huggingface_cache(self):
+        """Test the answer without a body that mlx_lm sends then; aiohttp reads it as None."""
+        result, _ = self._probe("mlx_server", return_value=make_cm(make_response(200)))
+        self.assertEqual((result["status"], result["models"]), ("healthy", 0))
+        self.assertTrue(result["running"])
+
     def test_server_checks_report_every_failure(self):
         """Test that each kind of failure has its status and never breaks the summary."""
         bad_json = make_response(200)
@@ -159,7 +165,8 @@ class TestHealthMonitor(unittest.TestCase):
         cases = (
             ({"return_value": make_cm(make_response(404))}, "error", "HTTP 404"),
             ({"return_value": make_cm(bad_json)}, "error", "ContentTypeError"),
-            ({"return_value": make_cm(make_response(200, []))}, "error", "AttributeError"),
+            ({"return_value": make_cm(make_response(200, []))}, "error", "TypeError"),
+            ({"return_value": make_cm(make_response(200, {"a": 1}))}, "error", "KeyError"),
             ({"side_effect": aiohttp.ServerDisconnectedError()}, "error", "ServerDisconnected"),
             ({"side_effect": asyncio.TimeoutError()}, "timeout", "not responding"),
             ({"side_effect": ConnectionError()}, "offline", None),

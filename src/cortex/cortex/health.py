@@ -14,6 +14,7 @@ import psutil
 
 from .config import API_KEY_VARS
 from .providers.mlx import LEGACY_MODELS_DIR, hub_cache_dir, local_model_dirs, mlx_models_dir
+from .servers import PROBES
 
 logger = logging.getLogger(__name__)
 
@@ -119,14 +120,20 @@ class HealthMonitor:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    async def _probe(self, url: str, key: str, port: int) -> Dict[str, Any]:
-        """Ask a server for its models, which it lists under key."""
+    async def _probe(self, provider: str) -> Dict[str, Any]:
+        """Ask the server of a provider for its models."""
+        port = self.ports[provider]
+        path, key = PROBES[provider]
+        url = f"http://localhost:{port}{path}"
         result = {"status": "error", "running": False, "port": port}
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=PROBE_TIMEOUT) as response:
                     if response.status == 200:
-                        models = (await response.json()).get(key) or []
+                        answer = await response.json()
+                        # None is an answer without a body: mlx_lm sends that when there is no
+                        # HuggingFace cache whose models it could list
+                        models = [] if answer is None else answer[key] or []
                         result.update(status="healthy", running=True, models=len(models))
                     else:
                         result["message"] = f"HTTP {response.status}"
@@ -136,20 +143,18 @@ class HealthMonitor:
             result.update(status="timeout", message="Server not responding")
         except OSError:
             result["status"] = "offline"
-        except (aiohttp.ClientError, ValueError, AttributeError) as e:
+        except (aiohttp.ClientError, ValueError, LookupError, TypeError) as e:
             result["message"] = f"Unexpected answer ({type(e).__name__})"
         result["timestamp"] = time.time()
         return result
 
     async def check_mlx_server(self) -> Dict[str, Any]:
         """Check if MLX server is running and responsive."""
-        port = self.ports["mlx"]
-        return await self._probe(f"http://localhost:{port}/v1/models", "data", port)
+        return await self._probe("mlx")
 
     async def check_ollama_server(self) -> Dict[str, Any]:
         """Check if Ollama server is running."""
-        port = self.ports["ollama"]
-        return await self._probe(f"http://localhost:{port}/api/tags", "models", port)
+        return await self._probe("ollama")
 
     async def check_api_keys(self) -> Dict[str, Any]:
         """Check if API keys are configured."""

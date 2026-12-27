@@ -54,7 +54,8 @@ cortex status
   only
 - `logs` - View the most recent server log, or that of one provider with `-p`
 - `status` - Show the current model and every local server that answers, whoever started it. An MLX
-  server is looked for on the port that `start -b` gave it, else on the configured one
+  server is looked for on the port that `start -b` gave it, else on the configured one. Another
+  program on that port, such as a development web server, is not shown
 - `health` - Check the system, the servers, the API keys, the network and disk space
 - `chat -e MODEL -e MODEL "question"` - Ask several local models in parallel
 

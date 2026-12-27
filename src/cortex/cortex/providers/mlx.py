@@ -50,15 +50,14 @@ def _is_complete(model_dir: Path) -> bool:
     """Whether a directory holds a model, and not the start or the remains of a download."""
     if not (model_dir / "config.json").is_file():
         return False
-    index = model_dir / "model.safetensors.index.json"
-    if not index.is_file():
-        return any(weights.is_file() for weights in model_dir.glob("*.safetensors"))
-    # The weights are in several files, which arrive one after the other
-    try:
-        names = set(json.loads(index.read_text())["weight_map"].values())
-        return bool(names) and all((model_dir / name).is_file() for name in names)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError):
-        return False
+    # The files that mlx_lm loads. It ignores the index next to them, which in many repositories
+    # is that of the original model and names other files.
+    names = [path.name for path in model_dir.glob("model*.safetensors") if path.is_file()]
+    # Weights in several files arrive one after the other; each name ends with their number.
+    # Most models count them from 1, some from 0 up to that number.
+    totals = [int(total) for total in re.findall(r"-of-(\d+)\.safetensors", " ".join(names))]
+    from_zero = any("-00000-of-" in name for name in names)
+    return len(names) >= max(totals, default=1) + from_zero
 
 
 def _find_downloaded(provider_config: Optional[Dict[str, Any]], model_id: str) -> Optional[Path]:

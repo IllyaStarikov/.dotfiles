@@ -478,22 +478,28 @@ class TestMLXProvider(unittest.TestCase):
             return available
 
         model_dir = self._hub_snapshot("mlx-community/m")
-        model_dir.mkdir(parents=True)
-        (model_dir / "config.json").write_text("{}")
-        index = model_dir / "model.safetensors.index.json"
-        shards = [f"model-0000{n}-of-00002.safetensors" for n in (1, 2)]
-        index.write_text(json.dumps({"weight_map": {"a": shards[0], "b": shards[1]}}))
-
-        (model_dir / shards[0]).touch()
-        self.assertFalse(found())
-        (model_dir / shards[1]).touch()
-        self.assertTrue(found())
-
-        weight_maps = ("[]", "{}", '{"a": 1}')
-        for broken in ("", "[]", "{}", *(f'{{"weight_map": {given}}}' for given in weight_maps)):
-            with self.subTest(broken=broken):
-                index.write_text(broken)
-                self.assertFalse(found())
+        shard = "model-0000{}-of-0000{}.safetensors"
+        for case, names in (
+            ("one file", ["model.safetensors"]),
+            ("two files", [shard.format(n, 2) for n in (1, 2)]),
+            ("counted from 0 to 2", [shard.format(n, 2) for n in (0, 1, 2)]),
+        ):
+            # Many repositories have the index of the original model, which had other files
+            for indexed in (names, [shard.format(n, 9) for n in range(1, 10)], None):
+                with self.subTest(case=case, indexed=indexed):
+                    shutil.rmtree(model_dir, ignore_errors=True)
+                    model_dir.mkdir(parents=True)
+                    (model_dir / "config.json").write_text("{}")
+                    # The original format of some models, which mlx_lm does not load
+                    (model_dir / "consolidated.safetensors").touch()
+                    if indexed:
+                        weight_map = {f"layer{n}": name for n, name in enumerate(indexed)}
+                        index = model_dir / "model.safetensors.index.json"
+                        index.write_text(json.dumps({"weight_map": weight_map}))
+                    for name in names:
+                        self.assertFalse(found(), f"before {name}")
+                        (model_dir / name).touch()
+                    self.assertTrue(found())
 
     def test_hub_cache_can_be_moved(self):
         """Test the variables that HuggingFace tools read."""

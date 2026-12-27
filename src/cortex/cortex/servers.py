@@ -9,8 +9,8 @@ from pathlib import Path
 
 import psutil
 
-# What a server answers with status 200 once it is up
-PROBE_PATHS = {"mlx": "/v1/models", "ollama": "/api/tags"}
+# Where a server lists its models once it is up, and the key that holds the list
+PROBES = {"mlx": ("/v1/models", "data"), "ollama": ("/api/tags", "models")}
 
 # Words that the command line of a server contains, however it was started
 COMMAND_WORDS = {"mlx": ("mlx_lm", "server"), "ollama": ("ollama", "serve")}
@@ -31,13 +31,19 @@ def is_responding(provider: str, port: int) -> bool:
     """Whether the provider's server answers on a local port."""
     import requests
 
+    path, key = PROBES[provider]
     try:
-        url = f"http://127.0.0.1:{port}{PROBE_PATHS[provider]}"
         with requests.Session() as session:
             # A proxy from the environment cannot reach the ports of this machine
             session.trust_env = False
-            return session.get(url, timeout=2).status_code == 200
-    except requests.RequestException:
+            response = session.get(f"http://127.0.0.1:{port}{path}", timeout=2)
+        # Other web servers may use the port, and many answer every path with a page
+        content_type = response.headers.get("Content-Type", "")
+        if response.status_code != 200 or not content_type.startswith("application/json"):
+            return False
+        # mlx_lm sends no body when there is no HuggingFace cache whose models it could list
+        return not response.content or key in response.json()
+    except (requests.RequestException, ValueError, TypeError):
         return False
 
 
