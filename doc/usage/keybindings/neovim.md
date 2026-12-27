@@ -1,31 +1,36 @@
 # Neovim Keybindings
 
-> **Complete keybinding reference for Neovim**
+> **Keybinding reference for Neovim**
 
 ## Leader Key: `Space`
 
-All custom commands use the Space key as leader. Keybindings are organized by prefix.
+Most custom commands start with the Space key. Keybindings are organized by prefix. The same tables
+are next to the code, in [KEYMAPS.md](../../../src/neovim/keymaps/KEYMAPS.md), and
+`<leader>fk` searches the live mappings.
 
 ## Leader Key Prefixes
 
-| Prefix      | Category                       |
-| ----------- | ------------------------------ |
-| `<leader>a` | AI (CodeCompanion)             |
-| `<leader>b` | Buffer                         |
-| `<leader>c` | Code (symbols, LSP, run)       |
-| `<leader>d` | Debug (DAP)                    |
-| `<leader>e` | Editor (zen, toggles)          |
-| `<leader>f` | Find (Telescope)               |
-| `<leader>g` | Git                            |
-| `<leader>l` | Language (filetype-specific)   |
-| `<leader>n` | Notes (scratch, notifications) |
-| `<leader>o` | Open (explorer, terminal)      |
-| `<leader>q` | Quickfix                       |
-| `<leader>w` | Window                         |
+| Prefix      | Category                     |
+| ----------- | ---------------------------- |
+| `<leader>a` | AI (CodeCompanion)           |
+| `<leader>b` | Buffer                       |
+| `<leader>c` | Code (symbols, LSP, run)     |
+| `<leader>d` | Debug (DAP)                  |
+| `<leader>e` | Editor (zen, toggles)        |
+| `<leader>f` | Find (Telescope)             |
+| `<leader>g` | Git                          |
+| `<leader>l` | Language (filetype-specific) |
+| `<leader>n` | Notes (notifications)        |
+| `<leader>o` | Open (explorer, terminal)    |
+| `<leader>q` | Quickfix                     |
+| `<leader>w` | Window                       |
+| `<leader>x` | Scratch                      |
 
 ---
 
 ## AI (`<leader>a`)
+
+Not mapped on a work machine, where CodeCompanion does not load.
 
 | Keys         | Action                   |
 | ------------ | ------------------------ |
@@ -51,34 +56,34 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 
 ## Buffer (`<leader>b`)
 
-| Keys           | Action               |
-| -------------- | -------------------- |
-| `<leader>bd`   | Delete buffer        |
-| `<leader>bD`   | Delete all buffers   |
-| `<leader>bo`   | Delete other buffers |
-| `<leader>bb`   | List buffers         |
-| `<leader>b1-9` | Go to buffer 1-9     |
+| Keys           | Action                     |
+| -------------- | -------------------------- |
+| `<leader>bd`   | Delete buffer              |
+| `<leader>bD`   | Delete all buffers         |
+| `<leader>bo`   | Close other buffers        |
+| `<leader>bb`   | List buffers               |
+| `<leader>b1-9` | Buffer 1-9 in the tab line |
 
 ## Code (`<leader>c`)
 
-| Keys         | Action                   |
-| ------------ | ------------------------ |
-| `<leader>cr` | Run file                 |
-| `<leader>cm` | Make (pick target)       |
-| `<leader>cM` | Make (default)           |
-| `<leader>cn` | Next symbol              |
-| `<leader>cp` | Previous symbol          |
-| `<leader>cN` | Next symbol (parent)     |
-| `<leader>cP` | Previous symbol (parent) |
-| `<leader>cg` | Go to symbol             |
-| `<leader>cF` | Find symbols (Telescope) |
-| `<leader>ca` | Code action              |
-| `<leader>rn` | Rename symbol            |
-| `<leader>ch` | Hover                    |
-| `<leader>cd` | Go to definition         |
-| `<leader>cD` | Go to declaration        |
-| `<leader>ci` | Go to implementation     |
-| `<leader>ct` | Go to type definition    |
+| Keys         | Action                          |
+| ------------ | ------------------------------- |
+| `<leader>cr` | Run file, or selection (visual) |
+| `<leader>cm` | Make (pick target)              |
+| `<leader>cM` | Make (default)                  |
+| `<leader>cn` | Next symbol                     |
+| `<leader>cp` | Previous symbol                 |
+| `<leader>cN` | Next symbol (parent)            |
+| `<leader>cP` | Previous symbol (parent)        |
+| `<leader>cg` | Go to symbol                    |
+| `<leader>cF` | Find symbols (Telescope)        |
+| `<leader>ca` | Code action                     |
+| `<leader>rn` | Rename symbol (LSP)             |
+| `<leader>ch` | Hover                           |
+| `<leader>cd` | Go to definition                |
+| `<leader>cD` | Go to declaration               |
+| `<leader>ci` | Go to implementation            |
+| `<leader>ct` | Go to type definition           |
 
 ## Debug (`<leader>d`)
 
@@ -135,7 +140,7 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `<leader>fr`  | Recent files       |
 | `<leader>fd`  | Dotfiles/config    |
 | `<leader>fp`  | Plugin files       |
-| `<leader>fg`  | Grep               |
+| `<leader>fg`  | Grep / selection   |
 | `<leader>fG`  | Grep (+hidden)     |
 | `<leader>f/`  | Word under cursor  |
 | `<leader>fb`  | Buffers            |
@@ -158,13 +163,14 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | ------------ | ------------------ |
 | `<leader>gg` | Lazygit            |
 | `<leader>gG` | Lazygit (file dir) |
-| `<leader>gb` | Blame line         |
+| `<leader>gb` | Blame file         |
+| `<leader>gl` | Blame line         |
 | `<leader>gB` | Browse in GitHub   |
 | `<leader>gf` | Git files          |
 | `<leader>gs` | Status             |
 | `<leader>gc` | Commits            |
 | `<leader>gC` | Buffer commits     |
-| `<leader>gd` | Diff               |
+| `<leader>gd` | Diff in a split    |
 
 ## Language (`<leader>l`)
 
@@ -179,25 +185,23 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `<leader>llk` | Clean              |
 | `<leader>llK` | Clean all          |
 | `<leader>lli` | Info               |
-| `<leader>llr` | Reverse search     |
 | `<leader>llb` | Bold (visual)      |
 | `<leader>lli` | Italic (visual)    |
 | `<leader>ll$` | Math mode (visual) |
 
+To jump from the PDF to the source, start in the PDF viewer.
+
 ### Markdown (`<leader>lm`)
 
-| Keys          | Action                   |
-| ------------- | ------------------------ |
-| `<leader>lmp` | Toggle preview           |
-| `<leader>lmf` | Toggle folding           |
-| `<leader>lme` | Toggle auto-expand folds |
+| Keys          | Action                 |
+| ------------- | ---------------------- |
+| `<leader>lmp` | Toggle rendering       |
+| `<leader>lmP` | Toggle browser preview |
 
 ## Notes (`<leader>n`)
 
 | Keys         | Action                |
 | ------------ | --------------------- |
-| `<leader>nn` | New scratch           |
-| `<leader>ns` | Select scratch        |
 | `<leader>nh` | Notification history  |
 | `<leader>nd` | Dismiss notifications |
 | `<leader>nD` | Dashboard             |
@@ -245,49 +249,60 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `<leader>wl`  | Next tab            |
 | `<leader>wh`  | Previous tab        |
 
+## Scratch (`<leader>x`)
+
+| Keys         | Action                                  |
+| ------------ | --------------------------------------- |
+| `<leader>xS` | Toggle scratch (current ft or markdown) |
+| `<leader>xn` | New scratch (pick filetype)             |
+| `<leader>xs` | Select scratch                          |
+| `<leader>xL` | List scratches                          |
+
 ---
 
 ## Non-Leader Keymaps
 
 ### Navigation
 
-| Keys              | Action               |
-| ----------------- | -------------------- |
-| `Ctrl+h/j/k/l`    | Window navigation    |
-| `Shift+Up/Down`    | Resize height       |
-| `Shift+Left/Right` | Resize width        |
-| `Tab` / `S-Tab`   | Next/prev buffer     |
-| `S-h` / `S-l`     | Next/prev buffer     |
-| `[b` / `]b`       | Next/prev buffer     |
-| `[t` / `]t`       | Next/prev TODO comment |
-| `[q` / `]q`       | Next/prev quickfix   |
-| `[l` / `]l`       | Next/prev location   |
-| `[w` / `]w`       | Next/prev diagnostic |
-| `[W` / `]W`       | Next/prev error      |
+| Keys               | Action                 |
+| ------------------ | ---------------------- |
+| `Ctrl+h/j/k/l`     | Window navigation      |
+| `Shift+Up/Down`    | Resize height          |
+| `Shift+Left/Right` | Resize width           |
+| `Tab` / `S-Tab`    | Next/prev buffer       |
+| `S-h` / `S-l`      | Next/prev buffer       |
+| `[b` / `]b`        | Next/prev buffer       |
+| `[t` / `]t`        | Next/prev TODO comment |
+| `[q` / `]q`        | Next/prev quickfix     |
+| `[l` / `]l`        | Next/prev location     |
+| `[w` / `]w`        | Next/prev diagnostic   |
+| `[W` / `]W`        | Next/prev error        |
 
 ### File Navigation
 
-| Keys | Action                        |
-| ---- | ----------------------------- |
-| `gf` | Go to file (with line number) |
-| `gw` | Open file in new window       |
-| `gv` | Open file in vsplit           |
-| `gs` | Open file in split            |
-| `gt` | Open file in new tab          |
-| `-`  | Open explorer                 |
+| Keys | Action                       |
+| ---- | ---------------------------- |
+| `gf` | Go to file (line and column) |
+| `gw` | Open file in new tab         |
+| `gv` | Open file in vsplit          |
+| `gs` | Open file in split           |
+| `gt` | Open file in new tab         |
+| `-`  | Open explorer                |
 
 ### LSP
 
-| Keys     | Action               |
-| -------- | -------------------- |
-| `gd`     | Go to definition     |
-| `gD`     | Go to declaration    |
-| `gi`     | Go to implementation |
-| `gr`     | Go to references     |
-| `K`      | Hover documentation  |
-| `Ctrl+]` | Go to definition     |
-| `Ctrl+\` | Find references      |
-| `K`      | Hover                |
+| Keys     | Action           |
+| -------- | ---------------- |
+| `gd`     | Definition       |
+| `gD`     | Declaration      |
+| `gi`     | Implementation   |
+| `gr`     | References       |
+| `K`      | Hover            |
+| `Ctrl+]` | Definition / tag |
+| `Ctrl+\` | Find references  |
+
+`Ctrl+]` is Neovim's own key: it goes to the definition where a language server is attached, and
+follows the tag or help link elsewhere.
 
 ### Editing
 
@@ -297,6 +312,7 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `Alt+j/k`          | Move line down/up         |
 | `J` / `K` (visual) | Move selection down/up    |
 | `p` (visual)       | Paste without yanking     |
+| `S` (visual)       | Surround the selection    |
 | `Q`                | Play macro q              |
 | `J`                | Join lines (cursor stays) |
 
@@ -307,7 +323,11 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `<leader>y` | Yank to system clipboard |
 | `<leader>Y` | Yank line to clipboard   |
 | `<leader>p` | Paste without yanking    |
-| `<leader>d` | Delete without yanking   |
+| `<leader>D` | Delete without yanking   |
+| `<leader>d` | The same, see below      |
+
+`<leader>d` is also the prefix of the debug keys, so with the motion `iw` it steps into a call. Use
+`<leader>D` for motions that start with a letter of the Debug table.
 
 ### Scroll Centering
 
@@ -346,6 +366,9 @@ All custom commands use the Space key as leader. Keybindings are organized by pr
 | `F10`              | DAP step over                  |
 | `F11`              | DAP step into                  |
 | `F12`              | DAP step out                   |
+
+`F5` saves and runs a Python file. In other files, and during a debug session, it starts or
+continues debugging.
 
 ---
 

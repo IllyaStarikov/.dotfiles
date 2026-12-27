@@ -1,175 +1,63 @@
 # Command Reference
 
-> **Quick lookup for all command aliases and functions**
+> **Aliases, functions and tools for the shell**
 
-## Overview
+## Pages
 
-This section provides comprehensive command references for Git, shell, and modern CLI tools. Commands are organized by category with examples for quick reference.
-
-## Available References
-
-### [Git Commands](git.md)
-
-Version control aliases:
-
-- Basic workflow commands
-- Advanced operations
-- Semantic branch creation
-- GitHub CLI integration
-
-### [Shell Commands](shell.md)
-
-Zsh aliases and functions:
-
-- Navigation shortcuts
-- File operations
-- System utilities
-- Custom functions
-
-### [Modern CLI Tools](modern-cli.md)
-
-Enhanced Unix commands:
-
-- Better alternatives (ripgrep, fd, bat)
-- Performance comparisons
-- Integration examples
-- Configuration tips
-
-### [Tools Comparison](tools-comparison.md)
-
-Detailed comparisons:
-
-- Performance benchmarks
-- Feature matrices
-- Use case recommendations
-- Migration tips
+- [Shell Commands](shell.md) - Navigation, files, system, themes, maintenance
+- [Git Commands](git.md) - Common workflows with the Git aliases
+- [Modern CLI Tools](modern-cli.md) - Which tools replace the traditional ones, and how they are
+  set up
+- [Tools Comparison](tools-comparison.md) - What the tools can do, side by side
 
 ## Most Used Commands
 
-### Daily Workflow
-
 ```bash
 # Navigation
-z project        # Jump to project
-ll              # List with details
-ff              # Find files
+z project              # Go to a directory you use often
+l                      # List the files with details
+lt                     # Show them as a tree
 
 # Git
-gs              # Status
-gaa             # Add all
-gcm "fix: bug"  # Commit
-gp              # Push
+gs                     # Status
+gaa                    # Add everything
+gcm "fix: bug"         # Commit
+gp                     # Push
+lg                     # Lazygit
 
 # Search
-rg "TODO"       # Find in files
-fd .py          # Find Python files
-```
+fd -e py               # Find Python files
+rg "TODO"              # Search in files
+vi "$(fd -e py | fzf)" # Pick a file and open it
 
-### Quick Operations
-
-```bash
-# File management
-mkd new-dir     # Make and enter
-trash file      # Safe delete
-extract arc.zip # Extract archive
+# Files
+trash file             # Delete, with a way back
+extract archive.zip    # Unpack
 
 # System
-htop            # Process monitor
-duf             # Disk usage
-theme           # Switch theme
+top                    # Processes
+df                     # Free space
+theme                  # Pick a theme
+update                 # Update packages, plugins and tools
 ```
 
-## Command Categories
+## How the Git Aliases Are Named
 
-### Navigation & Files
+- `g` is `git`, and the next letters are the command: `gs` status, `gd` diff, `gco` checkout
+- `gc*` commits: `gc`, `gcm` with a message, `gca` to amend. `gcb` creates a branch
+- `gb*` lists branches: `gb`, `gba` with the remote ones
+- `gp` pushes and `gpl` pulls
 
-- Directory jumping with `z`
-- Modern `ls` alternatives
-- File search and manipulation
+## Adding Your Own
 
-### Development
-
-- Git workflow aliases
-- Editor shortcuts
-- Build and test commands
-
-### System & Network
-
-- Process management
-- Network utilities
-- System information
-
-### Text Processing
-
-- Search with ripgrep
-- File viewing with bat
-- Text manipulation
-
-## Alias Naming Conventions
-
-Our aliases follow consistent patterns:
-
-### Git Aliases
-
-- `g*` - Git commands (gs, gaa, gco)
-- `gc*` - Commit related (gcm, gca)
-- `gb*` - Branch operations (gb, gba)
-- `gp*` - Push and pull operations (gp, gpl)
-
-### File Operations
-
-- Single letters for common tools (l, ll, la)
-- Descriptive names for functions (mkd, trash)
-
-### System Commands
-
-- Short memorable names
-- Fallback to full names if no conflict
-
-## Creating Custom Aliases
-
-Add to `~/.zshrc`:
+Put an alias or function for all machines into
+[`src/zsh/aliases.zsh`](../../../src/zsh/aliases.zsh), and one for this machine only into
+`~/.zshrc.local`, which is not in the repository. `~/.zshrc` is a link to a file of the repository.
 
 ```bash
-# Simple alias
-alias mycommand='actual command'
-
-# Function for complex operations
-myfunction() {
-  echo "Running custom function"
-  # Your code here
-}
-
-# With arguments
-greet() {
-  echo "Hello, $1!"
-}
+alias serve9000="serve 9000"
+reload                 # Load the change into this shell
 ```
-
-## Performance Tips
-
-### Use Modern Tools
-
-- `rg` over `grep` (10-100x faster)
-- `fd` over `find` (more intuitive)
-- `eza` over `ls` (more features)
-
-### Combine with fzf
-
-```bash
-# Interactive selection
-v $(fd -e py | fzf)
-git checkout $(gb | fzf)
-cd $(fd -t d | fzf)
-```
-
-### Use Aliases
-
-Save keystrokes with common operations:
-
-- `gaa` vs `git add --all`
-- `gcm` vs `git commit -m`
-- `z proj` vs `cd ~/1-projects/my-project`
 
 ---
 

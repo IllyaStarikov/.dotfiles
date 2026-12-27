@@ -78,7 +78,7 @@ AI        <leader>ac         AI chat
           <leader>ae         Explain code (visual)
 
 Code      <leader>ca         Code action
-          <leader>cR         Rename symbol
+          <leader>rn         Rename symbol
           <leader>cr         Run file
 
 Windows   Ctrl-h/j/k/l       Navigate panes

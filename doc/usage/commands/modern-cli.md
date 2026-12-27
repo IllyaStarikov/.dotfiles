@@ -1,101 +1,61 @@
-# Modern CLI Tools Reference
+# Modern CLI Tools
 
-> **Enhanced replacements for traditional Unix commands**
+> **What replaces the traditional Unix commands here, and which names change**
 
-## Overview
+## Replacements
 
-Modern CLI tools provide significant improvements over traditional Unix utilities:
+| Traditional | Modern                                               | What it adds                                         |
+| ----------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| `ls`        | **[eza](https://eza.rocks/)**                        | Git status, tree view, icons                         |
+| `cat`       | **[bat](https://github.com/sharkdp/bat)**            | Syntax highlighting, line numbers, Git changes       |
+| `find`      | **[fd](https://github.com/sharkdp/fd)**              | Short syntax, skips what `.gitignore` lists          |
+| `grep`      | **[ripgrep](https://github.com/BurntSushi/ripgrep)** | Searches in parallel, skips what `.gitignore` lists  |
+| `sed`       | **[sd](https://github.com/chmln/sd)**                | Find and replace without sed's escapes               |
+| `diff`      | **[delta](https://github.com/dandavison/delta)**     | Syntax highlighting, side by side; shows Git's diffs |
+| `top`       | **[htop](https://htop.dev/)**                        | Mouse, search, tree view                             |
+| `ps`        | **[procs](https://github.com/dalance/procs)**        | Columns with colors, search by name, tree view       |
+| `df`        | **[duf](https://github.com/muesli/duf)**             | A table per kind of disk                             |
+| `du`        | **[dust](https://github.com/bootandy/dust)**         | A tree of the largest directories                    |
+| `ping`      | **[gping](https://github.com/orf/gping)**            | A graph, of several hosts at once                    |
+| `dig`       | **[doggo](https://github.com/mr-karan/doggo)**       | Colors, JSON output, DNS over HTTPS                  |
+| `curl`      | **[xh](https://github.com/ducaale/xh)**              | HTTPie's syntax, formatted JSON                      |
 
-- **Better performance** - Often 10-100x faster
-- **Better UX** - Intuitive syntax, colored output, progress bars
-- **Better defaults** - Sensible out-of-the-box behavior
-- **Git awareness** - Understanding of version control context
+## Names That Change
 
-## Tool Replacements
+Where the tool is installed, the traditional name runs it:
 
-### File Operations
+| You type | It runs                         |
+| -------- | ------------------------------- |
+| `ls`     | `eza --group-directories-first` |
+| `tree`   | `eza --tree`                    |
+| `cat`    | `bat`                           |
+| `diff`   | `colordiff`                     |
+| `top`    | `htop`                          |
+| `ps`     | `procs`                         |
+| `ping`   | `gping`                         |
 
-| Traditional | Modern                                               | Benefits                                         |
-| ----------- | ---------------------------------------------------- | ------------------------------------------------ |
-| `ls`        | **[eza](https://eza.rocks/)**                        | Git integration, tree view, icons                |
-| `cat`       | **[bat](https://github.com/sharkdp/bat)**            | Syntax highlighting, line numbers, git changes   |
-| `find`      | **[fd](https://github.com/sharkdp/fd)**              | Intuitive syntax, respect `.gitignore`, faster   |
-| `grep`      | **[ripgrep](https://github.com/BurntSushi/ripgrep)** | 10-100x faster, respects `.gitignore`, better UX |
-| `sed`       | **[sd](https://github.com/chmln/sd)**                | Intuitive find/replace syntax                    |
-| `diff`      | **[delta](https://github.com/dandavison/delta)**     | Syntax highlighting, side-by-side view           |
+`df` and `du` run duf and dust, but the system's tool when the first argument is a flag, as in
+`du -sh`. `find`, `grep`, `sed`, `dig` and `curl` stay the system tools, because the modern ones
+take other arguments: type `fd`, `rg`, `sd`, `doggo` or `xh` for those.
 
-### System Monitoring
+`command` in front of a name skips the alias: `command cat file`. Scripts never see the aliases.
 
-| Traditional | Modern                                        | Benefits                              |
-| ----------- | --------------------------------------------- | ------------------------------------- |
-| `top`       | **[htop](https://htop.dev/)**                 | Interactive process viewer, tree view |
-| `ps`        | **[procs](https://github.com/dalance/procs)** | Better formatting, tree view          |
-| `df`        | **[duf](https://github.com/muesli/duf)**      | Better formatting, device filtering   |
-| `du`        | **[dust](https://github.com/bootandy/dust)**  | Intuitive tree view, faster           |
-
-### Network Tools
-
-| Traditional | Modern                                    | Benefits                                 |
-| ----------- | ----------------------------------------- | ---------------------------------------- |
-| `ping`      | **[gping](https://github.com/orf/gping)** | Graph visualization                      |
-| `dig`       | **[dog](https://github.com/ogham/dog)**   | Colorful output, better UX               |
-| `curl`      | **[xh](https://github.com/ducaale/xh)**   | HTTPie-compatible, faster, single binary |
+[Shell Commands](shell.md#listing) has the other listing aliases, such as `l` and `lt`.
 
 ## Configuration
 
-### eza (Enhanced ls)
+- **ripgrep** reads `~/.ripgreprc`, a link to [`src/ripgreprc`](../../../src/ripgreprc), and
+  `ripgrepconfig` edits it. It searches hidden files too, ignores case unless the pattern has a
+  capital, and skips `node_modules`, caches and build output.
+- **bat** and **delta** take their syntax colors from `BAT_THEME`, which `theme` sets with every
+  switch: `OneHalfDark` or `OneHalfLight` for TokyoNight. `bat --list-themes` shows the names that
+  exist.
+- **delta** is the pager of `git diff`, `git log` and `git show`, set up in
+  [`src/git/gitconfig`](../../../src/git/gitconfig): side by side, with line numbers. `n` and `N`
+  jump to the next and the previous file or hunk.
+- **fzf** lists files with `fd`, hidden ones included.
 
-```bash
-# Aliases in .zshrc
-alias l='eza --group-directories-first --time-style=relative --git --icons --all --header --long'
-alias ls='eza --group-directories-first'
-alias ll='eza -l --git --time-style=relative'
-alias la='eza -a'
-alias lt='eza --tree'
-```
-
-### bat (Better cat)
-
-```bash
-# Environment
-export BAT_THEME="tokyonight_storm"  # or "tokyonight_day" for light
-
-# Aliases
-alias cat='bat'
-alias less='bat --paging=always'
-```
-
-### ripgrep (Fast grep)
-
-```bash
-# Config at ~/.config/ripgrep/config
---smart-case
---colors=match:fg:red
---colors=line:fg:yellow
-```
-
-### fd (Friendly find)
-
-```bash
-# Aliases
-alias find='fd'
-ff() { fd "$@" | fzf }
-```
-
-### delta (Git diff)
-
-```gitconfig
-# In .gitconfig
-[core]
-    pager = delta
-
-[delta]
-    navigate = true
-    light = false
-    side-by-side = true
-```
-
-## Usage Examples
+## Examples
 
 ### Finding Files
 
@@ -106,8 +66,8 @@ find . -name "*.py" -type f
 # Modern
 fd -e py
 
-# With preview
-fd -e py | fzf --preview 'bat {}'
+# With a preview
+fd -e py | fzf --preview 'bat --color=always {}'
 ```
 
 ### Searching Text
@@ -119,151 +79,48 @@ grep -r "TODO" . --include="*.js"
 # Modern
 rg "TODO" -t js
 
-# With context
+# With two lines around each match
 rg "TODO" -C 2
+```
+
+### Replacing Text
+
+```bash
+# Traditional; macOS and Linux disagree about -i
+sed -i '' 's/old/new/g' file.txt
+
+# Modern: show the change, then write it
+sd --preview old new file.txt
+sd old new file.txt
 ```
 
 ### Viewing Files
 
 ```bash
-# Traditional
-cat file.py
-
-# Modern with highlighting
-bat file.py
-
-# With line numbers
-bat -n file.py
+bat file.py            # With colors and line numbers
+bat -n file.py         # Without the frame and the file name
+bat --diff file.py     # Only the lines that changed since the last commit
 ```
 
-### Listing Files
+### System Information
 
 ```bash
-# Traditional
-ls -la
-
-# Modern with git status
-ll
-
-# Tree view
-lt --level=2
-```
-
-### System Info
-
-```bash
-# Traditional
-df -h
-
-# Modern
-duf
-
-# Just local disks
-duf --only local
-```
-
-## Performance Comparison
-
-### ripgrep vs grep
-
-```bash
-# Test: Search Linux kernel source
-time grep -r "TODO" linux/
-# 18.5s
-
-time rg "TODO" linux/
-# 0.5s (37x faster!)
-```
-
-### fd vs find
-
-```bash
-# Test: Find all Python files
-time find . -name "*.py" -type f
-# 4.2s
-
-time fd -e py
-# 0.3s (14x faster!)
-```
-
-## Integration Tips
-
-### With fzf
-
-```bash
-# Interactive file search
-alias ff='fd | fzf --preview "bat {}"'
-
-# Interactive grep
-fif() {
-  rg "$1" | fzf --preview 'bat {1} --highlight-line {2}'
-}
-```
-
-### With tmux
-
-```bash
-# Use bat for tmux copy mode
-set -g @plugin 'laktak/extrakto'
-set -g @extrakto_clip_tool 'pbcopy'
-```
-
-### With Git
-
-```bash
-# Better git log
-alias gl='git log --graph --pretty=format:"%C(auto)%h%d %s %C(black)%C(bold)%cr" | delta'
-
-# Interactive branch selection
-fco() {
-  git branch -a | fzf | xargs git checkout
-}
+duf --only local       # Disks of this computer
+dust -d 2              # Largest directories, two levels deep
+procs --tree           # Processes below their parents
 ```
 
 ## Installation
 
-```bash
-# macOS with Homebrew
-brew install eza bat fd ripgrep sd delta htop duf dust procs gping dog xh fzf
-
-# Configuration
-mkdir -p ~/.config/ripgrep
-echo "--smart-case" > ~/.config/ripgrep/config
-```
-
-## Customization
-
-### Color Themes
-
-Most tools respect terminal colors or have theme support:
+On macOS, [`install.sh`](../../../src/setup/install.sh) installs eza, bat, fd, ripgrep, delta, htop,
+fzf and colordiff. The others are optional:
 
 ```bash
-# Dark mode
-export BAT_THEME="tokyonight_storm"
-export EZA_COLORS="di=34:ln=35:ex=31"
-
-# Light mode
-export BAT_THEME="tokyonight_day"
-export EZA_COLORS="di=94:ln=95:ex=91"
-```
-
-### Shell Integration
-
-Add to your `.zshrc`:
-
-```bash
-# Modern CLI replacements
-[ -x "$(command -v eza)" ] && alias ls='eza'
-[ -x "$(command -v bat)" ] && alias cat='bat'
-[ -x "$(command -v fd)" ] && alias find='fd'
-[ -x "$(command -v rg)" ] && alias grep='rg'
-[ -x "$(command -v sd)" ] && alias sed='sd'
-[ -x "$(command -v htop)" ] && alias top='htop'
-[ -x "$(command -v duf)" ] && alias df='duf'
+brew install sd duf dust procs gping doggo xh
 ```
 
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Commands</a>
+  <a href="README.md">← Back to Commands</a>
 </p>
