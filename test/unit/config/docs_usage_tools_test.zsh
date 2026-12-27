@@ -151,13 +151,16 @@ test_indexes_link_every_page() {
 
 # ---- Shell commands ----
 
-# Programs that the pages may name. Everything else has to be an alias or a function of the
-# shell, a shell builtin, or a script of this repository.
+# Programs that the pages may name, whether or not this machine has them. Everything else has to
+# be an alias or a function of the shell, a shell builtin, or a script of this repository.
 typeset -a PROGRAMS=(
-  alacritty bat brew code dig duf dust eza fd fnm fzf gh git htop journalctl kitten kitty lazygit
-  lsof nc netstat npm nslookup nvim open procs rg sd sudo tail telnet tmux tmuxinator wezterm
-  xargs z
+  alacritty bat brew code curl dig duf dust eza fd fnm fzf gh git htop journalctl kitten kitty
+  lazygit less lsof make nc netstat npm nslookup nvim open procs rg sd sudo tail telnet tmux
+  tmuxinator wezterm xargs z
 )
+
+# More of them, without a stand-in: the shell may need the real ones to start.
+typeset -a SYSTEM_PROGRAMS=(chmod cp diff env grep head mkdir printenv rm sort)
 
 # Tools that the projects in the examples of the workflows use, whether or not this repository
 # installs them.
@@ -180,16 +183,32 @@ commands_in() {
   done
 }
 
-# Start the real shell with a stand-in for each program, so that the aliases which need one are
-# defined. Prints the name of each unknown command. The shell puts Homebrew first in PATH, and
-# what is installed on this machine must not count.
+# Print the name of each unknown command. The caller has made a stand-in for each program, so
+# that the shell defines the aliases which need one. What is installed on this machine must not
+# count, neither as a command nor as the reason for an alias: zshenv puts Homebrew and others
+# first in PATH, and this takes them out again before it reads zshrc.
 unknown_commands() {
-  sandbox_zsh -ic '
-    path=(~/stubs /usr/bin /bin /usr/sbin /sbin)
+  sandbox_zsh -f -ic '
+    given=($path)
+    source ~/.zshenv
+    path=($given)
+    source ~/.zshrc
+    path=(~/stubs)
     for name in "$@"; do
       whence -w -- "$name" >/dev/null || print -r -- "UNKNOWN $name"
     done
-  ' shell "$@" | sed -n 's/^UNKNOWN //p'
+  ' shell ${@:|SYSTEM_PROGRAMS} | sed -n 's/^UNKNOWN //p'
+}
+
+# Otherwise a page is correct on this machine and wrong on the next.
+test_what_is_installed_here_does_not_count() {
+  new_sandbox installed_here
+  local SANDBOX_PATH="$STUBS:$SYSTEM_PATH" without
+  assert_equals "$(unknown_commands awk)" awk "a program of the system that is not in a list"
+  # The shell has an alias haskell where it finds ghci.
+  without="$(unknown_commands haskell)"
+  make_stub "$SANDBOX/.local/bin/ghci" ''
+  assert_equals "$(unknown_commands haskell)" "$without" "an alias for an installed program"
 }
 
 test_commands_exist() {
@@ -218,7 +237,7 @@ test_commands_exist() {
     done < <(code_in bash <"$USAGE/$page" | whole_commands)
     assert_greater_than $#names 2 "$page should have commands"
     unknown="$(unknown_commands ${(u)names})"
-    assert_empty "$unknown" "$page names commands that do not exist"
+    assert_empty "$unknown" "$page names commands that neither the shell nor PROGRAMS has"
   done
 }
 
@@ -268,6 +287,8 @@ test_process_lists_run() {
     return
   fi
   new_sandbox processes
+  # Its directory, such as ~/.cargo/bin, may not be in the PATH of the sandbox.
+  ln -s "${commands[procs]}" "$STUBS/procs"
   local line output
   local -a lines=(${(fu)"$(code_in bash < <(cat "$USAGE"/*.md "$USAGE"/{tools,workflows}/*.md) \
     | sed -E 's/ +#.*$//' | grep -E '^(ps|procs)( |$)')"})
