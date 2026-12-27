@@ -15,10 +15,11 @@ setup_test
 # Open files with the configuration of this checkout and run Lua code at the end
 # of the start. Prints the output and fails when Neovim hangs, stops with an error
 # or prints one: an error in an autocommand does not change the exit status.
+# CI=true keeps it from downloading plugins and parsers that are not installed.
 # Usage: open_files <file>... <lua code>
 open_files() {
   local output rc
-  output="$(timeout --kill-after=5 30 nvim --headless -i NONE \
+  output="$(CI=true timeout --kill-after=5 30 nvim --headless -i NONE \
     -u "$DOTFILES_DIR/src/neovim/init.lua" "${@[1,-2]}" \
     -c "lua vim.api.nvim_create_autocmd('VimEnter', { callback = function() ${@[-1]} end })" \
     -c 'autocmd VimEnter * qa!' 2>&1 </dev/null)"
@@ -98,6 +99,35 @@ test_neovim_starts_without_a_network() {
       io.write("PLUGINS LOADED\n")
     end')" || { fail "$output"; return; }
   assert_contains "$output" "PLUGINS LOADED"
+}
+
+# A plugin and all parsers are missing, as after a change of plugins.lua until the next start
+# of Neovim. Tests use no network, so open_files must leave them missing.
+test_nothing_missing_is_downloaded() {
+  local installed="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy"
+  local downloads="$TEST_TMP_DIR/downloads" plugin program output
+  local -x XDG_DATA_HOME="$TEST_TMP_DIR/data" PATH="$TEST_TMP_DIR/bin:$PATH"
+  # lazy.nvim only accepts real directories as installed plugins.
+  for plugin in "$installed"/*(-/); do
+    [[ "${plugin:t}" == undotree ]] && continue
+    mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
+    ln -s "$plugin"/*(DN) "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/"
+  done
+  mkdir -p "$TEST_TMP_DIR/bin"
+  for program in curl git; do
+    stand_in "$TEST_TMP_DIR/bin/$program" <<EOF
+# git also answers questions about the installed plugins.
+[[ "\$*" != *://* ]] || echo "$program \$*" >>${(q)downloads}
+exit 1
+EOF
+  done
+
+  output="$(open_files '
+    for name, plugin in pairs(require("lazy.core.config").plugins) do
+      if not plugin._.installed then io.write("MISSING ", name, "\n") end
+    end')" || fail "$output"
+  assert_contains "$output" "MISSING undotree"
+  [[ ! -e "$downloads" ]] || fail "Downloads: $(<"$downloads")"
 }
 
 run_test_functions
