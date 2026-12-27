@@ -1,17 +1,21 @@
 # Zsh Shell Configuration
 
-Fast, modern shell setup with < 200ms startup time using Zinit and Starship.
+Fast, modern shell setup that starts in about 0.1 s, using Zinit and Starship.
 
 ## Files
 
 - `zshrc` - Main configuration with plugins
-- `zshenv` - Environment variables
-- `aliases.zsh` - 160+ command aliases
-- `starship.toml` - Prompt configuration
+- `zshenv` - Environment variables, also for scripts
+- `aliases.zsh` - Command aliases and small functions
+- `completion-fix.zsh` - Keeps completion and suggestions working after a failed command
+- `completions/` - Tab completion for the commands in `src/scripts` and `src/setup`
+
+The prompt comes from the Starship template in `src/theme/templates`.
 
 ## Key Features
 
-- **< 200ms startup** with Zinit turbo mode
+- **About 0.1 s startup** with Zinit turbo mode (`hyperfine 'zsh -ic exit'` on an M1 Max,
+  with a warm cache)
 - **4 essential plugins** (syntax highlighting, autosuggestions, completions, zsh-z)
 - **Vi mode** with cursor-shape feedback (beam = insert, block = normal) and a
   yellow `❮` prompt symbol in normal mode
@@ -47,7 +51,7 @@ zinit light agkozak/zsh-z                      # Deferred
 ```zsh
 # Navigation
 alias ..="cd .."
-alias ls="eza --icons"
+alias ls="eza --group-directories-first"
 
 # Git
 alias gs="git status"
@@ -55,14 +59,23 @@ alias gc="git commit"
 alias gp="git push"
 
 # Development
-alias v="nvim"
+alias vi="nvim"
 alias py="python3"
 ```
+
+- Most aliases for an optional tool exist only when the tool is installed. Open a new
+  shell after you install one.
+- `du` and `df` run `dust` and `duf`, or the system tool when the first argument is a flag.
+- `paste` prints the clipboard, or is the system tool when it has arguments.
+- `copy`, `paste` and `copyfile` use `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
+  a Linux desktop.
+- `ip` prints the public address only where the system has no `ip` tool. `myip` always does.
 
 ## Performance Tips
 
 - Use `zinit wait` for deferred loading
-- Profile with `time zsh -i -c exit`
+- Measure with `hyperfine 'zsh -ic exit'`, and profile with `zmodload zsh/zprof` at the top
+  of `zshrc` and `zprof` at the end
 - Clear widget conflicts before Starship init
 - Load `<tool> init` output through `_zsh_cache_source`. The cache file is named after
   the tool's real path and its arguments, so an upgrade or a changed flag refreshes it;

@@ -22,6 +22,15 @@ test_zsh_files_parse() {
   done
 }
 
+test_readme_lists_the_files() {
+  local -a listed files=("$DOTFILES_DIR"/src/zsh/*(N:t))
+  files=(${(o)files:#README.md})
+  listed=(${(f)"$(sed -n '/^## Files/,/^## Key/s/^- `\([^`]*\)`.*/\1/p' \
+    "$DOTFILES_DIR/src/zsh/README.md")"})
+  listed=(${(o)listed%/})
+  assert_equals "${(j: :)listed}" "${(j: :)files}"
+}
+
 test_sourcing_prints_no_errors() {
   new_sandbox zshrc_errors
   assert_contains "$(source_zshrc :)" "RESULT status 0"
