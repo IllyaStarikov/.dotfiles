@@ -72,7 +72,11 @@ FILES=()
 MISSING=0      # Number of named files that do not exist
 DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 CONFIG_FILE="$DOTFILES/config/fixy.json"
-KEEP_SORTED_BIN="${HOME}/go/bin/keep-sorted"
+# Where "go install" puts keep-sorted is often not in PATH: GOBIN, else the first
+# GOPATH directory, else ~/go.
+KEEP_SORTED_BIN="keep-sorted"
+has_command keep-sorted \
+  || KEEP_SORTED_BIN="${GOBIN:-${${GOPATH:-$HOME/go}%%:*}/bin}/keep-sorted"
 
 # ${mapfile[path]} is the content of a file, byte for byte and without a process.
 zmodload zsh/mapfile
@@ -291,7 +295,7 @@ run_keep_sorted() {
   local file="${1:?Error: file required}"
   
   # Check if keep-sorted is available
-  if [[ ! -x "${KEEP_SORTED_BIN}" ]]; then
+  if ! has_command "${KEEP_SORTED_BIN}"; then
     if [[ "${VERBOSE}" = true ]]; then
       print_color yellow "  → keep-sorted not found, skipping..."
     fi

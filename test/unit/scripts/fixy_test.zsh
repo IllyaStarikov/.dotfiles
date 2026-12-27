@@ -17,7 +17,7 @@ export HOME="$TEST_TMP_DIR/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 export XDG_STATE_HOME="$HOME/.local/state"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GOBIN GOPATH
 mkdir -p "$HOME" "$TEST_TMP_DIR/python"
 
 # fixy reads its config with python3 where jq is missing. A pyenv shim takes much
@@ -377,9 +377,38 @@ test_missing_tools_are_no_failure() {
   assert_success $RC "$OUT"
   assert_equals "$ERR" ""
 
-  # HOME holds no keep-sorted
-  fixy --sorted a.sh
+  # Neither PATH nor HOME holds a keep-sorted.
+  PATH="$BARE_PATH" fixy --sorted --verbose a.sh
   assert_success $RC "$OUT"
+  assert_contains "$OUT" "keep-sorted not found"
+}
+
+# "go install" puts keep-sorted in GOBIN, else in the first GOPATH directory, else
+# in ~/go. None of them has to be in PATH, but a copy that is in PATH wins.
+test_keep_sorted_is_found_in_path_and_where_go_installs_it() {
+  fresh_dir
+  make_bare_path jq
+  local place
+  for place in home/go/bin gopath/bin gobin on-path; do
+    mkdir -p "$place"
+    printf '#!/bin/sh\necho %s >"$1"\n' "$place" >"$place/keep-sorted"
+    chmod +x "$place/keep-sorted"
+  done
+  echo original >a.txt
+
+  HOME="$DIR/home" PATH="$BARE_PATH" fixy --sorted a.txt
+  assert_content a.txt 'home/go/bin\n' "$OUT"
+
+  local -x GOPATH="$DIR/gopath:$DIR/other"
+  HOME="$DIR/home" PATH="$BARE_PATH" fixy --sorted a.txt
+  assert_content a.txt 'gopath/bin\n' "$OUT"
+
+  local -x GOBIN="$DIR/gobin"
+  HOME="$DIR/home" PATH="$BARE_PATH" fixy --sorted a.txt
+  assert_content a.txt 'gobin\n' "$OUT"
+
+  HOME="$DIR/home" PATH="$BARE_PATH:$DIR/on-path" fixy --sorted a.txt
+  assert_content a.txt 'on-path\n' "$OUT"
 }
 
 # Without the library every tool looks missing, and fixy would blame jq for it.
@@ -451,8 +480,8 @@ test_every_configured_extension_is_recognized() {
   with_jq="$OUT"
 
   # The same run where jq is missing
-  local -a formatters=(${(f)"$(jq -r '.formatters[].command' $config)"})
-  make_bare_path python3 ${(k)commands[(I)(${(j:|:)formatters})]}
+  local -a tools=(keep-sorted ${(f)"$(jq -r '.formatters[].command' $config)"})
+  make_bare_path python3 ${(k)commands[(I)(${(j:|:)tools})]}
   PATH="$BARE_PATH" fixy --dry-run --verbose $files
   assert_equals "$OUT" "$with_jq" "jq and python3 read the config differently"
 }
