@@ -133,6 +133,11 @@ A test has no terminal either, also when you start the runner in one: it cannot 
 `/dev/tty`. With `-v` and one job it does write to yours. One that needs a terminal makes one
 with `zpty`, as `run_on_terminal` in `unit/framework/runner_test.zsh` does.
 
+Read such a terminal while its program runs. macOS throws away what the program wrote about
+half a second after it has ended, and Linux does not, so a late read fails only on a busy Mac.
+A test that reads later keeps a shell on the terminal until it has read the last line, as
+`start_on_terminal` in `unit/config/theme_isolation_test.zsh` does.
+
 When a test file ends, the runner stops what it has left running, tmux servers included. A
 warning names the programs that were still in its process group. The test should stop these
 itself, because nothing else does when it is started without the runner.

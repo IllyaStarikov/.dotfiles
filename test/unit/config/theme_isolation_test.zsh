@@ -110,15 +110,26 @@ live_state() {
   live_tmux "$1" show-options -t live
 }
 
+# The last line on the terminal of a suite
+readonly ENDED='<<the suite has ended>>'
+
+# macOS throws away what a terminal still holds about half a second after the last program on
+# it has ended. So the shell of the terminal waits after the command, until wait_for_suites has
+# read the last line and closes the terminal.
+# Usage: start_on_terminal <suite> <command line>
+start_on_terminal() {
+  zpty -b "$(id "$1")" "$2; print -r -- ${(q)ENDED}; read -r"
+  RUNNING+=("$1")
+}
+
 # Start a suite on a pseudo-terminal, as if from its live setup.
 start_suite() {
   local suite="$1" home="$(live_home "$1")"
-  zpty -b "$(id "$suite")" "env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME=${(q)home} \
+  start_on_terminal "$suite" "env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME=${(q)home} \
     PATH=${(q)home}/bin:${(q)PATH} TEST_TMP_DIR=${(q)home}/tmp \
     TMUX=${(q)LIVE_TMUX[$suite]:-} TMUX_TMPDIR=${(q)"$(live_tmux_dir "$suite")"} \
     TEST_DIR=${(q)TEST_DIR:A} DOTFILES_DIR=${(q)DOTFILES_DIR:A} \
     zsh ${(q)TEST_DIR:A}/${(q)suite}.zsh </dev/null"
-  RUNNING+=("$suite")
 }
 
 # Collect the output of all suites until the last one has ended.
@@ -127,11 +138,14 @@ wait_for_suites() {
   while (( ${#RUNNING} )); do
     for suite in "${RUNNING[@]}"; do
       name="$(id "$suite")"
-      # Look before reading, so that nothing written in between is lost.
+      # A shell that was stopped prints no last line. Look before reading, so that nothing
+      # written in between is lost.
       zpty -t "$name" && ended=0 || ended=1
       while zpty -rt "$name" chunk; do OUTPUT[$suite]+="$chunk"; done
+      [[ "${OUTPUT[$suite]}" == *"$ENDED"* ]] && ended=1
       (( ended )) || continue
       zpty -d "$name"
+      OUTPUT[$suite]="${OUTPUT[$suite]%%$ENDED*}"
       RUNNING=("${(@)RUNNING:#$suite}")
     done
     zselect -t 5 # hundredths of a second
@@ -146,6 +160,13 @@ listed=($SUITES $NOT_RUN)
 missing=(${callers:|listed}) outdated=(${listed:|callers})
 assert_empty "$missing" "Add these to SUITES, or to NOT_RUN with a reason" \
   && assert_empty "$outdated" "These are listed but do not call it" && pass
+
+# A suite that skips ends at once, and on a busy machine its terminal is read much later.
+test_case "What a command wrote is still there a second after it ended"
+start_on_terminal ended-at-once "print -r -- 'written at once'"
+zselect -t 100
+wait_for_suites
+assert_contains "${OUTPUT[ended-at-once]}" "written at once" && pass
 
 typeset -A before
 for suite in "${SUITES[@]}"; do
