@@ -139,6 +139,30 @@ case "$*" in *--unit*) exit 1 ;; esac'
   assert_contains "$OUT" "Run Functional Tests completed"
 }
 
+# CI sets DEBUG, a run on a Mac does not. Both run the same tests, which need the same time.
+test_the_time_limit_of_the_tests_does_not_depend_on_debug() {
+  local category debug limit
+  local -a limits
+  for debug in false true; do
+    new_container
+    ln -sf "$FAKE" "$BOX/bin/timeout"
+    behave timeout "printf '%s\n' \"\$*\" >>\"\$HOME/fake/timeout.log\"
+exec '$TIMEOUT' \"\$@\""
+    run_container DEBUG=$debug
+    assert_equals "$RC" 0 "$OUT"
+
+    for category in unit functional; do
+      limit=""
+      [[ "$(<"$BOX_HOME/fake/timeout.log")" =~ "([0-9]+) \./runner\.zsh --$category" ]] \
+        && limit="$match[1]"
+      # The runner stops a single file after up to 300 s and says which one it was.
+      assert_greater_than "$limit" 300 "$category tests, DEBUG=$debug"
+      limits+=("$category: $limit")
+    done
+  done
+  assert_equals "${(j:, :)limits[1,2]}" "${(j:, :)limits[3,4]}" "without and with DEBUG"
+}
+
 test_debug_mode_works_without_the_variables_of_ci() {
   new_container
   run_container DEBUG=true env -u CI -u E2E_TEST

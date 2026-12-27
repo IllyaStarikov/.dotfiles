@@ -25,6 +25,8 @@ These tests set up a new system from this repository and check the result.
 A failure in phase 3, 4 or 5 ends the run, because the later ones depend on them. The others run
 all the same, and the summary at the end counts the failures.
 
+Phases 9 and 10 stop their tests after 10 minutes each. The unit tests need almost 5 in CI.
+
 Only the `--core` mode of `install.sh` is covered. Nothing runs the full installation, with
 the terminals, Python, Node, Go, Ruby, the Neovim plugins and the git hooks, on a new system:
 the unit tests in `test/unit/setup/` run its parts with fake package managers.

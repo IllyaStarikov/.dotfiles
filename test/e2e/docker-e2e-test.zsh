@@ -343,13 +343,13 @@ phase_run_functional_tests() {
   run_test_category functional
 }
 
-# Run the tests of a category without a terminal and with a time limit.
+# Run the tests of a category without a terminal and with a time limit. The limit is for a run
+# that hangs: the unit tests, the longer ones, need almost 5 minutes on a CI machine.
 # Usage: run_test_category <unit|functional>
 run_test_category() {
-  local category="$1" limit=300 rc=0
+  local category="$1" limit=600 rc=0
   if [[ "${DEBUG:-false}" == true ]]; then
     print_info "Running all $category tests (may take several minutes)..."
-    limit=600
   fi
 
   (
