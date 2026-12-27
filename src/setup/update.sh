@@ -476,13 +476,13 @@ pull_dotfiles() {
     git -C "$repo" submodule update -- "${moved[@]}" || return 1
   fi
 
-  # Name new files that have no link yet. symlinks.sh moves files that are in
-  # its way, so running it is left to the user.
+  # Name new files that have no link yet, and links whose file is gone.
+  # symlinks.sh moves files that are in its way, so running it is left to the user.
   local links
   links="$("$repo/src/setup/symlinks.sh" --dry-run 2>/dev/null | grep -F '[DRY RUN]' || true)"
   if [[ -n "$links" ]]; then
     echo "$links"
-    echo "To create these links, run: $repo/src/setup/symlinks.sh"
+    echo "To apply these changes, run: $repo/src/setup/symlinks.sh"
   fi
 }
 

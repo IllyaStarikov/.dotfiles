@@ -184,6 +184,27 @@ test_new_files_that_need_a_link_are_named() {
   assert_not_contains "$OUTPUT" "symlinks.sh"
 }
 
+test_links_that_lost_their_file_are_named() {
+  new_sandbox
+  local tool
+  for tool in old-tool kept-tool; do
+    print '#!/bin/sh' >"$UPSTREAM/src/scripts/$tool"
+    chmod +x "$UPSTREAM/src/scripts/$tool"
+  done
+  commit_upstream "add two tools"
+  git -C "$CLONE" pull -q
+  in_sandbox src/setup/symlinks.sh >/dev/null
+  rm "$UPSTREAM/src/scripts/old-tool"
+  commit_upstream "remove old-tool"
+  run_update
+  assert_equals "$RC" 0
+  assert_contains "$OUTPUT" "Would remove stale link: $SANDBOX/home/.local/bin/old-tool"
+  assert_not_contains "$OUTPUT" "Would link:" "No link is missing in this case"
+  # The advice has to fit a list that holds no link to create.
+  assert_contains "$OUTPUT" "To apply these changes, run: $CLONE/src/setup/symlinks.sh"
+  [[ -L "$SANDBOX/home/.local/bin/old-tool" ]] || fail "update should not remove links"
+}
+
 test_dry_run_does_not_pull() {
   new_sandbox
   echo new >"$UPSTREAM/notes"
