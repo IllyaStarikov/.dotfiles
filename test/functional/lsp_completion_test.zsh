@@ -1,354 +1,179 @@
 #!/usr/bin/env zsh
-# LSP and completion engine functional tests
+# Diagnostics, hover, completion and the other language server features in the complete
+# configuration, with the real servers for Python and Lua, and formatting with the real fixy.
+#
+# nvim_lsp_attach_test.zsh covers the setup of every server with stand-ins. This file shows that
+# keys typed into a normal session reach a server and that its answer reaches the screen. All
+# cases share one Neovim: starting the servers takes most of the time.
 
-source "$(dirname "$0")/../lib/test_helpers.zsh"
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
-test_suite "LSP and Completion Tests"
+describe "Language servers, completion and formatting"
 
-# These tests need a real Python LSP attached inside headless nvim; on runners
-# without pyright the server never attaches and every assertion fails
-# spuriously. Skip the whole file when the binary is missing.
-if ! command -v pyright-langserver >/dev/null 2>&1 && ! command -v pyright >/dev/null 2>&1; then
-  skip "pyright not installed - skipping LSP/completion functional tests"
-  exit 0
-fi
+nvim_full_setup || exit $?
+trap nvim_full_cleanup EXIT
 
-# They equally need the synced plugin stack (blink.cmp + LSP configs are
-# plugin-provided); some CI images ship pyright but never install plugins,
-# and a plugin-less boot fails these with lazy.nvim noise.
-if ! nvim_plugins_synced; then
-  skip "nvim plugins not synced (fresh/CI environment) - skipping LSP/completion tests"
-  exit 0
-fi
+# lua_ls publishes nothing for a file outside a project.
+mkdir "$NVIM_FULL_FILES/.git"
+cp "$TEST_DIR"/fixtures/sample.{py,lua} "$NVIM_FULL_FILES/"
+print -l 'def total(  x,y ,z  ):' '  return x+y+z' >"$NVIM_FULL_FILES/untidy.py"
 
-# Python LSP tests
-test_case "Python LSP server starts and provides diagnostics"
-cp "$DOTFILES_DIR/test/fixtures/sample.py" "$TEST_TMP_DIR/test_lsp.py"
-cd "$TEST_TMP_DIR"
+export PYTHON_FORMATTER=""
+for tool in yapf ruff black; do
+  "$tool" --version &>/dev/null && PYTHON_FORMATTER="$tool" && break
+done
 
-# Wait for LSP and check diagnostics - skip for now as function is missing
-skip "test_diagnostics function not yet implemented"
+# lua_ls needs seconds to read the Neovim runtime, so its file is opened first and used last.
+nvim_full_run sample.lua <<'LUA'
+child.lua([[
+  -- The servers of the buffer that are ready, or nil
+  function _G.servers()
+    local names = vim.tbl_map(function(client)
+      return client.name
+    end, vim.lsp.get_clients({ bufnr = 0 }))
+    return names[1] and table.concat(names, " ")
+  end
 
-# Test hover information
-test_case "LSP hover provides documentation"
-nvim_test "Python hover info" \
-  "vim.cmd('edit test_lsp.py')
-   vim.defer_fn(function()
-     vim.wait(3000, function() return #vim.lsp.get_clients() > 0 end)
-     vim.api.nvim_win_set_cursor(0, {15, 10})  -- On Calculator class
-     vim.lsp.buf.hover()
-     vim.defer_fn(function()
-       local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-       for _, line in ipairs(lines) do
-         if line:match('calculator') or line:match('Calculator') then
-             print('hover-info-found')
-             vim.cmd('qa!')
-             return
-         end
-       end
-       print('no-hover-info')
-       vim.cmd('qa!')
-     end, 1000)
-   end, 500)" \
-  "hover-info-found"
+  -- The code of the diagnostic on some text
+  function _G.diagnosed(text)
+    for _, item in ipairs(vim.diagnostic.get(0)) do
+      local range = { item.lnum, item.col, item.end_lnum, item.end_col }
+      if vim.api.nvim_buf_get_text(0, range[1], range[2], range[3], range[4], {})[1] == text then
+        return item.code
+      end
+    end
+  end
 
-# Blink.cmp completion tests
-test_case "Blink.cmp provides completions for Python"
-cat >"$TEST_TMP_DIR/completion_test.py" <<'EOF'
-import os
+  -- The part of a floating window that matches a pattern
+  function _G.float(pattern)
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+        local match = table.concat(lines, "\n"):match(pattern)
+        if match then
+          return match
+        end
+      end
+    end
+  end
 
-# Test completion after dot
-path = os.pa
-EOF
+  -- The entry of the completion menu that starts with some text and comes from a source
+  function _G.offered(text, source)
+    local item = vim.iter(require("blink.cmp").get_items()):find(function(item)
+      return item.source_id == source and vim.startswith(item.label, text)
+    end)
+    return item and item.label
+  end
 
-nvim_test "Python completion" \
-  "vim.cmd('edit completion_test.py')
-   vim.defer_fn(function()
-     -- Wait for LSP
-     vim.wait(3000, function() return #vim.lsp.get_clients() > 0 end)
+  function _G.on_line(pattern)
+    return vim.api.nvim_get_current_line():match(pattern)
+  end
 
-     -- Go to end of file and trigger completion
-     vim.cmd('normal! G$')
-     vim.cmd('startinsert')
+  -- Instead of the picker, which would wait for a choice
+  _G.choices = {}
+  vim.ui.select = function(items, options)
+    _G.choices = vim.tbl_map(options.format_item or tostring, items)
+  end
+]])
 
-     vim.defer_fn(function()
-       local blink = require('blink.cmp')
-       blink.show()
-
-       vim.defer_fn(function()
-         if blink.is_visible() then
-             print('completion-visible')
-             -- Try to check for 'path' in completions
-             local success = pcall(function()
-                 local entries = blink.get_entries()
-                 for _, entry in ipairs(entries or {}) do
-                     if entry.label and entry.label:match('path') then
-                         print('path-completion-found')
-                         return
-                     end
-                 end
-             end)
-             if not success then
-                 print('completion-check-failed')
-             end
-         else
-             print('no-completion')
-         end
-         vim.cmd('qa!')
-       end, 1500)
-     end, 1000)
-   end, 500)" \
-  "completion-visible"
-
-# Lua LSP tests
-test_case "Lua LSP server starts and works"
-cp "$DOTFILES_DIR/test/fixtures/sample.lua" "$TEST_TMP_DIR/test_lsp.lua"
-
-skip "test_diagnostics function not yet implemented"
-
-test_case "Lua completion works"
-cat >"$TEST_TMP_DIR/lua_completion.lua" <<'EOF'
-local M = {}
-
-function M.test()
-  vim.api.nvim_
+-- Without a server every case would time out, one after the other.
+local function has_server(language)
+  local names = child.wait_for("servers()")
+  child.report(language .. "_servers", names)
+  return names ~= "(timed out)"
 end
 
-return M
-EOF
+if vim.fn.executable("pyright-langserver") == 1 then
+  child.lua("vim.cmd.edit('sample.py')")
+  if has_server("python") then
+    child.report("python_diagnostic", child.wait_for("diagnosed('undefined_variable')"))
 
-nvim_test "Lua API completion" \
-  "vim.cmd('edit lua_completion.lua')
-   vim.defer_fn(function()
-     -- Go to incomplete line
-     vim.api.nvim_win_set_cursor(0, {4, 18})
-     vim.cmd('startinsert')
+    child.lua([[vim.fn.search("class \\zsCalculator", "w")]])
+    child.keys("K")
+    child.report("hover", child.wait_for("float('A simple calculator class[^\\n]*')"))
 
-     vim.defer_fn(function()
-       require('blink.cmp').show()
+    child.lua([[vim.fn.search("calc = \\zsCalculator", "w")]])
+    child.keys("gd")
+    child.report("definition", child.wait_for("on_line('^class.*')"))
 
-       vim.defer_fn(function()
-         if require('blink.cmp').is_visible() then
-             print('lua-completion-active')
-         else
-             print('no-lua-completion')
-         end
-         vim.cmd('qa!')
-       end, 1500)
-     end, 1000)
-   end, 500)" \
-  "lua-completion-active"
+    child.keys("Goos.pard")
+    child.report("python_completion", child.wait_for("offered('pardir', 'lsp')"))
+    child.keys("<Tab>")
+    child.report("accepted", child.wait_for("on_line('os%.pardir$')"))
 
-# Snippet expansion tests
-test_case "LuaSnip snippets expand correctly"
-cat >"$TEST_TMP_DIR/snippet_test.py" <<'EOF'
-# Test snippet expansion
-def
-EOF
+    child.keys("<Esc>ocalc.add(")
+    child.report("signature", child.wait_for("float('amount: float')"))
+    child.keys("<Esc>")
+  end
+end
 
-nvim_test "Python def snippet" \
-  "vim.cmd('edit snippet_test.py')
-   vim.defer_fn(function()
-     vim.cmd('normal! G$')
-     vim.cmd('startinsert')
-     vim.api.nvim_feedkeys(' ', 'n', false)
+child.lua("vim.cmd('enew!') vim.bo.filetype = 'python'")
+child.keys("imain")
+child.report("snippet", child.wait_for("offered('main', 'snippets')"))
+child.keys("<CR>")
+child.report("expanded", child.wait_for([[vim.fn.search("^if __name__", "nw") > 0
+  and vim.fn.getline(1) .. " ... " .. vim.fn.getline("$")]]))
+child.keys("<Esc><Esc>")
 
-     vim.defer_fn(function()
-       -- Trigger snippet expansion
-       local ok = pcall(function()
-         if vim.fn['luasnip#expandable']() == 1 then
-             vim.fn['luasnip#expand']()
-             print('snippet-expanded')
-         else
-             -- Try completion-based snippet
-             require('blink.cmp').show()
-             vim.defer_fn(function()
-                 if require('blink.cmp').is_visible() then
-                     require('blink.cmp').accept()
-                     print('snippet-via-completion')
-                 else
-                     print('no-snippet')
-                 end
-             end, 500)
-         end
-       end)
-       if not ok then
-         print('snippet-error')
-       end
-       vim.defer_fn(function() vim.cmd('qa!') end, 1000)
-     end, 1000)
-   end, 500)" \
-  "snippet"
+if vim.env.PYTHON_FORMATTER ~= "" then
+  child.lua("vim.cmd('edit! untidy.py') vim.cmd('Format')")
+  child.report("formatted", child.wait_for([[vim.fn.getline(1) ~= "def total(  x,y ,z  ):"
+    and table.concat(vim.fn.getline(1, "$"), "|")]]))
+end
 
-# Code actions test
-test_case "LSP code actions work"
-cat >"$TEST_TMP_DIR/code_action_test.py" <<'EOF'
-# Missing import
-df = pd.DataFrame()
-EOF
+if vim.fn.executable("lua-language-server") == 1 then
+  child.lua("vim.cmd('edit! sample.lua')")
+  if has_server("lua") then
+    child.report("lua_diagnostic", child.wait_for("diagnosed('unknown_global')", 40000))
 
-nvim_test "Python code action for missing import" \
-  "vim.cmd('edit code_action_test.py')
-   vim.defer_fn(function()
-     vim.wait(3000, function() return #vim.lsp.get_clients() > 0 end)
+    child.lua([[vim.fn.search("\\<unknown_global", "w")]])
+    child.keys("<F4>")
+    child.report("code_action", child.wait_for([[vim.iter(choices):any(function(title)
+      return title:find("unknown_global", 1, true) ~= nil
+    end)]]))
 
-     vim.defer_fn(function()
-       vim.api.nvim_win_set_cursor(0, {2, 5})
+    child.keys("Olocal set = vim.api.nvim_buf_set_li")
+    child.report("lua_completion", child.wait_for("offered('nvim_buf_set_lines(', 'lsp') ~= nil"))
+  end
+end
+LUA
 
-       -- Get available code actions
-       vim.lsp.buf.code_action({
-         filter = function(action)
-             print('action:', action.title or 'unknown')
-             return false  -- Don't actually apply
-         end,
-         apply = false
-       })
+if command -v pyright-langserver >/dev/null; then
+  expect_fact "A Python file has Pyright and no other server" python_servers pyright
+  expect_fact "An undefined name in Python is reported" python_diagnostic reportUndefinedVariable
+  expect_fact "K shows the documentation of a class" hover "A simple calculator class for testing."
+  expect_fact "gd goes to the definition" definition "class Calculator:"
+  expect_fact "The menu offers what the Python server knows" python_completion pardir
+  expect_fact "<Tab> accepts it" accepted os.pardir
+  expect_fact "Typing a call shows its parameters" signature "amount: float"
+else
+  test_case "Python with a language server"
+  skip "pyright-langserver is not installed"
+fi
 
-       vim.defer_fn(function()
-         print('code-actions-checked')
-         vim.cmd('qa!')
-       end, 1000)
-     end, 1000)
-   end, 500)" \
-  "code-actions-checked"
+expect_fact "The menu offers a snippet of this repository" snippet main
+expect_fact "<CR> expands it" expanded "def main(): ...     main()"
 
-# Formatting test. Python formatting in this config is owned by
-# conform.nvim (ruff) - pyright exposes NO formatting capability, so
-# vim.lsp.buf.format legitimately leaves the buffer untouched. Assert the
-# conform path formats instead.
-test_case "Formatting works (conform/ruff)"
-cat >"$TEST_TMP_DIR/format_test.py" <<'EOF'
-def poorly_formatted(  x,y ,z  ):
-  return x+y+z
-EOF
+if [[ -n "$PYTHON_FORMATTER" ]]; then
+  expect_fact ":Format formats a Python file" \
+    formatted "def total(x, y, z):|    return x + y + z"
+else
+  test_case ":Format"
+  skip "yapf, ruff and black are not installed"
+fi
 
-nvim_test "Python formatting" \
-  "vim.cmd('edit format_test.py')
-   vim.defer_fn(function()
-     local before = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+if command -v lua-language-server >/dev/null; then
+  expect_fact "A Lua file has lua_ls and no other server" lua_servers lua_ls
+  expect_fact "An undefined global in Lua is reported" lua_diagnostic undefined-global
+  expect_fact "<F4> offers to fix it" code_action true
+  expect_fact "The menu offers the functions of Neovim" lua_completion true
+else
+  test_case "Lua with a language server"
+  skip "lua-language-server is not installed"
+fi
 
-     local ok, conform = pcall(require, 'conform')
-     if not ok then
-       print('conform-not-available')
-       vim.cmd('qa!')
-       return
-     end
-     conform.format({ bufnr = 0, timeout_ms = 10000, lsp_format = 'fallback' })
-
-     vim.defer_fn(function()
-       local after = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-
-       -- Check if formatting changed the buffer
-       local changed = false
-       for i, line in ipairs(before) do
-         if line ~= (after[i] or '') then
-             changed = true
-             break
-         end
-       end
-
-       print(changed and 'formatted' or 'no-change')
-       vim.cmd('qa!')
-     end, 2000)
-   end, 500)" \
-  "formatted"
-
-# Multi-language LSP test
-test_case "Multiple LSP servers can run simultaneously"
-cat >"$TEST_TMP_DIR/multi_lsp.py" <<'EOF'
-print("Python file")
-EOF
-
-cat >"$TEST_TMP_DIR/multi_lsp.lua" <<'EOF'
-print("Lua file")
-EOF
-
-nvim_test "Multiple LSP servers" \
-  "vim.cmd('edit multi_lsp.py')
-   vim.cmd('split multi_lsp.lua')
-
-   vim.defer_fn(function()
-     vim.wait(3000, function()
-       local clients = vim.lsp.get_clients()
-       return #clients >= 2
-     end)
-
-     local clients = vim.lsp.get_clients()
-     local servers = {}
-     for _, client in ipairs(clients) do
-       table.insert(servers, client.name)
-     end
-
-     print('lsp-servers:', table.concat(servers, ','))
-
-     if #servers >= 2 then
-       print('multi-lsp-ok')
-     else
-       print('single-lsp-only')
-     end
-
-     vim.cmd('qa!')
-   end, 1000)" \
-  "multi-lsp-ok"
-
-# Signature help test
-test_case "LSP signature help displays"
-cat >"$TEST_TMP_DIR/signature_test.py" <<'EOF'
-def add(x: int, y: int) -> int:
-  return x + y
-
-result = add(
-EOF
-
-nvim_test "Python signature help" \
-  "vim.cmd('edit signature_test.py')
-   vim.defer_fn(function()
-     vim.wait(3000, function() return #vim.lsp.get_clients() > 0 end)
-
-     vim.cmd('normal! G$')
-     vim.lsp.buf.signature_help()
-
-     vim.defer_fn(function()
-       print('signature-help-triggered')
-       vim.cmd('qa!')
-     end, 1000)
-   end, 500)" \
-  "signature-help-triggered"
-
-# Go to definition test
-test_case "LSP go to definition works"
-cat >"$TEST_TMP_DIR/definition_test.py" <<'EOF'
-def my_function():
-  return 42
-
-result = my_function()
-EOF
-
-nvim_test "Go to definition" \
-  "vim.cmd('edit definition_test.py')
-   vim.defer_fn(function()
-     vim.wait(3000, function() return #vim.lsp.get_clients() > 0 end)
-
-     -- Go to function call
-     vim.api.nvim_win_set_cursor(0, {4, 10})
-
-     local before_line = vim.api.nvim_win_get_cursor(0)[1]
-
-     vim.lsp.buf.definition()
-
-     vim.defer_fn(function()
-       local after_line = vim.api.nvim_win_get_cursor(0)[1]
-
-       if before_line ~= after_line then
-         print('definition-jump-ok')
-       else
-         print('no-jump')
-       end
-
-       vim.cmd('qa!')
-     end, 1000)
-   end, 500)" \
-  "definition-jump-ok"
-
-cd "$DOTFILES_DIR"
-# Summary is handled by test runner
+run_tests

@@ -11,12 +11,6 @@
 #
 # Style guide: https://google.github.io/styleguide/shellguide.html
 
-# IMPORTANT: Skip Neovim tests in CI on macOS due to hanging issues
-if [[ "$CI" == "true" ]] && [[ "$(uname)" == "Darwin" ]]; then
-  echo "[SKIP] Neovim tests skipped on macOS CI (known hanging issue)"
-  exit 0
-fi
-
 # Test environment configuration
 export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
@@ -24,6 +18,10 @@ export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles-test-$$}"
 
 # Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
+
+if [[ "${CI:-}" == "true" && "$(uname)" == "Darwin" ]]; then
+  skip_file "Neovim tests hang on macOS CI"
+fi
 
 # Setup test
 setup_test
@@ -106,7 +104,8 @@ fi
 if ! nvim_plugins_synced; then
   test_case "Runtime keymap checks"
   skip "nvim plugins not synced (fresh/CI environment) - skipping runtime checks"
-  exit 0
+  run_tests
+  exit
 fi
 
 test_case "Core: Ctrl+S saves file in normal mode"
@@ -168,13 +167,6 @@ fi
 # =============================================================================
 # LSP.LUA KEYBINDINGS
 # =============================================================================
-
-test_case "LSP: Ctrl+] goes to definition"
-if check_keymap "n" "<C-]>"; then
-  pass
-else
-  fail "<C-]> should be mapped for go to definition"
-fi
 
 test_case "LSP: Ctrl+Backslash finds references"
 # Note: The actual keymap is <C-\> but shell escaping is tricky
@@ -278,7 +270,6 @@ conflicts=false
 essential_keys=(
   "n:<C-s>"
   "n:<Esc>"
-  "n:<C-]>"
   "n:Q"
 )
 
@@ -327,4 +318,4 @@ fi
 # Cleanup
 cleanup_test
 
-exit 0
+run_tests

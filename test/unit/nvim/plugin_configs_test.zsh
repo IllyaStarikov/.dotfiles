@@ -13,12 +13,6 @@
 #
 # Style guide: https://google.github.io/styleguide/shellguide.html
 
-# IMPORTANT: Skip Neovim tests in CI on macOS due to hanging issues
-if [[ "$CI" == "true" ]] && [[ "$(uname)" == "Darwin" ]]; then
-  echo "[SKIP] Neovim tests skipped on macOS CI (known hanging issue)"
-  exit 0
-fi
-
 # Test environment configuration
 export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
@@ -26,6 +20,9 @@ export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles-test-$$}"
 
 # Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
+
+# Without it every syntax check below would report an error in the file it reads.
+command -v luac >/dev/null || skip_file "luac is not installed"
 
 # Setup test
 setup_test
@@ -376,4 +373,4 @@ fi
 # Cleanup
 cleanup_test
 
-exit 0
+run_tests

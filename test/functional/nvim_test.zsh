@@ -1,109 +1,91 @@
 #!/usr/bin/env zsh
-# Behavioral tests for Neovim configuration
-# Tests what actually happens, not how it's implemented
+# The Neovim configuration as a whole: it starts without a complaint and edits a file.
+#
+# The other nvim_*_test.zsh files and unit/nvim cover what the single modules do. Only the cases
+# with every plugin loaded need the installed plugins.
 
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_sandbox.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
-describe "Neovim configuration behavioral tests"
+describe "The complete Neovim configuration"
 
-setup_test
+nvim_sandbox_init || exit $?
+trap 'nvim_sandbox_cleanup; nvim_full_cleanup' EXIT
 
-# Every case below drives a fully-booted nvim. On a machine without synced
-# plugins (fresh checkout, CI - plugins are never installed there by design)
-# lazy.nvim boot noise ("Plugin X is not installed", "Error detected while
-# processing init.lua") pollutes the probed output and trips the assertions.
-if ! nvim_plugins_synced; then
-  test_case "Plugin stack present"
-  skip "nvim plugins not synced (fresh/CI environment) - skipping behavioral suite"
-  exit 0
+# =============================================================================
+# WITHOUT PLUGINS
+# =============================================================================
+
+test_case "A saved edit can be undone after a restart"
+print 'before' >"$NVIM_SANDBOX/work/notes.txt"
+nvim_sandbox_config notes.txt <<'LUA'
+vim.api.nvim_set_current_line("after")
+vim.cmd("silent write")
+LUA
+nvim_sandbox_config notes.txt <<'LUA' && pass
+assert(vim.api.nvim_get_current_line() == "after", "the edit was not saved")
+vim.cmd("silent undo")
+assert(vim.api.nvim_get_current_line() == "before", "nothing was undone")
+LUA
+
+# =============================================================================
+# WITH EVERY PLUGIN
+# =============================================================================
+
+test_case "The plugins are installed"
+if nvim_full_setup; then
+  pass
+else
+  run_tests
+  exit
 fi
 
-# Test: Neovim starts without errors
-it "neovim starts cleanly" && {
-  # Just run nvim and check it exits without error
-  nvim --headless -c "qa!" 2>&1
-  assert_equals "$?" 0
-  pass
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git() {
+  command git -C "$NVIM_FULL_FILES" -c user.name=test -c user.email=test@example.com "$@"
 }
+print 'print(1)' >"$NVIM_FULL_FILES/app.py"
+git init --quiet
+git add app.py
+git commit --quiet --message "add app.py"
 
-# Test: Can execute basic vim commands
-it "executes vim commands" && {
-  output=$(nvim --headless +'echo "hello"' +qa 2>&1)
-  assert_contains "$output" "hello"
-  pass
-}
+nvim_full_run app.py <<'LUA'
+-- which-key is one of the plugins that load once the screen has been drawn.
+child.wait_for([[package.loaded["which-key"] ~= nil]])
+child.report("load_errors", child.lua([[
+  local errors = vim.g.dotfiles_load_errors
+  return errors and table.concat(errors, " ") or "init.lua did not run to its end"
+]]))
+child.report("messages", child.lua("return vim.fn.execute('messages')"))
+child.report("notifications", child.lua([[
+  if not Snacks then
+    return "snacks.nvim, which shows them, is not loaded"
+  end
+  return vim.iter(Snacks.notifier.get_history()):map(function(item)
+    return item.msg
+  end):join(" ")
+]]))
 
-# Test: Can run lua code
-it "runs lua code" && {
-  output=$(nvim --headless +'lua print("lua works")' +qa 2>&1)
-  assert_contains "$output" "lua works"
-  pass
-}
+child.keys("Goprint(2)<Esc>:write<CR>")
+child.report("changed_lines", child.wait_for("(vim.b.gitsigns_status_dict or {}).added == 1"))
+child.report("undo_file", child.lua("return vim.fn.undofile(vim.fn.expand('%:p'))"))
+LUA
 
-# Test: Basic options are set
-it "sets basic vim options" && {
-  output=$(nvim --headless +'set number?' +qa 2>&1)
-  # Either number or nonumber is fine, just check it doesn't error
-  assert_not_contains "$output" "Error"
-  assert_not_contains "$output" "E"
-  pass
-}
+expect_fact "Every module of the configuration loads" load_errors ""
+expect_fact "Starting leaves no message" messages ""
+expect_fact "Starting shows no notification" notifications ""
+expect_fact "The new line is marked as changed in git" changed_lines true
 
-# Test: Can open and edit a file
-it "opens and edits files" && {
-  local test_file="$TEST_TMP_DIR/test.txt"
-  echo "original" >"$test_file"
+test_case "It is written to the file"
+assert_equals "$(cat "$NVIM_FULL_FILES/app.py")" $'print(1)\nprint(2)' && pass
 
-  nvim --headless "$test_file" \
-    +'normal! dd' \
-    +'normal! ihello world' \
-    +'write' \
-    +qa 2>&1
+test_case "Its undo history stays in the home directory of the test"
+assert_equals "${fact[undo_file]-}" \
+  "$XDG_DATA_HOME/nvim/undo/${NVIM_FULL_FILES//\//%}%app.py" \
+  && assert_file_exists "${fact[undo_file]}" && pass
 
-  local content=$(cat "$test_file")
-  assert_contains "$content" "hello world"
-  pass
-}
-
-# Test: Config directory is accessible
-it "finds config files" && {
-  output=$(nvim --headless \
-    +'lua print(vim.fn.stdpath("config"))' \
-    +qa 2>&1)
-  # Should print a config path
-  assert_contains "$output" "config" || assert_contains "$output" "nvim"
-  pass
-}
-
-# Test: Can handle multiple buffers
-it "manages multiple buffers" && {
-  nvim --headless \
-    +'edit file1' \
-    +'edit file2' \
-    +'buffers' \
-    +qa 2>&1
-
-  assert_equals "$?" 0
-  pass
-}
-
-# Test: Syntax highlighting loads
-it "loads syntax highlighting" && {
-  local test_file="$TEST_TMP_DIR/test.sh"
-  echo '#!/bin/bash' >"$test_file"
-
-  output=$(nvim --headless "$test_file" \
-    +'lua print(vim.bo.filetype)' \
-    +qa 2>&1)
-
-  assert_contains "$output" "sh" || assert_contains "$output" "bash"
-  pass
-}
-
-cleanup_test
-echo -e "\n${GREEN}Neovim behavioral tests completed${NC}"
+run_tests
