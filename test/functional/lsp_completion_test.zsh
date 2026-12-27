@@ -116,7 +116,7 @@ child.report("expanded", child.wait_for([[vim.fn.search("^if __name__", "nw") > 
   and vim.fn.getline(1) .. " ... " .. vim.fn.getline("$")]]))
 child.keys("<Esc><Esc>")
 
-if vim.env.PYTHON_FORMATTER ~= "" then
+if vim.env.PYTHON_FORMATTER then -- nil when it is empty
   child.lua("vim.cmd('edit! untidy.py') vim.cmd('Format')")
   child.report("formatted", child.wait_for([[vim.fn.getline(1) ~= "def total(  x,y ,z  ):"
     and table.concat(vim.fn.getline(1, "$"), "|")]]))

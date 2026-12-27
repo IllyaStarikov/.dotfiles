@@ -417,11 +417,14 @@ end
 LUA
 # One program under four names. As cargo, which the configuration asks for the name of a Rust
 # program, it knows nothing. Neovim ends an adapter with a signal, and expects status 0.
+# debugpy-adapter gets its requests on stdin. dash, the sh of Ubuntu, connects 0 to /dev/null in a
+# background command, also for <&0, so they have to come through another descriptor.
 cat >"$NVIM_FULL/bin/debugpy-adapter" <<'SH'
 #!/bin/sh
 [ "${0##*/}" = cargo ] && exit 1
 trap 'exit 0' INT TERM
-nvim -i NONE -n -u NONE -l "$NVIM_FULL/adapter.lua" "${0##*/}" "$@" <&0 &
+exec 3<&0
+nvim -i NONE -n -u NONE -l "$NVIM_FULL/adapter.lua" "${0##*/}" "$@" <&3 &
 wait
 SH
 chmod +x "$NVIM_FULL/bin/debugpy-adapter"
