@@ -173,7 +173,7 @@ echo ""
 # WezTerm
 echo "WezTerm (src/wezterm/wezterm.lua):"
 WEZTERM="${DOTFILES_DIR}/src/wezterm/wezterm.lua"
-check_value "$WEZTERM" '"[^"]*Nerd Font[^"]*"' "$FONT_PRIMARY" "Font family"
+check_value "$WEZTERM" 'family = "[^"]*"' "$FONT_PRIMARY" "Font family"
 check_numeric "$WEZTERM" 'font_size = [0-9]+' "$FONT_SIZE" "Font size"
 check_numeric "$WEZTERM" 'scrollback_lines = [0-9]+' "$SCROLLBACK" "Scrollback"
 echo ""
@@ -183,6 +183,7 @@ echo "Kitty (src/kitty/kitty.conf):"
 KITTY="${DOTFILES_DIR}/src/kitty/kitty.conf"
 check_value "$KITTY" 'font_family.*' "$FONT_FALLBACK" "Font family (uses base variant)"
 check_numeric "$KITTY" 'font_size [0-9]+' "$FONT_SIZE" "Font size"
+check_numeric "$KITTY" '^scrollback_lines [0-9]+' "$SCROLLBACK" "Scrollback"
 echo ""
 
 # tmux

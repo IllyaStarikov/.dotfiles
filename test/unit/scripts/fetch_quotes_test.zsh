@@ -142,6 +142,25 @@ esac"
   assert_empty "$OUT"
 }
 
+# A terminal obeys escape sequences: OSC 52, for one, sets the clipboard. The
+# comparison is in JSON, so that a failure does not send them to the terminal.
+test_replies_cannot_control_the_terminal() {
+  print -r -- '[{"q": "Stay\u001b]52;c;QUJD\u0007curious.",
+    "a": "Zo\u00eb\u009b31m\r\nPer\u007fson"}]' >"$WORK/zenquotes.json"
+  print -r -- '{"slip": {"advice": "Drink\twater\u2014\u009d0;title\u009cnow."}}' \
+    >"$WORK/adviceslip.json"
+  stub curl "case \"\$*\" in
+  *zenquotes*) cat '$WORK/zenquotes.json' ;;
+  *adviceslip*) cat '$WORK/adviceslip.json' ;;
+esac"
+  local expected='💭 "Stay ]52;c;QUJD curious."
+   — Zoë 31m Per son
+💡 Drink water— 0;title now.'
+  fetch 2
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes | jq -Ra .)" "$(print -r -- "$expected" | jq -Ra .)"
+}
+
 test_limits_the_time_of_a_request() {
   use_working_apis
   fetch 1

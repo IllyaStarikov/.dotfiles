@@ -99,6 +99,10 @@ request() {
   curl -fs --max-time "$TIMEOUT_DURATION" "$1" 2>/dev/null
 }
 
+# jq turns "\u001b" in a reply into a real escape character, and a terminal obeys
+# what follows it. Nothing that an API sends may do more than show text.
+readonly JQ_TEXT='def text: tostring | gsub("\\p{Cc}+"; " ");'
+
 readonly RULE="═══════════════════════════════════════════════════════════════════════════════"
 
 print_header() {
@@ -144,7 +148,7 @@ fetch_quotes() {
       quote=""
       if [[ "$api" == advice_slip ]]; then
         quote=$(request "$advice_slip_url" \
-          | jq -r '.slip.advice // empty | "💡 \(.)"' 2>/dev/null)
+          | jq -r "$JQ_TEXT"' .slip.advice // empty | "💡 \(text)"' 2>/dev/null)
       elif [[ "$use_zenquotes" == true ]]; then
         reply=$(request "$zenquotes_url")
         # The rate limit message looks like a quote by "zenquotes.io"
@@ -152,7 +156,8 @@ fetch_quotes() {
           use_zenquotes=false
         else
           quote=$(print -r -- "$reply" \
-            | jq -r '.[0] | select(.q) | "💭 \"\(.q)\"\n   — \(.a)"' 2>/dev/null)
+            | jq -r "$JQ_TEXT"' .[0] | select(.q)
+                | "💭 \"\(.q | text)\"\n   — \(.a | text)"' 2>/dev/null)
         fi
       fi
 

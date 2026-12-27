@@ -88,11 +88,14 @@ test_an_unchanged_copy_passes() {
 
 test_a_different_value_fails() {
   assert_change_fails src/kitty/kitty.conf 's/^font_size .*/font_size 17/' "Font size"
+  assert_change_fails src/kitty/kitty.conf 's/^scrollback_lines .*/scrollback_lines 2000/' \
+    "Scrollback"
   assert_change_fails src/language/stylua.toml 's/^column_width = .*/column_width = 80/' \
     "Line length"
   assert_change_fails src/neovim/plugins.lua 's/virtcolumn = "100"/virtcolumn = "80"/' \
     "Virtual column"
   assert_change_fails src/alacritty.toml 's/family = "[^"]*"/family = "Menlo"/' "Font family"
+  assert_change_fails src/wezterm/wezterm.lua 's/family = "[^"]*"/family = "Menlo"/' "Font family"
 }
 
 test_a_missing_setting_or_file_fails() {
