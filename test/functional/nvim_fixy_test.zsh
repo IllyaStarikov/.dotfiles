@@ -20,9 +20,9 @@ export STUB_ROOT="$SANDBOX/dotfiles"
 mkdir -p "$HOME" "$STUB_ROOT/src/scripts"
 
 # The stub formats "a=1" as "a = 1". STUB_GATE names a file it waits for before it does so, which
-# lets a case act while the formatter runs.
-cat >"$STUB_ROOT/src/scripts/fixy" <<'SH'
-#!/bin/sh
+# lets a case act while the formatter runs. In the mode "steps" it waits for "$STUB_GATE.2" to
+# write the file a second time, as "a = 1;", and for "$STUB_GATE.3" to end.
+stand_in "$STUB_ROOT/src/scripts/fixy" <<'SH'
 echo "$1" >>"$STUB_LOG"
 if [ "$STUB_MODE" = hang ]; then exec sleep 30; fi
 while [ -n "$STUB_GATE" ] && [ ! -e "$STUB_GATE" ]; do sleep 0.02; done
@@ -33,8 +33,12 @@ esac
 sed 's/ *= */ = /' "$1" >"$1.tmp" && mv "$1.tmp" "$1"
 if [ "$STUB_MODE" = partial ]; then exit 1; fi
 if [ "$STUB_MODE" = partial-hang ]; then exec sleep 30; fi
+if [ "$STUB_MODE" = steps ]; then
+  while [ ! -e "$STUB_GATE.2" ]; do sleep 0.02; done
+  sed 's/$/;/' "$1" >"$1.tmp" && mv "$1.tmp" "$1"
+  while [ ! -e "$STUB_GATE.3" ]; do sleep 0.02; done
+fi
 SH
-chmod +x "$STUB_ROOT/src/scripts/fixy"
 
 cat >"$SANDBOX/harness.lua" <<'LUA'
 vim.g.dotfiles = vim.env.STUB_ROOT
@@ -80,7 +84,7 @@ function jobs_started()
 end
 
 function wait_for(what, condition)
-  if not vim.wait(4000, condition, 10) then
+  if not vim.wait(10000, condition, 10) then
     error("timed out waiting for " .. what, 0)
   end
 end
@@ -106,18 +110,47 @@ function open_gate(gate)
   vim.fn.writefile({}, dir .. "/" .. (gate or "gate"))
 end
 
-local ok, result = pcall(dofile, dir .. "/case.lua")
-vim.fn.writefile({ (ok and "" or "error: ") .. tostring(result) }, dir .. "/result")
-vim.cmd("qa!")
+-- Run a format that writes the file twice, and call after_write() each time.
+function format_in_steps(after_write)
+  vim.env.STUB_MODE = "steps"
+  local name = vim.api.nvim_buf_get_name(0)
+  format_gated()
+  for step, gate in ipairs({ "gate", "gate.2" }) do
+    local before = disk(name)
+    open_gate(gate)
+    wait_for("step " .. step, function()
+      return vim.uv.fs_stat(name) and disk(name) ~= before
+    end)
+    after_write()
+  end
+  open_gate("gate.3")
+  wait_idle()
+end
+
+-- Another program changes the file. The time makes the change visible on every file system.
+function change_outside(name, lines)
+  vim.fn.writefile(lines, name)
+  local later = os.time() + 10
+  vim.uv.fs_utime(name, later, later)
+end
+
+-- This file runs before the end of the startup, where setting an option triggers no OptionSet.
+-- The file watcher of Neovim 0.13 needs that event.
+vim.api.nvim_create_autocmd("VimEnter", {
+  callback = vim.schedule_wrap(function()
+    local ok, result = pcall(dofile, dir .. "/case.lua")
+    vim.fn.writefile({ (ok and "" or "error: ") .. tostring(result) }, dir .. "/result")
+    vim.cmd("qa!")
+  end),
+})
 LUA
 
 # Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
-# Arguments go to nvim.
 probe() {
   local case_dir
   case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
   cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE "$@" \
+  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE \
     -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
   REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
 }
@@ -143,6 +176,107 @@ wait_idle()
 return text() .. " / " .. undo() .. " / " .. undo()
 LUA
   assert_equals "$REPLY" "a = 1|b = 2 / a=1|b=2 / a=1"
+}
+
+# Neovim 0.13 loads a file 100 ms after it changed, which is soon enough to see it half formatted.
+test_a_format_in_several_steps_is_one_undo_step() {
+  probe <<'LUA'
+edit("f", { "a=1" })
+append("b=2")
+vim.cmd("silent write")
+format_in_steps(function()
+  vim.wait(300, function()
+    return text() ~= "a=1|b=2"
+  end, 10)
+end)
+return text() .. " / " .. undo() .. " / " .. undo()
+LUA
+  assert_equals "$REPLY" "a = 1;|b = 2; / a=1|b=2 / a=1"
+}
+
+# autocmds.lua runs :checktime when Neovim gets the focus and when the cursor rests.
+test_a_check_for_changes_during_the_format_does_not_split_it() {
+  probe <<'LUA'
+local lines = {}
+for i = 1, 200 do
+  lines[i] = "a=" .. i
+end
+edit("f", lines)
+vim.cmd("split")
+vim.api.nvim_win_set_cursor(0, { 150, 1 })
+vim.cmd("wincmd p")
+vim.api.nvim_win_set_cursor(0, { 60, 1 })
+vim.api.nvim_buf_set_mark(0, "m", 42, 1, {})
+local during = {}
+format_in_steps(function()
+  vim.cmd("checktime")
+  table.insert(during, vim.fn.getline(1))
+end)
+local other = vim.fn.line(".", vim.fn.win_getid(vim.fn.winnr("#")))
+return ("during: %s, after: %s, lines=%d,%d mark=%d modified=%s, undone: %s"):format(
+  table.concat(during, " "),
+  vim.fn.getline(1),
+  vim.fn.line("."),
+  other,
+  vim.api.nvim_buf_get_mark(0, "m")[1],
+  vim.bo.modified,
+  vim.split(undo(), "|")[1]
+)
+LUA
+  assert_equals "$REPLY" \
+    "during: a=1 a=1, after: a = 1;, lines=60,150 mark=42 modified=false, undone: a=1"
+}
+
+# There is nothing to load then, and the buffer has the only copy.
+test_a_check_while_the_file_is_missing_loses_no_text() {
+  probe <<'LUA'
+local buf = edit("f", { "a=1" })
+vim.env.STUB_MODE = "noop"
+format_gated()
+vim.fn.delete("f")
+vim.cmd("checktime")
+open_gate()
+wait_idle(buf)
+return text()
+LUA
+  assert_equals "$REPLY" "a=1"
+}
+
+test_changes_by_other_programs_are_loaded_again_after_a_format() {
+  probe <<'LUA'
+edit("f", { "a=1" })
+format_in_steps(function()
+  vim.cmd("checktime")
+end)
+vim.wait(10) -- the file watcher of Neovim 0.13 starts with the next turn of the event loop
+change_outside("f", { "outside" })
+if vim.fn.has("nvim-0.13") == 0 then
+  vim.cmd("checktime")
+end
+wait_for("the change by another program", function()
+  return text() == "outside"
+end)
+return "loaded"
+LUA
+  assert_equals "$REPLY" "loaded"
+}
+
+# A buffer without 'autoread' shows the result as well, because the format was asked for.
+test_a_format_keeps_the_autoread_option_of_the_buffer() {
+  probe <<'LUA'
+local result = {}
+for i, value in ipairs({ "unset", true, false }) do
+  edit("f" .. i, { "a=1" })
+  if value ~= "unset" then
+    vim.bo.autoread = value
+  end
+  fixy.format_buffer()
+  wait_idle()
+  table.insert(result, ("%s: %s %s"):format(value, vim.bo.autoread, text()))
+end
+return table.concat(result, ", ")
+LUA
+  assert_equals "$REPLY" "unset: nil a = 1, true: true a = 1, false: false a = 1"
 }
 
 test_text_typed_during_the_format_survives() {
@@ -349,9 +483,8 @@ LUA
   assert_equals "$REPLY" "a = 1 modified=false undo=a=1; Fixy formatting failed (exit code: 1)"
 }
 
-# From 0.13 on Neovim watches the file and would reload it before the timeout; 0.12 does not.
 test_a_format_that_timed_out_still_shows_what_changed_on_disk() {
-  probe --cmd "let g:loaded_autoread = 1" <<'LUA'
+  probe <<'LUA'
 vim.env.STUB_MODE = "partial-hang"
 fixy.setup({ timeout = 1000 })
 edit("f", { "a=1" })

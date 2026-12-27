@@ -547,8 +547,10 @@ local function setup_lsp()
       settings = {
         evenBetterToml = {
           schema = {
-            -- taplo 0.10.0 cannot read the current catalog of SchemaStore, so each file that
-            -- should be validated needs an entry: a regular expression for its URL.
+            -- taplo 0.10.0 cannot read the catalog of SchemaStore, and holds back all diagnostics
+            -- while it downloads it. So it gets no catalog, and each file that should be validated
+            -- needs an entry in associations: a regular expression for its URL.
+            catalogs = {},
             associations = {
               ["/Cargo\\.toml$"] = "https://json.schemastore.org/cargo.json",
               ["/pyproject\\.toml$"] = "https://json.schemastore.org/pyproject.json",

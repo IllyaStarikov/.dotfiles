@@ -41,16 +41,16 @@ local function read_file(path)
   return content
 end
 
--- Load the file from disk into an unmodified buffer. A reload is one undoable change and keeps
--- marks; every window that shows the buffer keeps its cursor and scroll position.
-local function reload(bufnr)
+-- Load the file from disk into an unmodified buffer with `command`. That is one undoable change
+-- and keeps marks; every window that shows the buffer keeps its cursor and scroll position.
+local function reload(bufnr, command)
   local views = {}
   for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
     views[win] = vim.api.nvim_win_call(win, vim.fn.winsaveview)
   end
 
   vim.api.nvim_buf_call(bufnr, function()
-    vim.cmd("silent! checktime " .. bufnr)
+    vim.cmd(command)
   end)
 
   for win, view in pairs(views) do
@@ -94,6 +94,7 @@ function M.format_buffer()
 
   local group = vim.api.nvim_create_augroup("FixyFormat" .. bufnr, { clear = true })
   local timeout_timer
+  local autoread = vim.bo[bufnr].autoread -- nil when the buffer follows the global option
 
   -- Every path out of a format goes through here.
   local function finish()
@@ -104,6 +105,7 @@ function M.format_buffer()
     pcall(vim.api.nvim_del_augroup_by_id, group)
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.b[bufnr]._fixy_formatting = nil
+      vim.bo[bufnr].autoread = autoread
     end
     debug_log("Format finished for buffer " .. bufnr)
   end
@@ -135,15 +137,35 @@ function M.format_buffer()
     end,
   })
 
+  -- fixy writes the file once per step, and each reload would be an undo step of its own. So hold
+  -- reloads back until it is done: without 'autoread' the file watcher of Neovim 0.13 stops, and
+  -- a :checktime leaves the decision to this event.
+  local job_done = false
+  local change_held_back = false
+  vim.bo[bufnr].autoread = false
+  vim.api.nvim_create_autocmd("FileChangedShell", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      vim.v.fcs_choice = job_done and "reload" or ""
+      change_held_back = not job_done
+    end,
+  })
+
   -- Bring the buffer up to date with the file that fixy worked on
   local function apply()
     if not vim.api.nvim_buf_is_loaded(bufnr) then
       return
     end
 
-    local content_changed = read_file(filepath) ~= saved_content
+    local content = read_file(filepath)
+    local content_changed = content ~= saved_content
     if not (vim.bo[bufnr].modified or saved_during_format) then
-      reload(bufnr)
+      job_done = true
+      -- :checktime does not report a change again that was held back. Without a file, :edit!
+      -- would empty the buffer.
+      local edit = change_held_back and content ~= nil
+      reload(bufnr, edit and "silent edit!" or "silent! checktime " .. bufnr)
       if config.notifications and content_changed then
         vim.notify("Formatted with fixy", vim.log.levels.INFO)
       end

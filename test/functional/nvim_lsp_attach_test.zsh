@@ -185,12 +185,15 @@ vim.cmd("qa!")
 LUA
 
 # Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
+# PROBE_LIMIT is the time in seconds that Neovim gets, 20 without it. A case with a real server
+# sets one that is longer than all its waits, so that it can still say what it was waiting for.
 probe() {
-  local case_dir
+  local case_dir limit="${PROBE_LIMIT:-20}"
   case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
   cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE \
+  CASE_DIR="$case_dir" timeout "$limit" nvim --clean --headless -i NONE \
     -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
+  (( $? == 124 )) && print "Neovim was stopped after $limit seconds" >>"$case_dir/output"
   REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
 }
 
@@ -772,7 +775,7 @@ test_shellcheck_reports_on_bash_but_not_on_the_zsh_shebang() {
     skip "bash-language-server or shellcheck is not installed"
     return 0
   fi
-  PATH="$PATH:$mason_bin" probe <<'LUA'
+  PATH="$PATH:$mason_bin" PROBE_LIMIT=45 probe <<'LUA'
 local published = {}
 local handler = vim.lsp.handlers["textDocument/publishDiagnostics"]
 vim.lsp.handlers["textDocument/publishDiagnostics"] = function(err, result, ctx)
@@ -785,7 +788,7 @@ write("a.zsh", { "#!/usr/bin/env zsh", "echo $1" })
 local result = {}
 for _, file in ipairs({ "a.sh", "a.zsh" }) do
   vim.cmd("edit " .. file)
-  assert(vim.wait(15000, function()
+  assert(vim.wait(20000, function()
     return published[file] ~= nil
   end, 20), "no diagnostics were published for " .. file)
   local codes = {}
@@ -807,29 +810,32 @@ require_taplo() {
   fi
 }
 
-# $1 is Lua that runs first; $REPLY lists the diagnostics of the TOML file it opens as "file".
+# $1 is Lua that returns the TOML file to open, and whether a diagnostic is expected in it. $REPLY
+# lists its diagnostics.
+#
+# When it starts, before it has any settings, taplo downloads a catalog of schemas and answers
+# nothing until that has ended. The proxy is a closed port, so the download fails at once.
 probe_taplo() {
-  PATH="$PATH:${PLUGIN_ROOT:h}/mason/bin" PREPARE="$1" probe <<'LUA'
-local published
+  PATH="$PATH:${PLUGIN_ROOT:h}/mason/bin" PREPARE="$1" PROBE_LIMIT=45 \
+    https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 probe <<'LUA'
+-- taplo checks the syntax, the keys and the schema of a file. It publishes the result of each
+-- check, and stops at the first one that finds something.
+local published, found = 0, false
 local handler = vim.lsp.handlers["textDocument/publishDiagnostics"]
 vim.lsp.handlers["textDocument/publishDiagnostics"] = function(err, result, ctx)
-  published = published or #result.diagnostics > 0
+  published = published + 1
+  found = found or #result.diagnostics > 0
   return handler(err, result, ctx)
 end
 vim.lsp.config("taplo", { cmd = { "taplo", "lsp", "stdio" } })
 local file, expected = assert(loadstring(vim.env.PREPARE))()
 vim.cmd("edit " .. file)
-assert(vim.wait(10000, function()
-  local client = vim.lsp.get_clients({ bufnr = 0, name = "taplo" })[1]
-  return client and client.initialized
-end, 20), "taplo did not attach")
--- Symbols arrive once the document is parsed, and the diagnostics soon after.
-vim.lsp.buf_request_sync(0, "textDocument/documentSymbol", {
-  textDocument = vim.lsp.util.make_text_document_params(),
-}, 10000)
-vim.wait(expected and 10000 or 1500, function()
-  return published
-end, 20)
+if not vim.wait(30000, function()
+  return found or (not expected and published >= 3)
+end, 20) then
+  return ("attached: %s, checks without a result: %d"):format(
+    table.concat(client_names(), " "), published)
+end
 local result = {}
 for _, diagnostic in ipairs(vim.diagnostic.get(0)) do
   table.insert(result, (diagnostic.lnum + 1) .. ":" .. diagnostic.message)
@@ -845,7 +851,16 @@ test_a_toml_file_outside_a_repository_has_no_diagnostics() {
   assert_equals "$REPLY" ""
 }
 
-# The schemas are replaced by a local one, so that the case needs no network.
+# taplo reports nothing about a file while it downloads a catalog, which can take 10 seconds.
+test_taplo_is_told_to_use_no_schema_catalog() {
+  probe <<'LUA'
+local settings = open("a.toml", "taplo").settings
+return vim.json.encode(settings.evenBetterToml.schema.catalogs)
+LUA
+  assert_equals "$REPLY" "[]"
+}
+
+# The schemas are replaced by a local one, because the real ones would have to be downloaded.
 test_cargo_and_pyproject_files_are_checked_against_a_schema() {
   require_taplo || return 0
   local file
@@ -864,7 +879,7 @@ test_cargo_and_pyproject_files_are_checked_against_a_schema() {
       vim.lsp.config("taplo", { settings = settings })
       write("repo/" .. vim.env.FILE, { "", "name = 5" })
       return "repo/" .. vim.env.FILE, true'
-    assert_contains "$REPLY" "2:5 is not of type" "Diagnostics of $file"
+    assert_contains "$REPLY" "2:5 is not of type" "Diagnostics of $file" || return
   done
 }
 
