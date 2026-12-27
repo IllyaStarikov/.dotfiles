@@ -103,6 +103,10 @@ test_neovim_starts_without_a_network() {
 
 # A plugin and all parsers are missing, as after a change of plugins.lua until the next start
 # of Neovim. Tests use no network, so open_files must leave them missing.
+#
+# Neovim may quit before the first download of a parser starts. So the test also asks whether
+# nvim-treesitter has loaded the module that installs parsers, which it loads for nothing else.
+# The require() after that fails if the module has got another name.
 test_nothing_missing_is_downloaded() {
   local installed="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy"
   local downloads="$TEST_TMP_DIR/downloads" plugin program output
@@ -125,8 +129,12 @@ EOF
   output="$(open_files '
     for name, plugin in pairs(require("lazy.core.config").plugins) do
       if not plugin._.installed then io.write("MISSING ", name, "\n") end
-    end')" || fail "$output"
+    end
+    local installer = "nvim-treesitter.install"
+    io.write("PARSERS REQUESTED: ", tostring(package.loaded[installer] ~= nil), "\n")
+    require(installer)')" || fail "$output"
   assert_contains "$output" "MISSING undotree"
+  assert_contains "$output" "PARSERS REQUESTED: false"
   [[ ! -e "$downloads" ]] || fail "Downloads: $(<"$downloads")"
 }
 
