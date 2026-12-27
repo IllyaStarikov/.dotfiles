@@ -24,7 +24,7 @@ gh issue create --web
 ```bash
 # Create design doc
 mkdir -p docs/design
-v docs/design/auth-system.md
+vi docs/design/auth-system.md
 
 # Research existing code
 rg -t py "auth|login|user" --stats
@@ -60,7 +60,7 @@ npm install
 
 # Setup environment
 cp .env.example .env
-v .env  # Configure
+vi .env  # Configure
 
 # Run in development
 npm run dev
@@ -111,7 +111,7 @@ K             " Show documentation
 
 ```bash
 # Write test first
-v tests/test_auth.py
+vi tests/test_auth.py
 
 # Run tests continuously
 npm run test:watch
@@ -233,14 +233,14 @@ sphinx-build docs docs/_build
 
 ```bash
 # Update README
-v README.md
+vi README.md
 
 # Add examples
 mkdir -p examples
-v examples/auth_example.py
+vi examples/auth_example.py
 
 # Update changelog
-v CHANGELOG.md
+vi CHANGELOG.md
 ```
 
 ## Review Phase
@@ -308,7 +308,7 @@ gh pr checks
 gh pr view 124 --comments
 
 # Make changes
-v src/auth/oauth.py
+vi src/auth/oauth.py
 # Fix issues...
 
 # Commit fixes
@@ -397,7 +397,7 @@ gpl
 
 ```bash
 # Update changelog
-v CHANGELOG.md
+vi CHANGELOG.md
 
 # Tag release
 git tag -a v1.2.0 -m "Release version 1.2.0"

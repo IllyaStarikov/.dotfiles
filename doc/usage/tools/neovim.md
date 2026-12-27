@@ -2,26 +2,27 @@
 
 > **Modern text editor configuration and usage**
 
+This page has the commands and keys for a normal day. All keys are in
+[KEYMAPS.md](../../../src/neovim/keymaps/KEYMAPS.md), and the
+[README of the configuration](../../../src/neovim/README.md) explains how it is built.
+
 ## Quick Start
 
 ```bash
-# Open Neovim
-nvim
-v                # Alias
+vi                 # The start screen
+vi file.py         # Open a file
+vi .               # Open the file explorer
 
-# Open file/directory
-nvim file.py
-nvim .          # Open file explorer
-
-# With options
-nvim -R file    # Read-only
-nvim +10 file   # Jump to line 10
-nvim +/pattern  # Search for pattern
+vi -R file.py      # Read-only
+vi +10 file.py     # Go to line 10
+vi +/TODO file.py  # Go to the first match
 ```
 
-## Core Concepts
+`vi` is an alias for `nvim`; `vim` is Vim itself.
 
-### Modes
+**Leader** = `Space`. Press it and wait, and a menu shows the keys that can follow.
+
+## Modes
 
 | Mode    | Key   | Purpose                 |
 | ------- | ----- | ----------------------- |
@@ -31,49 +32,32 @@ nvim +/pattern  # Search for pattern
 | Command | `:`   | Ex commands             |
 | Replace | `R`   | Replace text            |
 
-### Configuration Structure
-
-```
-~/.dotfiles/src/neovim/
-├── init.lua              # Entry point with path detection
-├── plugins.lua           # Plugin specifications (80+ plugins)
-├── lsp.lua               # Language server configurations
-├── ui.lua                # UI and theme configuration
-├── autocmds.lua          # Autocommands
-├── commands.lua          # Custom commands
-├── core/                 # Core settings (options, globals)
-├── keymaps/              # Modular key bindings
-├── plugins/              # Plugin specs by category
-├── snippets/             # Language-specific snippets
-└── lazy-lock.json        # Plugin versions
-```
-
 ## Essential Commands
 
 ### File Operations
 
-| Command      | Action              |
-| ------------ | ------------------- |
-| `:w`         | Save file           |
-| `:q`         | Quit                |
-| `:wq`        | Save and quit       |
-| `:q!`        | Quit without saving |
-| `:e file`    | Open file           |
-| `:w newname` | Save as             |
-| `:wa`        | Save all buffers    |
-| `:qa`        | Quit all            |
+| Command      | Action                       |
+| ------------ | ---------------------------- |
+| `:w`         | Save file (also with `C-s`)  |
+| `:q`         | Quit                         |
+| `:wq`        | Save and quit                |
+| `:q!`        | Quit without saving          |
+| `:e file`    | Open file                    |
+| `:w newname` | Write a copy to another file |
+| `:wa`        | Save all buffers             |
+| `:qa`        | Quit all                     |
 
 ### Navigation
 
-| Key       | Action                       |
-| --------- | ---------------------------- |
-| `h/j/k/l` | Left/Down/Up/Right           |
-| `w/b`     | Next/Previous word           |
-| `0/$`     | Start/End of line            |
-| `gg/G`    | Top/Bottom of file           |
-| `{/}`     | Previous/Next paragraph      |
-| `%`       | Matching bracket             |
-| `*/#`     | Search word forward/backward |
+| Key       | Action                                      |
+| --------- | ------------------------------------------- |
+| `h/j/k/l` | Left/Down/Up/Right                          |
+| `w/b`     | Next/Previous word                          |
+| `0/$`     | Start/End of the line, as wrapped on screen |
+| `gg/G`    | Top/Bottom of file                          |
+| `{/}`     | Previous/Next paragraph                     |
+| `%`       | Matching bracket                            |
+| `*/#`     | Search the word under the cursor down/up    |
 
 ### Editing
 
@@ -88,27 +72,30 @@ nvim +/pattern  # Search for pattern
 | `p/P`   | Paste after/before           |
 | `u/C-r` | Undo/Redo                    |
 
-## Plugin Ecosystem
+## Plugins
 
 ### Package Manager (lazy.nvim)
 
 ```vim
-:Lazy               # Open lazy UI
-:Lazy sync         # Update plugins
-:Lazy log          # View update log
-:Lazy restore      # Restore from lockfile
+:Lazy             # Open lazy UI
+:Lazy sync        # Install, clean and update plugins
+:Lazy log         # Show recent updates
+:Lazy restore     # Go back to the versions in lazy-lock.json
+:Mason            # Language servers, linters and formatters
 ```
+
+`update` in the shell updates all of them.
 
 ### Key Plugins
 
-| Plugin        | Purpose             | Key Command  |
-| ------------- | ------------------- | ------------ |
-| Telescope     | Fuzzy finder        | `<leader>ff` |
-| Treesitter    | Syntax highlighting | Auto         |
-| LSP           | Language support    | `gd`, `K`    |
-| Blink.cmp     | Completion          | `Tab`        |
-| Snacks.nvim   | QoL features        | Various      |
-| CodeCompanion | AI assistance       | `<leader>ac` |
+| Plugin        | Purpose                     | Key Command  |
+| ------------- | --------------------------- | ------------ |
+| Telescope     | Fuzzy finder                | `<leader>ff` |
+| Treesitter    | Syntax highlighting         | Auto         |
+| LSP           | Language support            | `gd`, `K`    |
+| Blink.cmp     | Completion                  | `Tab`        |
+| Snacks.nvim   | Explorer, terminal, LazyGit | `<leader>oe` |
+| CodeCompanion | AI assistance               | `<leader>ac` |
 
 ## File Navigation
 
@@ -119,20 +106,22 @@ nvim +/pattern  # Search for pattern
 <leader>fg    # Live grep
 <leader>fb    # Browse buffers
 <leader>fh    # Help tags
-<leader>fo    # Recent files
-<leader>fc    # Grep current word
+<leader>fr    # Recent files
+<leader>f/    # Grep the word under the cursor
 ```
 
 ### File Explorer
 
-```vim
-<leader>e     # Toggle explorer
--            # Go to parent directory
-<CR>         # Open file/directory
-a            # Create new file
-d            # Delete
-r            # Rename
-```
+`<leader>oe` opens the explorer. In it:
+
+| Key  | Action                                           |
+| ---- | ------------------------------------------------ |
+| `CR` | Open file, or open and close directory           |
+| `BS` | Go up to the parent directory                    |
+| `a`  | Add a file, or a directory with a `/` at the end |
+| `d`  | Delete                                           |
+| `r`  | Rename                                           |
+| `?`  | Toggle the list of all keys                      |
 
 ## Code Intelligence
 
@@ -143,7 +132,7 @@ r            # Rename
 | `gd`         | Go to definition         |
 | `gr`         | Find references          |
 | `gi`         | Go to implementation     |
-| `gt`         | Go to type definition    |
+| `<leader>ct` | Go to type definition    |
 | `K`          | Show hover docs          |
 | `<leader>ca` | Code actions             |
 | `<leader>rn` | Rename symbol            |
@@ -151,13 +140,14 @@ r            # Rename
 
 ### Completion
 
-| Key       | Action             |
-| --------- | ------------------ |
-| `Tab`     | Accept completion  |
-| `C-n/C-p` | Next/Previous item |
-| `C-e`     | Cancel completion  |
-| `C-f`     | Scroll docs down   |
-| `C-b`     | Scroll docs up     |
+| Key   | Action                        |
+| ----- | ----------------------------- |
+| `Tab` | Accept completion             |
+| `C-n` | Select the next item          |
+| `C-p` | Select the previous item      |
+| `C-e` | Hide the menu                 |
+| `C-f` | Scroll the documentation down |
+| `C-b` | Scroll the documentation up   |
 
 ## AI Integration
 
@@ -185,7 +175,7 @@ r            # Rename
 :Git commit   # Commit
 :Git push     # Push changes
 :Gdiffsplit   # View diff
-:Gblame       # View blame
+:Git blame    # View blame
 ```
 
 ### Gitsigns
@@ -217,14 +207,13 @@ r            # Rename
 
 ### Tabs
 
-| Command     | Action       |
-| ----------- | ------------ |
-| `:tabnew`   | New tab      |
-| `:tabnext`  | Next tab     |
-| `:tabprev`  | Previous tab |
-| `:tabclose` | Close tab    |
-| `gt`        | Next tab     |
-| `gT`        | Previous tab |
+| Command      | Action                                      |
+| ------------ | ------------------------------------------- |
+| `:tabnew`    | New tab                                     |
+| `:tabclose`  | Close tab                                   |
+| `<leader>wl` | Next tab                                    |
+| `<leader>wh` | Previous tab                                |
+| `gt`         | Open the file under the cursor in a new tab |
 
 ## Advanced Features
 
@@ -232,7 +221,6 @@ r            # Rename
 
 ```vim
 qa           # Record macro to register 'a'
-" ... actions ...
 q            # Stop recording
 @a           # Play macro 'a'
 @@           # Repeat last macro
@@ -250,11 +238,12 @@ ma           # Set mark 'a'
 
 ### Registers
 
+Copied and deleted text goes to the system clipboard, and `p` pastes from it.
+
 ```vim
 "ay          # Yank to register 'a'
 "ap          # Paste from register 'a'
-"+y          # Yank to system clipboard
-"+p          # Paste from system clipboard
+"0p          # Paste the last yank, also after a delete
 :reg         # View all registers
 ```
 
@@ -271,51 +260,37 @@ n/N          # Next/Previous match
 
 ## Customization
 
-### Options
+In `~/.dotfiles/src/neovim/`:
 
-```lua
--- In src/neovim/core/options.lua
-vim.opt.number = true         -- Line numbers
-vim.opt.relativenumber = true -- Relative numbers
-vim.opt.expandtab = true      -- Spaces not tabs
-vim.opt.shiftwidth = 2        -- Indent size
-```
+| To change        | Edit                                                                    |
+| ---------------- | ----------------------------------------------------------------------- |
+| Options          | `core/options.lua`, `core/indentation.lua`, `core/search.lua`, `ui.lua` |
+| Keys             | `keymaps/`, or the `keys` of a plugin in `plugins.lua`                  |
+| Plugins          | `plugins.lua`, with the long configurations in `plugins/`               |
+| Language servers | `lsp.lua`                                                               |
+| Autocommands     | `autocmds.lua`                                                          |
+| Commands         | `commands.lua`                                                          |
+| Snippets         | `snippets/`                                                             |
 
-### Keymaps
-
-```lua
--- In src/neovim/keymaps/core.lua
-vim.keymap.set('n', '<leader>w', ':w<CR>')
-vim.keymap.set('n', '<leader>q', ':q<CR>')
-```
-
-### Autocommands
-
-```lua
--- In src/neovim/autocmds.lua
-vim.api.nvim_create_autocmd("FileType", {
-  pattern = "python",
-  callback = function()
-    vim.opt_local.shiftwidth = 4
-  end,
-})
-```
+Before you add a key, read
+[Adding a mapping](../../../src/neovim/keymaps/README.md#adding-a-mapping). `:ReloadConfig` restarts
+Neovim with the changes.
 
 ## Troubleshooting
 
 ### Health Check
 
 ```vim
-:checkhealth          # Full health check
-:checkhealth lsp      # Check specific module
-:checkhealth provider # Check providers
+:checkhealth dotfiles # This configuration: modules, tools, theme
+:checkhealth vim.lsp  # Language servers
+:checkhealth          # Everything
 ```
 
 ### Debug Mode
 
 ```bash
-# Start with minimal config
-nvim -u NONE
+# Without this configuration and its plugins
+nvim --clean
 
 # With verbose logging
 nvim -V9nvim.log
@@ -326,38 +301,24 @@ nvim --startuptime startup.log
 
 ### Common Issues
 
-| Issue           | Solution             |
-| --------------- | -------------------- |
-| Slow startup    | Check `:StartupTime` |
-| Plugin errors   | `:Lazy sync`         |
-| LSP not working | `:LspInfo`           |
-| Colors wrong    | Check `$TERM`        |
+| Issue                          | Solution                                                  |
+| ------------------------------ | --------------------------------------------------------- |
+| Slow startup                   | Check `:StartupTime` and `:Lazy profile`                  |
+| Plugin errors after an update  | `:Lazy restore`                                           |
+| LSP not working                | `:checkhealth vim.lsp`; `:Mason` lists what is installed  |
+| Colors wrong                   | `:ReloadTheme`; `echo $COLORTERM` should say `truecolor`  |
+| A part of the config not there | `:lua =vim.g.dotfiles_load_errors` says what did not load |
 
-## Performance Tips
-
-### Fast Navigation
+## Tips
 
 1. Use **relative numbers** for quick jumps: `5j`, `10k`
 2. Use **marks** for file positions: `ma`, `` `a ``
-3. Use **Telescope** over file explorer: `<leader>ff`
-4. Use **Harpoon** for frequent files
-
-### Efficient Editing
-
-1. **Dot repeat**: `.` repeats last change
-2. **Text objects**: `ci"` change inside quotes
-3. **Multiple cursors**: Visual block mode `C-v`
-4. **Macros**: Record repetitive tasks
-
-### Plugin Optimization
-
-1. **Lazy loading**: Plugins load on demand
-2. **Compiled**: Treesitter parsers are compiled
-3. **Cached**: Telescope uses cache
-4. **Native**: LSP is built-in
+3. **Dot repeat**: `.` repeats last change
+4. **Text objects**: `ci"` change inside quotes
+5. **Multiple lines**: Visual block mode `C-v`, then `I` or `A`
 
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Tools</a>
+  <a href="README.md">← Back to Tools</a>
 </p>

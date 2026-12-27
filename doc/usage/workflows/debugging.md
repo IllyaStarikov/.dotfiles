@@ -426,7 +426,7 @@ auth middleware.
 Fixes #456"
 
 # Add test to prevent regression
-v tests/test_auth_token_refresh.py
+vi tests/test_auth_token_refresh.py
 ```
 
 ### 22. Prevention

@@ -24,7 +24,7 @@ Terminal multiplexer:
 - Session management
 - Window and pane control
 - Copy mode
-- Plugin system
+- Status line
 
 ### [Git](git.md)
 
@@ -96,17 +96,14 @@ gs           # Git status in shell
 
 ### Theme Synchronization
 
-All tools respect the system theme:
-
-- Alacritty loads dynamic theme
-- Neovim detects via environment
-- tmux updates on theme switch
+`theme` changes the terminals, tmux and Neovim together, also the ones that are open. `theme auto`
+follows the light or dark mode of the system.
 
 ## Learning Resources
 
 ### Getting Started
 
-1. **Neovim**: Start with `:Tutor`
+1. **Neovim**: Start with `nvim --clean +Tutor`
 2. **tmux**: Try `man tmux`
 3. **Git**: Use `git help tutorial`
 4. **Alacritty**: Check `alacritty --help`

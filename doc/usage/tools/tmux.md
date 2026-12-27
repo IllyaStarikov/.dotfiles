@@ -39,62 +39,81 @@ Changed from default `C-b` for ergonomics.
 
 ## Session Management
 
-| Command                     | Action              |
-| --------------------------- | ------------------- |
-| `tmux new -s name`          | New named session   |
-| `tmux a -t name`            | Attach to session   |
-| `tmux ls`                   | List sessions       |
-| `tmux kill-session -t name` | Kill session        |
-| `C-a d`                     | Detach from session |
-| `C-a s`                     | Session switcher    |
-| `C-a $`                     | Rename session      |
+| Command                     | Action                          |
+| --------------------------- | ------------------------------- |
+| `tmux new -s name`          | New named session               |
+| `tmux a -t name`            | Attach to session               |
+| `tmux ls`                   | List sessions                   |
+| `tmux kill-session -t name` | Kill session                    |
+| `C-a d`                     | Detach from session             |
+| `C-a D`                     | Choose another client to detach |
+| `C-a s`                     | Choose a session from a tree    |
+| `C-a $`                     | Rename session                  |
+| `C-a (`                     | Switch to the previous session  |
+| `C-a )`                     | Switch to the next session      |
+
+The shell has short names for these:
+
+| You type | It runs              |
+| -------- | -------------------- |
+| `tm`     | `tmux`               |
+| `tma`    | `tmux attach`        |
+| `tml`    | `tmux list-sessions` |
+| `tmk`    | `tmux kill-session`  |
+| `tmn`    | `tmux new-session`   |
 
 ## Window Management
 
-| Key       | Action           |
-| --------- | ---------------- |
-| `C-a c`   | Create window    |
-| `C-a ,`   | Rename window    |
-| `C-a n`   | Next window      |
-| `C-a p`   | Previous window  |
-| `C-a l`   | Last window      |
-| `C-a 0-9` | Go to window 0-9 |
-| `C-a w`   | Window list      |
-| `C-a &`   | Kill window      |
+| Key       | Action                      |
+| --------- | --------------------------- |
+| `C-a c`   | New window                  |
+| `C-a ,`   | Rename window               |
+| `C-a n`   | Next window                 |
+| `C-a p`   | Previous window             |
+| `C-a 1-9` | Go to the window            |
+| `C-a w`   | Choose a window from a tree |
+| `C-a &`   | Kill window                 |
 
 ## Pane Management
 
 ### Creating Panes
 
-| Key     | Action                     |
-| ------- | -------------------------- | -------------- |
-| `C-a    | `                          | Split vertical |
-| `C-a -` | Split horizontal           |
-| `C-a %` | Split vertical (default)   |
-| `C-a "` | Split horizontal (default) |
+| Key      | Action                                 |
+| -------- | -------------------------------------- |
+| `C-a \|` | Split, side by side                    |
+| `C-a -`  | Split, top and bottom                  |
+| `C-a !`  | Break the pane out into its own window |
+| `C-a x`  | Kill pane                              |
+
+The new pane starts in the directory of the old one.
 
 ### Navigation
 
-| Key           | Action                      |
-| ------------- | --------------------------- |
-| `C-a h/j/k/l` | Move to pane                |
-| `C-h/j/k/l`   | Smart navigation (with vim) |
-| `C-a o`       | Cycle panes                 |
-| `C-a ;`       | Last pane                   |
-| `C-a q`       | Show pane numbers           |
+| Key           | Action                                          |
+| ------------- | ----------------------------------------------- |
+| `C-a h/j/k/l` | Go to the pane on the left, below, above, right |
+| `C-a o`       | Go to the next pane                             |
+| `C-a ;`       | Go to the last pane                             |
+| `C-a q`       | Display the pane numbers; type one to go there  |
+
+`C-h/j/k/l` without the prefix moves between the splits of Neovim, not between panes.
 
 ### Resizing
 
-| Key             | Action      |
-| --------------- | ----------- |
-| `C-a H/J/K/L`   | Resize by 1 |
-| `C-a M-h/j/k/l` | Resize by 5 |
+| Key           | Action             |
+| ------------- | ------------------ |
+| `C-a H/J/K/L` | Resize by 5        |
+| `C-a M-arrow` | Resize by 5        |
+| `C-a C-arrow` | Resize by one cell |
+| `C-a z`       | Zoom the pane      |
+
+The keys that resize repeat: after `C-a`, press the second one as often as you need.
 
 ### Layout
 
 | Key         | Action          |
 | ----------- | --------------- |
-| `C-a Space` | Cycle layouts   |
+| `C-a Space` | Next layout     |
 | `C-a M-1`   | Even horizontal |
 | `C-a M-2`   | Even vertical   |
 | `C-a M-3`   | Main horizontal |
@@ -105,53 +124,68 @@ Changed from default `C-b` for ergonomics.
 
 ### Entering
 
-| Key        | Action              |
-| ---------- | ------------------- |
-| `C-a [`    | Enter copy mode     |
-| `C-a PgUp` | Enter and scroll up |
+| Key        | Action                       |
+| ---------- | ---------------------------- |
+| `C-a [`    | Enter copy mode              |
+| `C-a PgUp` | Enter copy mode, one page up |
+| `C-a ]`    | Paste what was copied        |
 
 ### Navigation (vi-style)
 
-| Key       | Action               |
-| --------- | -------------------- |
-| `h/j/k/l` | Move cursor          |
-| `w/b`     | Word forward/back    |
-| `0/$`     | Line start/end       |
-| `g/G`     | Top/bottom           |
-| `C-u/C-d` | Page up/down         |
-| `/`       | Search forward       |
-| `?`       | Search backward      |
-| `n/N`     | Next/Previous result |
+| Key       | Action                                  |
+| --------- | --------------------------------------- |
+| `h/j/k/l` | Move cursor                             |
+| `w/b`     | Next/Previous word                      |
+| `0/$`     | Start/End of line                       |
+| `g/G`     | Top/Bottom of the history               |
+| `C-u/C-d` | Half a page up/down                     |
+| `/`       | Search forward                          |
+| `?`       | Search backward                         |
+| `n/N`     | Search again, or in the other direction |
 
 ### Selection
 
-| Key      | Action          |
-| -------- | --------------- |
-| `v`      | Start selection |
-| `V`      | Line selection  |
-| `C-v`    | Block selection |
-| `y`      | Copy selection  |
-| `Enter`  | Copy and exit   |
-| `Escape` | Clear selection |
-| `q`      | Exit copy mode  |
+| Key      | Action                    |
+| -------- | ------------------------- |
+| `v`      | Start selection           |
+| `V`      | Select the line           |
+| `C-v`    | Toggle a rectangle        |
+| `y`      | Copy, and leave copy mode |
+| `Enter`  | Copy, and leave copy mode |
+| `Escape` | Cancel: leave copy mode   |
+| `q`      | Cancel: leave copy mode   |
 
-Mouse shortcuts (work outside copy mode too): drag to select and copy,
-**double-click** copies the word under the cursor, **triple-click** copies
-the whole line. Everything lands on the system clipboard.
+### Mouse
+
+At the shell and in copy mode, drag to select and copy, **double-click** to copy the word under the
+cursor, and **triple-click** to copy the whole line. Programs that handle the mouse themselves, such
+as Neovim and lazygit, receive the clicks instead.
+
+Everything lands on the system clipboard, also over SSH.
+
+## Other Keys
+
+| Key     | Action                             |
+| ------- | ---------------------------------- |
+| `C-a r` | Reload config                      |
+| `C-a :` | Command prompt                     |
+| `C-a ?` | List keys                          |
+| `C-a t` | Clock                              |
+| `C-a i` | Display information about the pane |
 
 ## Configuration
 
 ### Location
 
-```bash
-~/.tmux.conf              # Main config
-~/.config/tmux/           # Additional configs
-  └── theme.conf         # Dynamic theme
-```
+| File                        | Contents                                        |
+| --------------------------- | ----------------------------------------------- |
+| `~/.tmux.conf`              | A link to `src/tmux.conf`                       |
+| `~/.config/tmux/theme.conf` | Colors and status line; `theme` writes this one |
+| `~/.tmux.conf.local`        | Settings for this machine, if it exists         |
 
 ### Key Settings
 
-```bash
+```conf
 # Prefix key
 set -g prefix C-a
 
@@ -165,8 +199,14 @@ set -g mouse on
 set -g base-index 1
 
 # Faster escape
-set -sg escape-time 0
+set -s escape-time 0
+
+# Tell Shift+Enter from Enter, and Ctrl+I from Tab
+set -s extended-keys on
 ```
+
+Extended keys go to programs that ask for them, such as Neovim. After a reload of the
+configuration, restart the program and attach to the session again.
 
 ## Workflows
 
@@ -177,134 +217,66 @@ set -sg escape-time 0
 tmux new -s myproject
 
 # Split for editor and terminal
-C-a |        # Vertical split
-C-l          # Move right
-C-a -        # Horizontal split
+C-a |        # Side by side
+C-a l        # Go to the right pane
+C-a -        # Top and bottom
 
 # Name windows
 C-a c        # New window
 C-a ,        # Rename to "server"
-C-a c        # New window
-C-a ,        # Rename to "logs"
 ```
+
+For a layout that you need often, write a tmuxinator project: `txl` lists them, and `txs name`
+starts one.
 
 ### Remote Work
 
 ```bash
-# SSH and create session
-ssh server
+# On the server: start a session
 tmux new -s work
 
-# Detach
+# Detach, and log out
 C-a d
 
-# Later, reattach
-ssh server
+# Later, log in again and reattach
 tmux attach -t work
 ```
 
 ## Advanced Features
 
-### Command Mode
+### Command Prompt
 
-```bash
-C-a :        # Enter command mode
+`C-a :` opens it. Some commands:
 
-# Common commands
+```text
 :new-window -n logs
 :split-window -h
 :resize-pane -R 10
-:kill-pane
-:source-file ~/.tmux.conf
+:setw synchronize-panes
 ```
+
+`synchronize-panes` sends what you type to all panes of the window, until you enter it again.
 
 ### Scripting
 
 ```bash
-# Send commands
-tmux send-keys -t session:window.pane "npm start" Enter
-
-# Create complex layout
+# Create a layout
 tmux new-session -d -s dev
-tmux send-keys "vim" Enter
-tmux split-window -h
-tmux send-keys "npm run dev" Enter
+tmux send-keys -t dev "nvim" Enter
+tmux split-window -h -t dev
+tmux send-keys -t dev "npm run dev" Enter
 tmux attach -t dev
 ```
-
-### Hooks
-
-```bash
-# In .tmux.conf
-set-hook -g after-new-session 'run-shell "echo New session created"'
-set-hook -g pane-focus-in 'run-shell "echo Pane focused"'
-```
-
-## Integration
-
-### With Shell
-
-```bash
-# Aliases in .zshrc
-alias ta='tmux attach'
-alias tls='tmux ls'
-alias tks='tmux kill-server'
-alias tkss='tmux kill-session -t'
-```
-
-### With Vim
-
-```vim
-" Seamless navigation
-" C-h/j/k/l works in both
-let g:tmux_navigator_no_mappings = 1
-nnoremap <C-h> :TmuxNavigateLeft<cr>
-nnoremap <C-j> :TmuxNavigateDown<cr>
-nnoremap <C-k> :TmuxNavigateUp<cr>
-nnoremap <C-l> :TmuxNavigateRight<cr>
-```
-
-### With Git
-
-```bash
-# In tmux window
-C-a c              # New window
-C-a , lazygit      # Rename
-lazygit            # Run lazygit
-```
-
-## Tips and Tricks
-
-### Quick Commands
-
-1. **Zoom pane**: `C-a z` for focus
-2. **Sync panes**: `C-a :setw synchronize-panes`
-3. **Monitor activity**: `C-a :setw monitor-activity on`
-4. **Break pane**: `C-a !` to new window
-
-### Productivity
-
-1. **Named sessions**: Always use descriptive names
-2. **Window names**: Name by purpose (editor, server, logs)
-3. **Save layouts**: Use tmuxinator for complex setups
-4. **tmuxinator**: Define project layouts
-
-### Display
-
-1. **Clock**: `C-a t`
-2. **Pane info**: `C-a i`
-3. **Choose tree**: `C-a w` for visual browser
 
 ## Troubleshooting
 
 ### Common Issues
 
-| Issue                | Solution                                                  |
-| -------------------- | --------------------------------------------------------- |
-| Colors wrong         | `export TERM=screen-256color`                             |
-| Can't create session | `tmux kill-server`                                        |
-| Slow in vim          | `set -sg escape-time 0`                                   |
-| Copy not working     | `tmux kill-server` so `set-clipboard`/`copy-command` load |
+| Issue                   | Solution                                                          |
+| ----------------------- | ----------------------------------------------------------------- |
+| Colors wrong            | `echo $TERM` in a pane should say `tmux-256color`                 |
+| Copying does not work   | `C-a r`, then detach and attach: tmux asks the terminal only then |
+| A setting has no effect | `tmux show -g` lists the values in use; `C-a r` loads the file    |
 
 ### Debug Commands
 
@@ -326,8 +298,9 @@ tmux source ~/.tmux.conf
 
 ### Default Info
 
-- Left: Session name (with prefix indicator)
-- Center: Window list (tabs)
+The status line is at the top:
+
+- Left: Session name, with a moon that is full after the prefix key, and the windows (tabs)
 - Right: CPU, memory, battery, clock
 
 ### Width-responsive right side
@@ -367,32 +340,15 @@ theme. Use `tmux display -p '#{client_width}'` to read your current width.
 
 ### Customization
 
-```bash
-# Simple
-set -g status-left '#S '
+```conf
+# In ~/.tmux.conf.local
 set -g status-right '%H:%M '
 ```
 
-## Quick Reference Card
-
-```bash
-# Essential
-C-a c      New window     C-a |     V-split
-C-a n/p    Next/Prev      C-a -     H-split
-C-a d      Detach         C-a z     Zoom
-C-a [      Copy mode      C-a x     Kill pane
-
-# Navigation
-C-h/j/k/l  Move panes     C-a 0-9   Go to window
-C-a o      Cycle panes    C-a w     Window list
-C-a ;      Last pane      C-a s     Session list
-
-# Advanced
-C-a :      Command        C-a ?     List keys
-```
+A theme brings its own status line. After you switch the theme, `C-a r` loads yours again.
 
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Tools</a>
+  <a href="README.md">← Back to Tools</a>
 </p>

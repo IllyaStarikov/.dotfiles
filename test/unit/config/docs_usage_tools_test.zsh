@@ -1,7 +1,8 @@
 #!/usr/bin/env zsh
-# Unit tests for the quick reference and the tool pages in doc/usage: the commands and keys that
-# they list exist and do what the page says, the settings that they show are the ones of this
-# repository, and their recipes keep the files that they promise to keep.
+# Unit tests for the quick reference, the tool pages and the workflows in doc/usage: the commands
+# and keys that they list exist and do what the page says, the settings that they show are the
+# ones of this repository, and their recipes keep the files that they promise to keep.
+# unit/nvim/usage_pages_test.zsh checks the commands of Neovim, which need its plugins.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -36,8 +37,9 @@ code_in() {
 }
 
 # Print "key<TAB>description" for each row of the tables in standard input that starts with a key.
+# A table writes the key | as \|.
 key_rows() {
-  sed -nE 's/^\| `([^`]+)` +\| (.*[^ ]) +\|$/\1'"$TAB"'\2/p'
+  sed -nE 's/^\| `([^`]+)` +\| (.*[^ ]) +\|$/\1'"$TAB"'\2/p' | sed 's/\\|/|/g'
 }
 
 # ---- Comparing meanings ----
@@ -80,8 +82,22 @@ test_relative_links_resolve() {
 # shell, a shell builtin, or a script of this repository.
 typeset -a PROGRAMS=(
   alacritty bat brew code duf dust eza fd fzf gh git htop journalctl kitten kitty lazygit lsof
-  netstat npm nvim rg sd sudo tail tmux xargs z
+  netstat npm nvim rg sd sudo tail tmux tmuxinator wezterm xargs z
 )
+
+# Print the names of the commands in a line of shell code.
+commands_in() {
+  local word
+  local -i first=1
+  for word in ${(Z+C+)1}; do
+    if [[ "$word" == ('|'|'||'|'&&'|';') ]]; then
+      first=1
+    elif (( first )) && [[ "$word" != [[:alnum:]_]##=* ]]; then
+      print -r -- "$word"
+      first=0
+    fi
+  done
+}
 
 # Start the real shell with a stand-in for each program, so that the aliases which need one are
 # defined. Prints the name of each unknown command. The shell puts Homebrew first in PATH, and
@@ -107,15 +123,16 @@ test_commands_exist() {
   done
 
   local -a names cells
-  for page in README.md reference.md tools/{README,git,kitty}.md; do
+  for page in README.md reference.md tools/{README,git,kitty,neovim,tmux,wezterm}.md \
+    workflows/{README,daily}.md; do
     names=()
     while IFS= read -r line; do
       line="${line%%[[:blank:]]#\#*}"
       # The quick references put several commands in one line, with two blanks or more between.
       cells=("${(@s:  :)line}")
       # Neovim commands and keys are checked elsewhere.
-      cells=(${${cells##[[:blank:]]#}:#(:*|\<*|C-*)})
-      names+=(${${cells%%[[:blank:]]*}:#(EOF|\#*|)})
+      cells=(${${cells##[[:blank:]]#}:#(:*|\<*|C-*|EOF|)})
+      for line in $cells; do names+=($(commands_in "$line")); done
     done < <(code_in bash <"$USAGE/$page")
     assert_greater_than $#names 2 "$page should have commands"
     unknown="$(unknown_commands ${(u)names})"
@@ -171,11 +188,15 @@ test_neovim_recovery_keeps_what_cannot_be_downloaded() {
 # ---- Neovim keys ----
 
 # Print "key<TAB>action" for the keys in KEYMAPS.md. unit/nvim/keymaps_doc_test.zsh compares
-# that file with the mappings of a running Neovim. Sections of a prefix omit it in their keys.
+# that file with the mappings of a running Neovim. Sections of a prefix omit it in their keys,
+# and the list of prefixes has no keys.
 neovim_keys() {
   awk -F ' *[|] *' -v OFS='\t' '
-    /^#/ { prefix = match($0, /<leader>[a-z]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : "" }
-    /^[|] `/ {
+    /^#/ {
+      prefix = match($0, /<leader>[a-z]+/) ? substr($0, RSTART + 8, RLENGTH - 8) : ""
+      prefixes = /Prefixes$/
+    }
+    /^[|] `/ && !prefixes {
       gsub(/\\[|]/, "PIPE")
       parts = split($2, part, "`")
       for (i = 2; i <= parts; i += 2) {
@@ -232,44 +253,191 @@ test_quick_reference_keys_do_what_the_page_says() {
     | sed -nE 's/^`([^`]+)` +(.*)$/\1'"$TAB"'\2/p')
 }
 
-test_neovim_page_git_and_ai_keys_do_what_the_page_says() {
-  check_neovim_keys "tools/neovim.md, Gitsigns" \
-    < <(section tools/neovim.md Gitsigns | key_rows)
+# Print "key<TAB>description" for the keys in the tables of standard input that this configuration
+# maps. The others are Neovim's own.
+mapped_keys() {
+  local cell key text
+  local -a keys
+  local -A mapped=()
+  while IFS=$TAB read -r key text; do mapped[$key]=1; done < <(neovim_keys)
+  key_rows | while IFS=$TAB read -r cell text; do
+    cell="${cell/#C-/Ctrl+}"
+    keys=("$cell")
+    # [d/]d is two keys. KEYMAPS.md has Ctrl+h/j/k/l in one piece too.
+    [[ "$cell" == \<* ]] || (( ${+mapped[$cell]} )) || keys=(${(s:/:)cell})
+    for key in $keys; do
+      if [[ "$key" == \<leader\>* ]] || (( ${+mapped[$key]} )); then
+        print -r -- "$key$TAB$text"
+      fi
+    done
+  done
+}
+
+test_neovim_page_keys_do_what_the_page_says() {
+  # The keys of the completion menu are other keys outside it.
+  local keys="$(grep -vxFf <(section tools/neovim.md Completion) "$USAGE/tools/neovim.md" \
+    | mapped_keys)"
+  # One of each kind: a leader key, one without a leader, four in one piece, and one of a pair
+  local key
+  for key in "<leader>hs" gd "Ctrl+h/j/k/l" "[d"; do
+    assert_contains $'\n'"$keys" $'\n'"$key$TAB"
+  done
+  check_neovim_keys tools/neovim.md <<<"$keys"
+  check_neovim_keys "tools/neovim.md, Telescope" \
+    < <(section tools/neovim.md Telescope | leader_keys)
+  check_neovim_keys "tools/neovim.md, File Explorer" \
+    < <(section tools/neovim.md "File Explorer" | leader_keys)
   check_neovim_keys "tools/neovim.md, CodeCompanion" \
     < <(section tools/neovim.md CodeCompanion | leader_keys | sed 's/$/ (AI)/')
   check_neovim_keys "workflows/features.md, AI Assistance" \
     < <(section workflows/features.md "AI Assistance" | leader_keys | sed 's/$/ (AI)/')
 }
 
-# ---- tmux keys ----
+test_daily_workflow_keys_do_what_the_page_says() {
+  check_neovim_keys workflows/daily.md < <(leader_keys <"$USAGE/workflows/daily.md")
+}
 
-test_quick_reference_tmux_keys_are_bound() {
+test_neovim_page_names_existing_files() {
+  local file
+  local -a files=(${(f)"$(section tools/neovim.md Customization | grep '^|' \
+    | grep -oE '`[a-z_/.-]+(\.lua|/)`' | tr -d '`')"})
+  assert_greater_than $#files 5 "the page should say where the configuration is"
+  for file in $files; do
+    [[ -e "$SRC/neovim/$file" ]] || fail "there is no src/neovim/$file"
+  done
+}
+
+# ---- tmux ----
+
+# Start a tmux server with the configuration of this repository. Ends with stop_tmux_sandbox.
+start_configured_tmux() {
   if ! command -v tmux >/dev/null 2>&1; then
     skip "tmux is not installed"
-    return
+    return 1
   fi
   new_tmux_sandbox
   HOME="$TMUX_SANDBOX" XDG_CONFIG_HOME="$TMUX_SANDBOX" sandbox_tmux -f "$SRC/tmux.conf" \
     new-session -d
-  local page key
-  local -a table
+}
+
+# Set reply to the keys that a text stands for: h/j/k/l is four keys, 0-9 is ten, M-h/j is M-h and
+# M-j, and M-arrow is M-Up, M-Down, M-Left and M-Right.
+tmux_keys() {
+  case "$1" in
+    [CM]-?(/?)##) reply=(${1[1,2]}${^${(s:/:)${1#?-}}}) ;;
+    ?*/?*) reply=(${(s:/:)1}) ;;
+    <->-<->) reply=({${1%-*}..${1#*-}}) ;;
+    *arrow) reply=(${1%arrow}{Up,Down,Left,Right}) ;;
+    *) reply=("$1") ;;
+  esac
+}
+
+test_tmux_keys_are_bound() {
+  start_configured_tmux || return 0
+  local page text key table
+  local -a reply
   local -i count=0
-  for page in README.md reference.md; do
+  for page in README.md reference.md tools/tmux.md; do
     # Keys that follow the prefix, and the keys of the panes section that do not.
     {
-      grep -oE 'C-a [^ `]+' "$USAGE/$page"
+      grep -oE 'C-a [^ `]+' "$USAGE/$page" | sed 's/\\|/|/'
       section "$page" Panes | grep -oE '`C-[^a `][^`]*`' | tr -d '`'
-    } | while IFS= read -r key; do
-      count+=1
-      table=(root "$key")
-      [[ "$key" == "C-a "* ]] && table=(prefix "${key#C-a }")
-      # h/j/k/l stands for four keys.
-      [[ "$table[2]" == *?/?* ]] && table[2]="${table[2]%%/*}"
-      sandbox_tmux list-keys -T $table >/dev/null 2>&1 || fail "$page: tmux does not bind $key"
+    } | while IFS= read -r text; do
+      table=root
+      [[ "$text" == "C-a "* ]] && table=prefix
+      tmux_keys "${text#C-a }"
+      for key in $reply; do
+        count+=1
+        sandbox_tmux list-keys -T $table "$key" >/dev/null 2>&1 \
+          || fail "$page: tmux does not bind $key, as in: $text"
+      done
     done
   done
   stop_tmux_sandbox
-  assert_greater_than $count 10 "the pages should list tmux keys"
+  assert_greater_than $count 40 "the pages should list tmux keys"
+}
+
+# Check the "key<TAB>description" lines from standard input. A key without the prefix is one of
+# the given key table. Usage: check_tmux_keys <key table>
+check_tmux_keys() {
+  local cell text key table bound number
+  local -a reply
+  local -i count=0
+  while IFS=$TAB read -r cell text; do
+    table="$1"
+    [[ "$cell" == "C-a "* ]] && table=prefix
+    tmux_keys "${cell#C-a }"
+    for key in $reply; do
+      count+=1
+      bound="$(sandbox_tmux list-keys -T $table "$key" 2>/dev/null)"
+      # Without the name of the key, which is no description
+      bound="${${bound#*-T ${table}[[:blank:]]##}##[^[:blank:]]##[[:blank:]]##}"
+      if [[ -z "$bound" ]]; then
+        fail "$cell: tmux does not bind $key in the table $table"
+        continue
+      fi
+      share_a_word "$text" "${bound/halfpage/half page}" || fail "$cell is '$bound', not '$text'"
+      for number in ${=text//[^0-9]/ }; do
+        [[ " $bound" == *" $number"* ]] || fail "$cell is '$bound', not '$text'"
+      done
+    done
+  done
+  assert_greater_than $count 4 "the page should list keys"
+}
+
+test_tmux_page_keys_do_what_the_page_says() {
+  start_configured_tmux || return 0
+  local title
+  for title in {Session,Window,Pane}" Management" "Other Keys"; do
+    check_tmux_keys root < <(section tools/tmux.md "$title" | key_rows | grep -v '^tm')
+  done
+  check_tmux_keys copy-mode-vi < <(section tools/tmux.md "Copy Mode" | key_rows)
+  stop_tmux_sandbox
+}
+
+test_tmux_commands_exist() {
+  start_configured_tmux || return 0
+  local command
+  local -a commands=(${(fu)"$({
+    # In the shell, and at the prompt that C-a : opens
+    sed -nE 's/^(\| `)?tmux ([a-z][a-z-]*).*/\2/p' "$USAGE"/{README,reference}.md \
+      "$USAGE"/{tools/tmux,workflows/daily}.md
+    sed -nE 's/^:([a-z][a-z-]*).*/\1/p' "$USAGE/tools/tmux.md"
+  })"})
+  assert_greater_than $#commands 8 "the pages should show commands"
+  for command in $commands; do
+    # info is an alias from the option command-alias.
+    sandbox_tmux list-commands "$command" >/dev/null 2>&1 \
+      || sandbox_tmux show-options -s command-alias | grep -q "[\" ]$command=" \
+      || fail "tmux has no command $command"
+  done
+  stop_tmux_sandbox
+}
+
+test_tmux_settings_are_those_of_the_config() {
+  local shown wrong
+  shown="$(section tools/tmux.md "Key Settings" | code_in conf | grep '^set')"
+  assert_contains "$shown" "mode-keys vi" "the page should show settings"
+  wrong="$(grep -vxFf <(sed -E 's/ +#.*$//' "$SRC/tmux.conf") <<<"$shown")"
+  assert_empty "$wrong" "tmux.conf has other values"
+}
+
+test_tmux_aliases_run_what_the_page_says() {
+  new_sandbox tmux_aliases
+  local name runs
+  local -A aliased=()
+  while IFS=$TAB read -r name runs; do
+    aliased[$name]="$runs"
+  done < <(sandbox_zsh -ic 'for name in ${(k)aliases}; do
+    print -r -- "$name	$aliases[$name]"
+  done')
+  local -i count=0
+  section tools/tmux.md "Session Management" | key_rows | grep '^tm[a-z]*'"$TAB" \
+    | while IFS=$TAB read -r name runs; do
+      count+=1
+      assert_equals "\`${aliased[$name]:-}\`" "$runs" "$name"
+    done
+  assert_greater_than $count 3 "the page should list aliases"
 }
 
 # ---- git ----
@@ -437,6 +605,173 @@ test_alacritty_tab_keys_are_those_of_the_config() {
     esac
   done
   assert_greater_than $count 2 "the page should list keys"
+}
+
+# ---- WezTerm ----
+
+# Run a wezterm command that opens no window. Usage: wezterm_with <config file> <argument>...
+wezterm_with() {
+  local config="$1" home="${TEST_TMP_DIR:A}/wezterm"
+  shift
+  mkdir -p "$home/run"
+  env -i HOME="$home" PATH="$PATH" XDG_RUNTIME_DIR="$home/run" \
+    wezterm --config-file "$config" "$@" 2>/dev/null
+}
+
+require_wezterm() {
+  command -v wezterm >/dev/null 2>&1 && return 0
+  skip "wezterm is not installed"
+  return 1
+}
+
+test_wezterm_settings_are_those_of_the_config() {
+  local shown wrong
+  shown="$(section tools/wezterm.md "Key Settings" | code_in lua | sed -E '/^ *--/d; /^$/d')"
+  assert_contains "$shown" "config.font_size = " "the page should show settings"
+  wrong="$(grep -vxFf <(sed -E 's/ +--.*$//' "$SRC/wezterm/wezterm.lua") \
+    <(sed -E 's/ +--.*$//' <<<"$shown"))"
+  assert_empty "$wrong" "wezterm.lua has other values"
+}
+
+# WezTerm falls back to its defaults when it rejects a configuration, and still exits 0. An extra
+# key shows whether it took the example.
+test_wezterm_accepts_the_examples() {
+  require_wezterm || return 0
+  local probe="${TEST_TMP_DIR:A}/example.lua" example="" line
+  local -a examples=()
+  while IFS= read -r line; do
+    if [[ "$line" == '```' ]]; then
+      examples+=("$example")
+      example=""
+    else
+      example+="$line"$'\n'
+    fi
+  done < <(awk '/^```lua$/ { inside = 1; next } inside; /^```$/ { inside = 0 }' \
+    "$USAGE/tools/wezterm.md")
+  assert_greater_than $#examples 1 "the page should have examples"
+  for example in $examples; do
+    print -r -- 'local wezterm = require("wezterm")
+local config = wezterm.config_builder()
+'"$example"'
+local keys = config.keys or {}
+table.insert(keys, { key = "F19", mods = "ALT", action = wezterm.action.Nop })
+config.keys = keys
+return config' >"$probe"
+    [[ "$(wezterm_with "$probe" show-keys --lua)" == *"'F19'"* ]] \
+      || fail "WezTerm rejects this example: $example"
+  done
+}
+
+# Set reply to the keys that a cell of a table stands for, as "KEY MODS" in the spelling of
+# `wezterm show-keys --lua`: Cmd+Shift+D is "D SUPER", and Cmd+1-3 is three keys.
+wezterm_keys() {
+  local names="$1" name mods modifier
+  local -A order=(Shift SHIFT Alt ALT Ctrl CTRL Cmd SUPER)
+  local -a given=()
+  while [[ "$names" == (Shift|Alt|Ctrl|Cmd)+?* ]]; do
+    given+=("${names%%+*}")
+    names="${names#*+}"
+  done
+  local -a keys=("$names")
+  case "$names" in
+    <->-<->) keys=({${names%-*}..${names#*-}}) ;;
+    ?*/?*) keys=(${(s:/:)names}) ;;
+  esac
+  reply=()
+  for name in $keys; do
+    mods=""
+    for modifier in Shift Alt Ctrl Cmd; do
+      (( ${given[(Ie)$modifier]} )) || continue
+      # Shift with a letter is the capital letter.
+      [[ "$modifier" == Shift && "$name" == [A-Z] ]] && continue
+      mods+="${mods:+|}$order[$modifier]"
+    done
+    [[ "$name" == [A-Z] ]] && (( ! ${given[(Ie)Shift]} )) && name="${(L)name}"
+    [[ "$name" == Space ]] && name=phys:Space
+    reply+=("$name $mods")
+  done
+}
+
+test_wezterm_shortcuts_do_what_the_page_says() {
+  require_wezterm || return 0
+  local cell text key mods action name
+  local -a reply
+  local -A actions=()
+  local -i count=0
+  while IFS=$TAB read -r key mods action; do
+    # -1 is the last tab.
+    [[ "$action" == "ActivateTab(-1)" ]] && action="last tab"
+    # SplitVertical is "Split Vertical". The domain says where the new pane or tab runs.
+    action="${action%%(\{ domain|\'CurrentPaneDomain)*}"
+    key="$key $mods"
+    actions[$key]="${action//(#m)[A-Z]/ $MATCH}"
+  done < <(
+    line="^ *\{ key = '([^']+)', mods = '([^']+)', action = (act\.)?(.*) \},\$"
+    wezterm_with "$SRC/wezterm/wezterm.lua" show-keys --lua \
+      | sed -nE "/key_tables/q; s/$line/\1$TAB\2$TAB\4/p"
+  )
+  key="x SUPER"
+  assert_contains "${actions[$key]:-}" "Close Current Pane" "the shortcuts should be read"
+
+  key_rows <"$USAGE/tools/wezterm.md" | grep -E '^(Cmd|Ctrl|Shift|Alt)' \
+    | while IFS=$TAB read -r cell text; do
+      wezterm_keys "$cell"
+      for key in $reply; do
+        count+=1
+        action="${actions[$key]:-}"
+        if [[ -z "$action" ]]; then
+          fail "WezTerm does not bind $cell ($key)"
+        elif ! share_a_word "$text" "$action"; then
+          fail "$cell is '${action# }', not '$text'"
+        fi
+        # Closing a tab is not closing a pane.
+        for name in tab pane; do
+          [[ "${(L)action}" != *$name* || "${(L)text}" == *$name* ]] \
+            || fail "$cell is '${action# }', not '$text'"
+        done
+      done
+    done
+  assert_greater_than $count 30 "the page should list shortcuts"
+}
+
+test_wezterm_commands_exist() {
+  require_wezterm || return 0
+  local line help
+  local -a words
+  local -i count=0
+  {
+    section tools/wezterm.md "WezTerm Reference" | code_in bash | grep '^wezterm'
+    grep -oE '`wezterm [^`]+`' "$USAGE/tools/wezterm.md" | tr -d '`'
+  } | while IFS= read -r line; do
+    count+=1
+    words=(${(Z+C+)line})
+    shift words
+    if [[ "${words[1]:-}" == -* ]]; then
+      [[ "$(wezterm_with /dev/null --help)" == *[[:space:]]"${words[1]}"[[:space:],]* ]] \
+        || fail "wezterm has no option ${words[1]}"
+      shift words
+    fi
+    (( $#words )) || continue
+    help="$(wezterm_with /dev/null help "${words[1]}")"
+    assert_contains "$help" "Usage: wezterm ${words[1]}" "$line"
+    # An argument in <> is required.
+    [[ "$help" != *"Usage: wezterm ${words[1]} [OPTIONS] <"* ]] || (( $#words > 1 )) \
+      || fail "an argument is missing: $line"
+    # These only print something.
+    [[ "${words[1]}" != (ls-fonts|show-keys) ]] \
+      || wezterm_with "$SRC/wezterm/wezterm.lua" "${(@Q)words}" >/dev/null || fail "$line fails"
+  done
+  assert_greater_than $count 2 "the page should show commands"
+}
+
+# theme.lua is written by the theme switcher.
+test_wezterm_page_names_existing_files() {
+  local name
+  local -a names=(${(fu)"$(grep -oE '[A-Za-z0-9_-]+\.lua' "$USAGE/tools/wezterm.md")"})
+  assert_contains "$names" wezterm.lua
+  for name in ${names:#theme.lua}; do
+    assert_file_exists "$SRC/wezterm/$name"
+  done
 }
 
 trap stop_tmux_sandbox EXIT

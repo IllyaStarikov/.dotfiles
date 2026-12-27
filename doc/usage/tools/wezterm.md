@@ -8,203 +8,133 @@
 # Launch WezTerm
 wezterm
 
-# With specific config
-wezterm --config-file ~/.config/wezterm/wezterm.lua
-
-# Start new instance
+# Open a window in a WezTerm that runs, or start it
 wezterm start
 
-# Connect to existing
-wezterm connect unix
+# Log in to another computer over SSH, in a new window
+wezterm ssh user@server.example
 ```
 
 ## Features
 
-- **GPU rendering** - Metal/DirectX/OpenGL acceleration
+- **GPU rendering** - WebGpu, which is Metal on macOS
 - **Multiplexing** - Built-in splits and tabs (no tmux needed)
 - **Ligatures** - Full programming font support
-- **Dynamic config** - Hot-reload Lua configuration
-- **Image support** - Inline image protocol
-- **SSH integration** - Built-in SSH client with multiplexing
+- **Dynamic config** - Reloads the configuration and the theme when a file changes
+- **Image support** - `wezterm imgcat` shows a picture in the terminal
 
 ## Configuration
 
 ### File Location
 
-```
+`~/.config/wezterm` is a link to `src/wezterm`:
+
+```text
 ~/.config/wezterm/
 ├── wezterm.lua           # Main configuration
-├── wezterm-minimal.lua   # Fallback config
-├── theme.lua             # Dynamic theme loader
-└── themes/               # TokyoNight variants
-    ├── tokyonight-moon.lua
-    ├── tokyonight-night.lua
-    ├── tokyonight-storm.lua
-    └── tokyonight-day.lua
+└── theme.lua             # Colors, written by the theme command
 ```
 
 ### Key Settings
 
+The font is JetBrainsMono Nerd Font, with other fonts for the symbols and emoji that it lacks.
+
 ```lua
-local config = wezterm.config_builder()
+config.font_size = 18.0
 
--- Font configuration
-config.font = wezterm.font("MesloLGS Nerd Font Mono")
-config.font_size = 13.0
-
--- Window settings
-config.window_background_opacity = 0.95
+-- Window
 config.window_decorations = "RESIZE"
 config.window_padding = {
-  left = 10,
-  right = 10,
-  top = 10,
-  bottom = 10,
+  left = 8,
+  right = 8,
+  top = 8,
+  bottom = 8,
 }
 
 -- Tab bar
 config.hide_tab_bar_if_only_one_tab = true
-config.tab_bar_at_bottom = false
 
--- Colors
-config.color_scheme = "tokyonight_moon"
+-- Rendering
+config.front_end = "WebGpu"
+config.max_fps = 120
 
-return config
+-- History
+config.scrollback_lines = 50000
 ```
 
 ## Keyboard Shortcuts
 
+`Cmd+Shift+P` opens the command palette, where you can look for all others.
+
 ### Window Management
 
-| Key           | Action            |
-| ------------- | ----------------- |
-| `Cmd+N`       | New window        |
-| `Cmd+W`       | Close pane        |
-| `Cmd+Shift+W` | Close window      |
-| `Cmd+Return`  | Toggle fullscreen |
-| `Cmd+M`       | Minimize          |
+| Key         | Action               |
+| ----------- | -------------------- |
+| `Cmd+N`     | New window           |
+| `Cmd+Enter` | Toggle fullscreen    |
+| `Cmd+M`     | Hide the window      |
+| `Cmd+H`     | Hide the application |
+| `Cmd+Q`     | Quit                 |
 
 ### Tab Management
 
-| Key           | Action             |
-| ------------- | ------------------ |
-| `Cmd+T`       | New tab            |
-| `Cmd+[`       | Previous tab       |
-| `Cmd+]`       | Next tab           |
-| `Cmd+1-9`     | Go to tab 1-9      |
-| `Cmd+Shift+T` | Show tab navigator |
+| Key           | Action                               |
+| ------------- | ------------------------------------ |
+| `Cmd+T`       | New tab                              |
+| `Cmd+W`       | Close tab, with all panes in it      |
+| `Cmd+[`       | Previous tab                         |
+| `Cmd+]`       | Next tab                             |
+| `Cmd+1-8`     | Go to tab 1-8                        |
+| `Cmd+9`       | Go to the last tab                   |
+| `Cmd+E`       | Show the tab navigator               |
+| `Cmd+Shift+[` | Previous tmux window (sends `C-a p`) |
+| `Cmd+Shift+]` | Next tmux window (sends `C-a n`)     |
 
 ### Pane Management
 
-| Key           | Action         |
-| ------------- | -------------- |
-| `Cmd+D`       | Split right    |
-| `Cmd+Shift+D` | Split down     |
-| `Cmd+H`       | Navigate left  |
-| `Cmd+J`       | Navigate down  |
-| `Cmd+K`       | Navigate up    |
-| `Cmd+L`       | Navigate right |
+| Key                 | Action                                          |
+| ------------------- | ----------------------------------------------- |
+| `Cmd+D`             | Split side by side                              |
+| `Cmd+Shift+D`       | Split top and bottom                            |
+| `Cmd+X`             | Close pane                                      |
+| `Cmd+Alt+H/J/K/L`   | Go to the pane on the left, below, above, right |
+| `Cmd+Shift+H/J/K/L` | Resize the pane                                 |
 
 ### Text Operations
 
-| Key     | Action       |
-| ------- | ------------ |
-| `Cmd+C` | Copy         |
-| `Cmd+V` | Paste        |
-| `Cmd+F` | Search       |
-| `Cmd+K` | Clear screen |
+| Key                | Action                                                      |
+| ------------------ | ----------------------------------------------------------- |
+| `Cmd+C`            | Copy                                                        |
+| `Cmd+V`            | Paste                                                       |
+| `Cmd+F`            | Search                                                      |
+| `Cmd+K`            | Clear the screen (sends `C-l`)                              |
+| `Ctrl+Shift+Space` | Copy mode: select with the keys of vi                       |
+| `Cmd+Shift+S`      | Quick select: pick a path, hash or IP address on the screen |
+| `Cmd+Shift+.`      | Select a character or emoji by its name                     |
 
 ### Font Size
 
-| Key         | Action        |
-| ----------- | ------------- |
-| `Cmd+Plus`  | Increase font |
-| `Cmd+Minus` | Decrease font |
-| `Cmd+0`     | Reset font    |
+| Key     | Action             |
+| ------- | ------------------ |
+| `Cmd++` | Increase font size |
+| `Cmd+-` | Decrease font size |
+| `Cmd+0` | Reset font size    |
 
-## Custom Keybindings
+### Changing a Key
 
-### Configuration Format
+Add it to the list `config.keys` in `wezterm.lua`:
 
 ```lua
 config.keys = {
-  -- Split panes
-  {
-    key = "d",
-    mods = "CMD",
-    action = wezterm.action.SplitHorizontal { domain = "CurrentPaneDomain" },
-  },
-  {
-    key = "d",
-    mods = "CMD|SHIFT",
-    action = wezterm.action.SplitVertical { domain = "CurrentPaneDomain" },
-  },
-
-  -- Navigate panes (vim-style)
-  {
-    key = "h",
-    mods = "CMD",
-    action = wezterm.action.ActivatePaneDirection("Left"),
-  },
-  {
-    key = "l",
-    mods = "CMD",
-    action = wezterm.action.ActivatePaneDirection("Right"),
-  },
-
-  -- Quick commands
-  {
-    key = "g",
-    mods = "CMD",
-    action = wezterm.action.SendString("lazygit\n"),
-  },
+  -- Type a command and run it
+  { key = "g", mods = "CMD", action = wezterm.action.SendString("lazygit\n") },
 }
-```
-
-## Multiplexing
-
-WezTerm has built-in multiplexing, making tmux optional:
-
-### Pane Operations
-
-```lua
--- Split current pane
-wezterm.action.SplitHorizontal { domain = "CurrentPaneDomain" }
-wezterm.action.SplitVertical { domain = "CurrentPaneDomain" }
-
--- Navigate between panes
-wezterm.action.ActivatePaneDirection("Left")
-wezterm.action.ActivatePaneDirection("Right")
-wezterm.action.ActivatePaneDirection("Up")
-wezterm.action.ActivatePaneDirection("Down")
-
--- Resize panes
-wezterm.action.AdjustPaneSize { "Left", 5 }
-wezterm.action.AdjustPaneSize { "Right", 5 }
-```
-
-### Workspace Management
-
-```lua
--- Create named workspace
-wezterm.action.SwitchToWorkspace { name = "coding" }
-
--- Switch workspaces
-wezterm.action.SwitchWorkspaceRelative(1)
-wezterm.action.SwitchWorkspaceRelative(-1)
 ```
 
 ## Theme Integration
 
-### Automatic Theme Switching
-
-Our setup syncs with macOS appearance:
-
-```lua
--- In wezterm.lua
-local theme = require("theme")
-config.colors = theme.colors
-```
+`theme` writes the colors to `theme.lua`, and WezTerm loads them at once. Without that file it uses
+its own `tokyonight_storm`.
 
 ```bash
 # Manual theme switch
@@ -214,67 +144,22 @@ theme dark    # The default dark theme
 theme light   # The default light theme
 ```
 
-### Custom Colors
-
-```lua
-config.colors = {
-  foreground = "#c0caf5",
-  background = "#1a1b26",
-  cursor_bg = "#c0caf5",
-  cursor_fg = "#1a1b26",
-
-  ansi = {
-    "#15161e", "#f7768e", "#9ece6a", "#e0af68",
-    "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
-  },
-  bright = {
-    "#414868", "#f7768e", "#9ece6a", "#e0af68",
-    "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
-  },
-}
-```
-
-## Performance
-
-### GPU Acceleration
-
-WezTerm uses GPU by default:
-
-- Metal on macOS
-- DirectX on Windows
-- OpenGL on Linux
-
-### Optimizations
-
-```lua
--- Reduce animations for speed
-config.animation_fps = 1
-config.cursor_blink_rate = 0
-
--- Limit scrollback for memory
-config.scrollback_lines = 10000
-
--- Disable unused features
-config.enable_scroll_bar = false
-```
-
 ## SSH Integration
 
-### Built-in SSH Client
+`wezterm ssh user@server.example` starts a shell on the other computer. A domain keeps its tabs open
+there, also when you disconnect. The other computer needs WezTerm too:
 
 ```lua
--- SSH domains
 config.ssh_domains = {
   {
     name = "server",
-    remote_address = "user@server.com",
+    remote_address = "server.example",
     username = "user",
   },
 }
 ```
 
 ```bash
-# Connect via WezTerm
 wezterm connect server
 ```
 
@@ -282,57 +167,35 @@ wezterm connect server
 
 ### Common Issues
 
-| Issue              | Solution                                        |
-| ------------------ | ----------------------------------------------- |
-| Config errors      | Use `wezterm --config-file wezterm-minimal.lua` |
-| Font not rendering | Install Nerd Font variant                       |
-| Slow performance   | Disable transparency, check GPU                 |
-| Theme not updating | Ensure theme.lua exists                         |
+| Issue              | Solution                                                        |
+| ------------------ | --------------------------------------------------------------- |
+| Config errors      | `wezterm ls-fonts` prints them without opening a window         |
+| Keys do nothing    | After an error in the config, WezTerm uses only its own keys    |
+| Font not rendering | `wezterm ls-fonts --text='->'` names the font of each character |
+| Theme not updating | Run `theme` again, which writes `theme.lua`                     |
 
 ### Debug Mode
 
 ```bash
-# Check configuration
+# Start without the configuration, to see whether it is the cause
+wezterm -n start
+
+# List the shortcuts in use
 wezterm show-keys
 
 # Verbose logging
 WEZTERM_LOG=debug wezterm
-
-# Test configuration
-wezterm --config-file ~/.config/wezterm/wezterm.lua
 ```
+
+`Ctrl+Shift+L` shows the log of a running WezTerm.
 
 ### Reset Configuration
 
-```bash
-# Backup current config
-mv ~/.config/wezterm ~/.config/wezterm.bak
-
-# Use minimal config
-cp ~/.dotfiles/src/wezterm/wezterm-minimal.lua ~/.config/wezterm/wezterm.lua
-```
-
-## Quick Reference
-
-```bash
-# Launch
-wezterm              # Default
-wezterm start        # New instance
-wezterm connect      # Attach to running
-
-# Shortcuts
-Cmd+T      New tab
-Cmd+D      Split right
-Cmd+Shift+D Split down
-Cmd+H/J/K/L Navigate panes
-Cmd+[/]    Prev/Next tab
-Cmd+K      Clear
-Cmd+F      Search
-Cmd++/-    Font size
-```
+`dotfiles-symlinks` makes `~/.config/wezterm` a link to this repository again, and keeps a copy of
+what was there.
 
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Tools</a>
+  <a href="README.md">← Back to Tools</a>
 </p>

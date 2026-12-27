@@ -280,7 +280,7 @@ gh pr view 123
 gh pr view 123 --comments
 
 # Make requested changes
-v src/auth.py
+vi src/auth.py
 # ... make changes ...
 
 # Commit with clear message

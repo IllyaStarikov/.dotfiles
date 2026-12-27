@@ -54,7 +54,7 @@ gco main && gpl
 gcb feature/new-widget
 
 # 2. Open editor
-v .
+vi .
 
 # 3. Test-driven development
 npm test -- --watch
@@ -68,7 +68,7 @@ gco main
 gcb hotfix/critical-issue
 
 # 2. Fix and test
-v src/problem.js
+vi src/problem.js
 npm test
 
 # 3. Commit and push
@@ -85,7 +85,7 @@ gh pr checkout 123
 npm test
 
 # 3. Review in editor
-v .
+vi .
 :DiffviewOpen main...HEAD
 ```
 
@@ -113,7 +113,7 @@ v .
 
 These workflows can be adapted to your needs:
 
-1. **Modify aliases** in `.zshrc`
+1. **Modify aliases** in `src/zsh/aliases.zsh`
 2. **Create functions** for repeated tasks
 3. **Use tmuxinator** for project layouts
 4. **Add git hooks** for automation

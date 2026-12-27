@@ -7,8 +7,8 @@
 ### 1. Launch Environment
 
 ```bash
-# Open Alacritty (GPU-accelerated terminal)
-# Theme automatically matches system appearance
+# In your terminal: follow the light or dark mode of the system
+theme auto
 ```
 
 ### 2. Resume Work Session
@@ -20,24 +20,23 @@ tmux ls
 # Attach to yesterday's session
 tmux a
 
-# Or start fresh with layout
-tmuxinator start main
+# Or start fresh with a layout: list the projects, then start one
+tmuxinator list
+tmuxinator start dev
 ```
 
 ### 3. System Updates
 
 ```bash
+# Show what an update would do
+update-dotfiles --dry-run
+
 # Update all tools and packages
 update-dotfiles
-
-# This updates:
-# - Homebrew packages
-# - Node.js packages
-# - Python packages
-# - Ruby gems
-# - Rust toolchain
-# - Neovim plugins
 ```
+
+This updates the dotfiles, Homebrew, the global packages of npm, pipx, RubyGems and Cargo, the Rust
+toolchain, and the plugins and language servers of Neovim. It leaves pip packages alone.
 
 ### 4. Project Navigation
 
@@ -66,7 +65,7 @@ gcb feature/new-widget
 git checkout -b feature/new-widget
 
 # 3. Open editor
-v .
+vi .
 ```
 
 ### Coding Session
@@ -74,19 +73,18 @@ v .
 #### In Neovim
 
 ```vim
-" Find files quickly
-<leader>ff
-
-" Search codebase
-<leader>fg
+" Find code
+<leader>ff      " Find files
+<leader>fg      " Grep the project
 
 " Get AI assistance
-<leader>cc
+<leader>ac      " Chat with the AI
+<leader>aa      " Actions of the AI
 
 " Navigate code
 gd              " Go to definition
 K               " Show documentation
-<leader>ca      " AI actions menu
+<leader>ca      " Code actions of the language server
 ```
 
 #### Testing Changes
@@ -94,10 +92,6 @@ K               " Show documentation
 ```bash
 # Run tests
 npm test
-
-# Or in Neovim
-<leader>tn      " Test nearest
-<leader>tf      " Test file
 ```
 
 ### Committing Work
@@ -143,8 +137,8 @@ gh pr list
 gh pr checkout 123
 
 # Review in editor
-v .
-<leader>gd      # View diffs
+vi .
+:DiffviewOpen main...HEAD
 ```
 
 ## Context Switching
@@ -171,7 +165,7 @@ gco -          # Previous branch
 gco main       # Main branch
 
 # Interactive selection
-fco            # Fuzzy branch selection
+git branch --format='%(refname:short)' | fzf | xargs git checkout
 ```
 
 ## End of Day
@@ -179,9 +173,8 @@ fco            # Fuzzy branch selection
 ### Save Work State
 
 ```bash
-# In Neovim
-:wa            # Write all buffers
-:SessionSave   # Save session
+# In Neovim: write all buffers and exit
+:wqa
 
 # Commit WIP if needed
 gaa && gcm "WIP: end of day"
@@ -189,14 +182,14 @@ gaa && gcm "WIP: end of day"
 gwip
 ```
 
+Neovim saves the session of a directory when it exits. To restore it, start `vi` in that directory
+without a file, and press `s`.
+
 ### Clean Up
 
-```bash
-# Close unnecessary buffers
-:BufferLineCloseOthers
-
-# Exit Neovim
-:qa
+```vim
+<leader>bo      " Close the other buffers
+:qa             " Exit Neovim
 ```
 
 ### Preserve Session
@@ -205,7 +198,7 @@ gwip
 # Detach tmux (keeps running)
 C-a d
 
-# Or save and exit
+# Or end the session, with all its programs
 tmux kill-session
 ```
 
@@ -215,20 +208,20 @@ tmux kill-session
 
 ```bash
 # Find and edit
-v $(fd -e py | fzf)
+vi "$(fd -e py | fzf)"
 
-# Edit file with pattern
-v $(rg -l "TODO")
+# Edit all files with a pattern
+vi $(rg -l "TODO")
 ```
 
 ### Bulk Operations
 
 ```bash
 # Format all Python files
-fd -e py -x black
+fd -e py -X fixy
 
-# Update all TODOs
-rg -l "TODO" | xargs sed -i '' 's/TODO/FIXME/g'
+# Update all TODOs, and keep each old file as .bak
+rg -l0 "TODO" | xargs -0 sed -i.bak 's/TODO/FIXME/g'
 ```
 
 ### Quick Searches
@@ -282,14 +275,15 @@ git reflog
 ### Process Issues
 
 ```bash
-# Find and kill
-fkill
+# Find a process by name, then end it by its number
+psg node
+kill 12345
 
-# Kill port
-killport 3000
+# End what listens on port 3000
+lsof -ti tcp:3000 -sTCP:LISTEN | xargs kill
 
 # System monitor
-btop
+htop
 ```
 
 ### Quick Fixes
@@ -308,5 +302,5 @@ rm -rf node_modules && npm i
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Workflows</a>
+  <a href="README.md">← Back to Workflows</a>
 </p>
