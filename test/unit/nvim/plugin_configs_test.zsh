@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
-# What the plugins show when their keys are typed into the complete config: pickers, lists,
-# terminals, git windows, and the keys that close buffers. Also that Neovim can read every Lua
-# file of the config, which needs no plugins.
+# What the plugins do when their keys are typed into the complete config: pickers, lists,
+# terminals, git windows, the keys that close buffers, and starting a program in the debugger.
+# Also that Neovim can read every Lua file of the config, which needs no plugins.
 #
 # keymaps_lazy_plugins_test.zsh covers the keys of plugins that are not loaded yet, and the files
 # in test/functional/ the settings of single plugins.
@@ -63,20 +63,22 @@ git commit --quiet --message "add files"
 git remote add origin git@github.com:owner/repo.git
 print -l 'echo One()' 'echo One()' >>"$NVIM_FULL_FILES/sub/a.vim"
 
-# In place of programs that take over the terminal. They note the directory and wait.
-export STARTED="$NVIM_FULL/started"
-for name in lazygit python3 node; do
-  cat >"$NVIM_FULL/bin/$name" <<'SH'
+# In place of programs that take over the terminal: one program under three names, which shows its
+# name and directory, and waits.
+cat >"$NVIM_FULL/bin/lazygit" <<'SH'
 #!/bin/sh
 if [ "$1" = -cd ]; then # snacks.nvim asks where the configuration of lazygit is
   echo "$HOME"
   exit
 fi
-echo "${0##*/} ${PWD##*/}" >>"$STARTED"
+echo "${0##*/} in ${PWD##*/}"
 exec cat
 SH
-  chmod +x "$NVIM_FULL/bin/$name"
-done
+chmod +x "$NVIM_FULL/bin/lazygit"
+ln -s lazygit "$NVIM_FULL/bin/python3"
+ln -s lazygit "$NVIM_FULL/bin/node"
+# macOS checks a program when it runs for the first time. On a busy machine that takes seconds.
+"$NVIM_FULL/bin/lazygit" -cd >/dev/null
 
 # Type each key and wait for the window that it opens. The name of a window is its file type, or
 # the title of the picker, or what the function `shown` below says.
@@ -154,7 +156,7 @@ child.lua([[
       local picker = Snacks.picker.get()[1]
       return picker and picker.opts.source .. " in " .. vim.fs.basename(picker:cwd())
     elseif kind == "snacks_terminal" then
-      return title ~= "" and title or "terminal " .. (name:match("%w+$") or "")
+      return title ~= "" and title or vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]
     elseif kind == "trouble" then
       return "trouble " .. tostring((vim.w[win].trouble or {}).mode)
     elseif buf == file and Snacks.zen.win and Snacks.zen.win.win == win then
@@ -245,8 +247,8 @@ report_windows("telescope", {
   { "<Space>f;", "Git BCommits" }, -- the last one again
 })
 report_windows("git", {
-  { "<Space>gg", "terminal lazygit" },
-  { "<Space>gG", "terminal lazygit" },
+  { "<Space>gg", "lazygit in files" },
+  { "<Space>gG", "lazygit in sub" }, -- the directory of the file
   { "<Space>gl", "Git Blame" },
   { "<Space>gB", "https://github.com/owner/repo/blob/main/sub/a.vim#L1-L1" },
   { "<Space>gs", "fugitive" },
@@ -270,8 +272,8 @@ report_windows("lists", {
 report_windows("others", {
   { "-", "explorer in files" },
   { "<Space>oE", "explorer in sub" },
-  { "<Space>otp", "terminal python3" },
-  { "<Space>otn", "terminal node" },
+  { "<Space>otp", "python3 in files" },
+  { "<Space>otn", "node in files" },
   { "<Space>ez", "zen" },
   { "<Space>eZ", "zoom" },
   { "<Space>nh", "snacks_notif_history" },
@@ -342,7 +344,165 @@ expect_fact "<leader>nd takes the notifications off the screen" notes_gone true
 expect_fact "The keys that close buffers keep the others, and the windows" buffers ""
 expect_fact "None of the keys leaves an error message" messages ""
 
-test_case "lazygit starts in the working directory, or in that of the file"
-assert_equals "$(grep lazygit "$STARTED")" $'lazygit files\nlazygit sub' && pass
+# =============================================================================
+# DEBUGGING
+# =============================================================================
+
+# In place of the debug adapters: speaks their protocol, notes which program it has to start, and
+# ends the session.
+export LAUNCHED="$NVIM_FULL/launched"
+touch "$LAUNCHED"
+cat >"$NVIM_FULL/adapter.lua" <<'LUA'
+local name, port = arg[1], tonumber(arg[#arg])
+local received, closed = "", false
+local input, output
+
+local function read(_, data)
+  received = received .. (data or "")
+  closed = data == nil
+end
+if port then
+  -- The addresses of the real programs
+  local host = name == "codelldb" and "127.0.0.1" or "localhost"
+  local server = assert(vim.uv.new_tcp())
+  assert(server:bind(vim.uv.getaddrinfo(host, nil, { protocol = "tcp" })[1].addr, port))
+  assert(server:listen(1, function()
+    input = assert(vim.uv.new_tcp())
+    server:accept(input)
+    output = input
+    input:read_start(read)
+  end))
+else
+  input, output = assert(vim.uv.new_pipe()), assert(vim.uv.new_pipe())
+  input:open(0)
+  output:open(1)
+  input:read_start(read)
+end
+
+-- The next request, or nil when Neovim has closed the connection
+local function receive()
+  local request
+  vim.wait(30000, function()
+    local length, rest = received:match("^Content%-Length: (%d+)\r\n\r\n(.*)$")
+    length = tonumber(length)
+    if length and #rest >= length then
+      request, received = vim.json.decode(rest:sub(1, length)), rest:sub(length + 1)
+    end
+    return request ~= nil or closed
+  end, 5)
+  return request
+end
+
+local count = 0
+local function send(message)
+  count = count + 1
+  message.seq = count
+  local body = vim.json.encode(message)
+  output:write(("Content-Length: %d\r\n\r\n%s"):format(#body, body))
+end
+
+for request in receive do
+  if request.command == "launch" then
+    local program = vim.fs.relpath(vim.env.NVIM_FULL_FILES, request.arguments.program)
+    vim.fn.writefile({ name .. " " .. tostring(program) }, vim.env.LAUNCHED, "a")
+  end
+  send({
+    type = "response",
+    request_seq = request.seq,
+    command = request.command,
+    success = true,
+    body = vim.empty_dict(),
+  })
+  if request.command == "launch" then
+    send({ type = "event", event = "terminated" })
+  end
+end
+LUA
+# One program under four names. As cargo, which the configuration asks for the name of a Rust
+# program, it knows nothing. Neovim ends an adapter with a signal, and expects status 0.
+cat >"$NVIM_FULL/bin/debugpy-adapter" <<'SH'
+#!/bin/sh
+[ "${0##*/}" = cargo ] && exit 1
+trap 'exit 0' INT TERM
+nvim -i NONE -n -u NONE -l "$NVIM_FULL/adapter.lua" "${0##*/}" "$@" <&0 &
+wait
+SH
+chmod +x "$NVIM_FULL/bin/debugpy-adapter"
+for name in codelldb js-debug-adapter cargo; do
+  ln -s debugpy-adapter "$NVIM_FULL/bin/$name"
+done
+"$NVIM_FULL/bin/cargo" # the first run, as above
+export NVIM_FULL
+touch "$NVIM_FULL_FILES"/main.{c,cpp,js,py,rs,swift,ts,zig}
+
+nvim_full_run <<'LUA'
+child.lua([[
+  vim.lsp.start = function() end -- no language servers
+  require("mason-registry").get_installed_package_names = function()
+    return { "codelldb", "debugpy", "js-debug-adapter" }
+  end
+
+  -- The entry of the open picker that <CR> takes
+  function _G.selected()
+    local picker = Snacks.picker.get()[1]
+    local item = picker and picker:current()
+    return item and item.text or ""
+  end
+]])
+
+local limit = 8000 -- until the first program does not start
+-- Answer a question of the debugger, unless it does not come.
+local function answer(question, keys)
+  local asked = child.wait_for(question, limit) ~= "(timed out)"
+  if asked then
+    child.keys(keys)
+  end
+  return asked
+end
+for _, case in ipairs({
+  { "main.py", "<Space>dc" }, -- there, <F5> runs the program without the debugger
+  { "main.js", "<F5>" },
+  { "main.ts", "<F5>" },
+  -- These have to be compiled first, so the debugger asks where the program is.
+  { "main.c", "<F5>", "app" },
+  { "main.cpp", "<F5>", "app" },
+  { "main.rs", "<F5>", "app" },
+  { "main.swift", "<F5>", "app" },
+  { "main.zig", "<F5>", "app" },
+}) do
+  local file, key, program = unpack(case)
+  child.lua("vim.fn.writefile({}, vim.env.LAUNCHED) vim.cmd.edit(...)", file)
+  child.keys(key)
+  local path = ("<C-u>%s/%s<CR>"):format(vim.env.NVIM_FULL_FILES, program)
+  local answered = not program
+    or answer("selected():find('LLDB: Launch', 1, true)", "<CR>")
+      and answer("vim.fn.getcmdprompt() == 'Path to executable: '", path)
+  local launched = answered and child.wait_for("vim.fn.readfile(vim.env.LAUNCHED)[1]", limit)
+    or "(did not ask for the program)"
+  child.report(file, launched)
+  if vim.startswith(launched, "(") then
+    limit = 1500
+    child.keys("<Esc><Esc>")
+  end
+  child.wait_for("not require('dap').session()", 8000)
+end
+child.report("messages", child.lua([[
+  return vim.iter(Snacks.notifier.get_history()):map(function(item)
+    -- On a busy machine an adapter may need longer than nvim-dap expects.
+    local slow = item.msg:find("Either the adapter is slow", 1, true)
+    return item.title == "DAP" and not slow and item.msg or nil
+  end):join("\n") .. vim.fn.execute("messages")
+]]))
+LUA
+
+expect_fact "<leader>dc debugs a Python file" main.py "debugpy-adapter main.py"
+expect_fact "<F5> debugs a JavaScript file" main.js "js-debug-adapter main.js"
+expect_fact "<F5> debugs a TypeScript file" main.ts "js-debug-adapter main.ts"
+expect_fact "<F5> debugs a C program" main.c "codelldb app"
+expect_fact "<F5> debugs a C++ program" main.cpp "codelldb app"
+expect_fact "<F5> debugs a Rust program" main.rs "codelldb app"
+expect_fact "<F5> debugs a Swift program" main.swift "codelldb app"
+expect_fact "<F5> debugs a Zig program" main.zig "codelldb app"
+expect_fact "The debugger reports no problem" messages ""
 
 run_tests
