@@ -78,12 +78,13 @@ test_a_file_that_is_stopped_while_neovim_hangs_removes_its_directory() {
 
 # timeout(1) signals a file twice. When both signals arrive while zsh is busy, here with a long
 # expansion, it runs the trap for the second one inside the trap for the first one. In a function,
-# both of them run to their end.
+# both of them run to their end. The loop ends by itself, because a background job starts with INT
+# ignored: without a trap for it, nothing would stop the file.
 test_two_signals_at_once_remove_the_directory() {
   local output="$TEST_TMP_DIR/busy" signal expected directory file rc
   local -i tries
   write_probe 'print -r -- "$NVIM_SANDBOX"' \
-    'test_busy() { while true; do : {1..1000000}; done; }' test_busy
+    'test_busy() { while (( SECONDS < 10 )); do : {1..1000000}; done; }' 'SECONDS=0; test_busy'
   for signal expected in INT 130 TERM 143; do
     rm -f "$output"
     zsh "$PROBE" >"$output" 2>&1 </dev/null &
