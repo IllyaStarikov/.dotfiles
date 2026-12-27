@@ -160,6 +160,19 @@ local function compare()
     end
   end
 
+  -- A buffer-local gr that does not wait hides Neovim's own keys that start with it.
+  local reference = io.open(vim.env.KEYMAP_DOCS .. "/KEYMAPS.md"):read("*a")
+  local hidden = 0
+  for _, map in ipairs(vim.api.nvim_get_keymap("n")) do
+    if map.lhs:match("^gr.$") then
+      hidden = hidden + 1
+      if not reference:find("`" .. map.lhs .. "`", 1, true) then
+        say("KEYMAPS.md does not say that gr hides", map.lhs)
+      end
+    end
+  end
+  assert(hidden > 0, "Neovim maps no key that starts with gr")
+
   local readme = io.open(vim.env.KEYMAP_DOCS .. "/README.md"):read("*a")
   for key in readme:gmatch("<leader>[^%s`\"']+") do
     local is_prefix = false

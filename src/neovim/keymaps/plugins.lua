@@ -317,12 +317,15 @@ map(
 )
 map("n", "<leader>f/", telescope_builtin("grep_string"), { desc = "Find Word" })
 map("x", "<leader>fg", function()
-  -- The '< and '> marks still hold the previous selection while Visual mode is active.
-  local selection =
-    vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() })
+  local selection = require("utils").get_visual_selection()
+  if #selection ~= 1 then
+    -- ripgrep searches line by line, so text with a line break never matches
+    vim.notify("Select text within one line to search for it", vim.log.levels.WARN)
+    return
+  end
   local ok, builtin = pcall(require, "telescope.builtin")
   if ok and builtin.grep_string then
-    builtin.grep_string({ search = table.concat(selection, "\n") })
+    builtin.grep_string({ search = selection[1] })
   else
     vim.notify("Telescope not available", vim.log.levels.WARN)
   end
@@ -495,6 +498,7 @@ end
 
 map("n", "<leader>mo", function()
   if minuet("change_preset ollama") then
+    require("plugins.minuet").probe_ollama() -- the server may have been started just now
     vim.notify("Minuet: Ollama", vim.log.levels.INFO)
   end
 end, { desc = "Minuet Ollama" })

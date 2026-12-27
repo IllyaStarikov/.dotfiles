@@ -4,7 +4,7 @@
 # Boots the whole configuration in headless Neovim with a private HOME and types the keys, once per
 # case, so that each case starts with nothing loaded. The installed plugins are only read: Mason is
 # replaced by a stand-in, CI=true keeps lazy.nvim from installing anything, and `curl` is a
-# stand-in that fails.
+# stand-in that fails unless a case creates the file $SERVER_UP.
 
 export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
@@ -38,7 +38,8 @@ print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$XDG_STATE_HOME/nvim/lazy/s
 # Dotfiles without a private clone, so that this is a personal machine.
 mkdir -p "$sandbox/dotfiles" "$sandbox/files" "$sandbox/bin"
 ln -s "$DOTFILES_DIR/src" "$sandbox/dotfiles/src"
-print '#!/bin/sh\nexit 7' >"$sandbox/bin/curl"
+export SERVER_UP="$sandbox/server-up"
+print '#!/bin/sh\n[ -e "$SERVER_UP" ] || exit 7' >"$sandbox/bin/curl"
 chmod +x "$sandbox/bin/curl"
 export PATH="$sandbox/bin:$PATH"
 
@@ -163,6 +164,31 @@ test_minuet_keys_work_before_insert_mode() {
     feed("<Space>mt")
     check("mt", vim.b.minuet_virtual_text_auto_trigger, true)
 LUA
+}
+
+test_minuet_ollama_key_notices_a_server_that_was_started() {
+  rm -f "$SERVER_UP"
+  run_case <<'LUA'
+    vim.cmd("edit any.lua")
+    -- Whether a pause in typing would send a request.
+    local function ready()
+      return vim.iter(require("minuet").config.enable_predicates):all(function(allows)
+        return allows()
+      end)
+    end
+    -- With the clock stopped, no answer gets old enough to ask again.
+    vim.uv.now = function() return 0 end
+    feed("<Space>mo")
+    check("the stopped server is reported", eventually(function()
+      return table.concat(_G.notes, "\n"):find("Ollama is not running", 1, true) ~= nil
+    end), true)
+    check("requests while the server is down", ready(), false)
+
+    vim.fn.writefile({}, vim.env.SERVER_UP)
+    feed("<Space>mo")
+    check("requests after the server was started", eventually(ready), true)
+LUA
+  rm -f "$SERVER_UP"
 }
 
 test_buffer_digits_follow_the_tab_line() {

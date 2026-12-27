@@ -177,8 +177,15 @@ test_visual_grep_searches_the_current_selection() {
     buffer({ "alpha beta gamma", "delta" })
     feed("viw<Space>fg<Esc>")
     feed("wwviw<Space>fg<Esc>")
-    feed("ggVj<Space>fg<Esc>")
-    check("search strings", searched, { "alpha", "gamma", "alpha beta gamma\ndelta" })
+    feed("ggV<Space>fg<Esc>")
+    check("search strings", searched, { "alpha", "gamma", "alpha beta gamma" })
+    check("notifications", notes, {})
+
+    -- ripgrep searches line by line, so text from two lines would never be found.
+    feed("ggVj<Space>fg")
+    check("a search for two lines", #searched, 3)
+    check("two lines say why", notes, { "Select text within one line to search for it" })
+    check("the selection stays", vim.fn.mode(), "V")
 LUA
 }
 

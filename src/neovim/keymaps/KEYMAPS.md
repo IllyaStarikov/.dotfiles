@@ -199,7 +199,7 @@ In files that git tracks. `hs` and `hr` also take a Visual selection.
 | `hb`         | Blame line                          |
 | `hB`         | Toggle blame at the line end        |
 | `hd`         | Diff against index                  |
-| `hD`         | Diff against last commit            |
+| `hD`         | Diff against the commit before HEAD |
 | `]c` / `[c`  | Next/previous hunk                  |
 | `ih`         | The hunk, as a text object          |
 
@@ -376,6 +376,10 @@ The filetype picker sorts by most-used filetypes.
 | `gl`     | Show diagnostics |
 | `F2`     | Rename           |
 | `F4`     | Code action      |
+
+In buffers with a language server `gr` runs at once, so Neovim's own `grn`, `gra`, `grr`, `gri`,
+`grt` and `grx` cannot be typed there in Normal mode. Use `F2`, `F4`, `gr`, `gi` and `<leader>ct`
+for the first five; `grx` runs a code lens, as does `:lua vim.lsp.codelens.run()`.
 
 ### Editing
 
