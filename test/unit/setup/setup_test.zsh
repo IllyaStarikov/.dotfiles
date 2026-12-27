@@ -7,7 +7,7 @@ source "${0:A:h:h:h}/lib/install_sandbox.zsh"
 test_help_describes_every_mode_and_changes_nothing() {
   local option word before
   new_sandbox
-  before="$(tree_listing "$SB_HOME")"
+  before="$(snapshot_dir "$SB_HOME")"
   for option in --help -h; do
     # Through its #! line, as a user would start it
     in_sandbox "$SB_REPO/src/setup/install.sh" "$option"
@@ -17,7 +17,7 @@ test_help_describes_every_mode_and_changes_nothing() {
     done
   done
   assert_empty "$(calls)" "commands run"
-  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
+  assert_equals "$(snapshot_dir "$SB_HOME")" "$before" "files in HOME"
 }
 
 test_system_and_package_manager_are_detected() {

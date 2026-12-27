@@ -11,7 +11,7 @@ test_unknown_or_unsupported_options_change_nothing() {
   local line offender before
   new_sandbox
   fake_brew
-  before="$(tree_listing "$SB_HOME")"
+  before="$(snapshot_dir "$SB_HOME")"
   # Arguments, then the one the message must name
   for line in \
     '--core --dry-run|--dry-run' \
@@ -26,7 +26,7 @@ test_unknown_or_unsupported_options_change_nothing() {
     assert_equals "$RC" 2 "exit status of: $words"
     assert_contains "$OUT" "$offender" "message of: $words"
     assert_empty "$(calls)" "commands run by: $words"
-    assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME after: $words"
+    assert_equals "$(snapshot_dir "$SB_HOME")" "$before" "files in HOME after: $words"
   done
 }
 

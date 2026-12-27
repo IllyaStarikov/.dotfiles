@@ -20,7 +20,8 @@ test_setup_tests_run_on_their_own_and_leave_home_alone() {
     tmp="$TEST_TMP_DIR/tmp/$name"
     mkdir -p "$decoy/.config" "$tmp"
     ln -s /nonexistent/neovim "$decoy/.config/nvim"
-    before="$(tree_listing "$decoy")"
+    echo mine >"$decoy/.zshrc"
+    before="$(snapshot_dir "$decoy")"
 
     rc=0
     OUT="$(env -u DOTFILES_DIR -u TEST_DIR -u TEST_TMP_DIR HOME="$decoy" TMPDIR="$tmp" \
@@ -29,7 +30,7 @@ test_setup_tests_run_on_their_own_and_leave_home_alone() {
       zsh -f "$DOTFILES_DIR/test/$file" </dev/null 2>&1)" || rc=$?
     assert_equals "$rc" 0 "$file: $(print -r -- "$OUT" | tail -n 5)"
     assert_contains "$OUT" "PASSED" "$file ran no checks"
-    assert_equals "$(tree_listing "$decoy")" "$before" "$file changed HOME"
+    assert_equals "$(snapshot_dir "$decoy")" "$before" "$file changed HOME"
     leftovers=("$tmp"/*(DN))
     assert_empty "$leftovers" "$file left its temp dir behind"
   done

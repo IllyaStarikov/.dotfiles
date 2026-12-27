@@ -9,7 +9,7 @@ source "${0:A:h:h}/lib/install_sandbox.zsh"
 test_every_setup_script_can_be_started() {
   local script before
   new_sandbox
-  before="$(tree_listing "$SB_HOME")"
+  before="$(snapshot_dir "$SB_HOME")"
   for script in install.sh symlinks.sh uninstall.sh update.sh; do
     in_sandbox "$SB_REPO/src/setup/$script" --help
     assert_equals "$RC" 0 "$script: $OUT_END"
@@ -19,17 +19,17 @@ test_every_setup_script_can_be_started() {
   in_sandbox "$SB_REPO/src/setup/bootstrap.sh" --help
   assert_equals "$RC" 0 "bootstrap.sh: $OUT_END"
   assert_contains "$OUT" "install.sh [OPTIONS]" "bootstrap.sh"
-  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
+  assert_equals "$(snapshot_dir "$SB_HOME")" "$before" "files in HOME"
 }
 
 test_symlinks_dry_run_only_shows_the_links() {
   local before
   new_sandbox
-  before="$(tree_listing "$SB_HOME")"
+  before="$(snapshot_dir "$SB_HOME")"
   in_sandbox "$SB_REPO/src/setup/symlinks.sh" --dry-run
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "$SB_HOME/.zshrc"
-  assert_equals "$(tree_listing "$SB_HOME")" "$before" "files in HOME"
+  assert_equals "$(snapshot_dir "$SB_HOME")" "$before" "files in HOME"
 }
 
 test_git_finds_its_settings_through_the_links() {

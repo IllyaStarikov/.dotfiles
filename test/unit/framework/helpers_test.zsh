@@ -627,6 +627,22 @@ else
   pass
 fi
 
+# A copy in a test file runs instead of the helper, and the check above counts its calls.
+replaced=()
+for name in ${(ok)functions[(I)[a-z]*]}; do
+  [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
+  for file in ${(f)"$(grep -lE "^(function )?$name *\(\)" "${callers[@]}")"}; do
+    replaced+=("$name in ${file#$TEST_DIR/}")
+  done
+done
+test_case "no test defines a function of test_helpers.zsh again"
+if (( ${#replaced} )); then
+  (( BROKEN += 1 ))
+  fail "use the helper: ${(j:, :)replaced}"
+else
+  pass
+fi
+
 print 'before="$(snapshot_dir "$HOME")"' >"$WORK/caller"
 { print -l 'snapshot_dir() {' '  true' '}'; cat "$WORK/caller" } >"$WORK/own_copy"
 test_case "a file with its own copy of a helper is no caller of the shared one"
