@@ -41,6 +41,7 @@ new_sandbox() {
   if [[ ! -d "$pristine" ]]; then
     mkdir -p "$pristine"
     cp -RL "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$pristine/"
+    make_recorder
   fi
   SANDBOX="$(mktemp -d "$TEST_TMP_DIR/install.XXXXXX")"
   SB_HOME="$SANDBOX/home"
@@ -74,15 +75,34 @@ new_sandbox() {
   fake curl 'exit 1'
 }
 
-# Create a command that records its name and arguments, then runs a /bin/sh body.
+# Write the program that every fake is a link to. It records its name and arguments, then runs
+# the file <name>.sh beside the link. macOS checks each new executable file when it is started
+# for the first time, which takes a second or more on a busy machine, and a test file makes
+# dozens of fakes.
+make_recorder() {
+  cat >"$TEST_TMP_DIR/recorder" <<'EOF'
+#!/bin/sh
+# The code under test may have made a link to the fake, under another name.
+fake=$0
+while [ ! -f "$fake.sh" ] && [ -L "$fake" ]; do
+  link=$(/usr/bin/readlink "$fake")
+  case $link in
+    /*) fake=$link ;;
+    *) fake=${fake%/*}/$link ;;
+  esac
+done
+printf '%s\n' "${fake##*/} $*" >>"${fake%/*}/../calls"
+. "$fake.sh"
+EOF
+  chmod +x "$TEST_TMP_DIR/recorder"
+}
+
+# Create a command that records its name and arguments, then runs a /bin/sh body. To replace
+# it by something else, remove it first: writing to it would write to the program behind it.
 # Usage: fake <name> [body]
 fake() {
-  {
-    print -r -- '#!/bin/sh'
-    print -r -- "printf '%s\\n' \"$1 \$*\" >>'$SB_CALLS'"
-    print -r -- "${2:-exit 0}"
-  } >"$SANDBOX/bin/$1"
-  chmod +x "$SANDBOX/bin/$1"
+  print -r -- "${2:-exit 0}" >"$SANDBOX/bin/$1.sh"
+  ln -sf "$TEST_TMP_DIR/recorder" "$SANDBOX/bin/$1"
 }
 
 calls() {

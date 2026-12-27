@@ -164,13 +164,11 @@ serve_release() {
 serve_binary() {
   local stage="$SANDBOX/stage" archive="$SANDBOX/release.$2"
   mkdir -p "$stage"
-  print -r -- "#!/bin/sh
-printf '%s\\n' \"release-$1 \$*\" >>'$SB_CALLS'
-${3:-exit 0}" >"$stage/$1"
-  chmod +x "$stage/$1"
+  fake "release-$1" "${3:-}"
+  ln -s "$SANDBOX/bin/release-$1" "$stage/$1"
   case "$2" in
     tar.gz) tar -czf "$archive" -C "$stage" "$1" ;;
-    zip) (cd "$stage" && zip -q "$archive" "$1") ;;
+    zip) (cd "$stage" && zip -qy "$archive" "$1") ;; # -y: keep the link a link
   esac
   serve_release "$1" "$archive"
 }
@@ -296,10 +294,9 @@ test_linux_node_comes_from_fnm() {
     fake_nvim 0.13.0
     fake uname "echo $machine"
     fake npm 'echo "not the npm of fnm"; exit 1'
+    fake fnm-npm
     mkdir "$SANDBOX/node"
-    print -r -- "#!/bin/sh
-printf '%s\\n' \"fnm-npm \$*\" >>'$SB_CALLS'" >"$SANDBOX/node/npm"
-    chmod +x "$SANDBOX/node/npm"
+    ln -s "$SANDBOX/bin/fnm-npm" "$SANDBOX/node/npm"
     # Like the real one: no default version yet, and `env` prints shell code
     serve_binary fnm zip "case \"\$*\" in
       default) exit 1 ;;
@@ -328,11 +325,8 @@ printf '%s\\n' \"fnm-npm \$*\" >>'$SB_CALLS'" >"$SANDBOX/node/npm"
 serve_neovim_release() {
   local version="$1" stage="$SANDBOX/stage/nvim-linux"
   mkdir -p "$stage/bin"
-  print -r -- "#!/bin/sh
-printf '%s\\n' \"release-nvim \$*\" >>'$SB_CALLS'
-[ \"\$1\" = --version ] && echo 'NVIM v$version'
-exit 0" >"$stage/bin/nvim"
-  chmod +x "$stage/bin/nvim"
+  fake release-nvim "[ \"\$1\" = --version ] && echo 'NVIM v$version'; exit 0"
+  ln -s "$SANDBOX/bin/release-nvim" "$stage/bin/nvim"
   tar -czf "$SANDBOX/release.tar.gz" -C "$SANDBOX/stage" nvim-linux
   serve_release neovim "$SANDBOX/release.tar.gz"
 }
@@ -404,10 +398,9 @@ test_bootstrap_installs_prerequisites_then_runs_install() {
     fake id 'echo 1000'
     fake $manager
     # "Installing" the packages is what makes zsh available
-    fake sudo "case \"\$*\" in *zsh*)
-      printf '#!/bin/sh\necho \"zsh \$*\" >>$SB_CALLS\n' >'$SANDBOX/bin/zsh'
-      chmod +x '$SANDBOX/bin/zsh' ;;
-    esac"
+    fake zsh
+    mv "$SANDBOX/bin/zsh" "$SANDBOX/zsh"
+    fake sudo "case \"\$*\" in *zsh*) mv '$SANDBOX/zsh' '$SANDBOX/bin/zsh' ;; esac"
     in_sandbox sh "$SB_REPO/src/setup/bootstrap.sh" --core --skip-brew
     assert_equals "$RC" 0 "$manager: $OUT_END"
     assert_contains "$(calls)" "sudo $install zsh curl jq"$'\n' "$manager"

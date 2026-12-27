@@ -156,6 +156,36 @@ test_zinit_is_left_to_zshrc() {
   [[ ! -e "$SB_HOME/.local/share/zinit" ]] || fail "setup_shell created Zinit's directory"
 }
 
+# ── Symlinks ────────────────────────────────────────────────────────────────
+
+# The other steps do not need every link, but a setup without one has not done its job.
+test_a_link_that_cannot_be_made_fails_the_setup_at_its_end() {
+  local mode
+  for mode in full core symlinks; do
+    new_sandbox
+    rm "$SB_REPO/src/tmux.conf"
+    run_install_code macos $mode 'setup_macos() { :; }; setup_shell() { :; }
+      setup_python() { :; }; setup_go_tools() { :; }; setup_ruby_tools() { :; }
+      setup_node() { :; }; setup_neovim() { echo later-step; }
+      SKIP_BREW_PACKAGES=true; main'
+    assert_equals "$RC" 1 "$mode: $OUT_END"
+    assert_contains "$OUT" "Source not found: $SB_REPO/src/tmux.conf" "$mode"
+    assert_contains "$OUT" "Setup finished with failures (1): symlinks" "$mode"
+    assert_not_contains "$OUT" "Symlinks created" "$mode"
+    assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc" "$mode"
+    [[ $mode != full ]] || assert_contains "$OUT" "later-step"
+  done
+}
+
+test_a_dry_run_fails_when_a_link_could_not_be_made() {
+  new_sandbox
+  rm "$SB_REPO/src/tmux.conf"
+  run_install --symlinks --dry-run
+  assert_equals "$RC" 1 "$OUT_END"
+  assert_contains "$OUT" "Source not found: $SB_REPO/src/tmux.conf"
+  assert_contains "$OUT" "Dry run: no links were created"
+}
+
 # ── Neovim plugins ──────────────────────────────────────────────────────────
 
 test_neovim_plugins_come_from_the_lockfile() {

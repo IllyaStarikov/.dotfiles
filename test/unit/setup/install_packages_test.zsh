@@ -236,8 +236,8 @@ test_brew_never_asks_for_confirmation() {
 
 make_work_machine() {
   mkdir -p "$SB_REPO/.dotfiles.private/bin"
-  print -r -- $'#!/bin/sh\necho work' >"$SB_REPO/.dotfiles.private/bin/check-machine"
-  chmod +x "$SB_REPO/.dotfiles.private/bin/check-machine"
+  fake check-machine 'echo work'
+  ln -s "$SANDBOX/bin/check-machine" "$SB_REPO/.dotfiles.private/bin/"
 }
 
 test_work_mac_installs_packages_without_timeout() {
@@ -275,7 +275,7 @@ test_work_mac_gets_pypy_beside_its_python() {
     [[ $pypy == yes ]] && fake pypy3
     fake brew "case \"\$*\" in
       --prefix) echo /opt/homebrew ;;
-      'install pypy3') cp '$SANDBOX/bin/brew' '$SANDBOX/bin/pypy3' ;;
+      'install pypy3') ln -s brew '$SANDBOX/bin/pypy3' ;;
     esac"
     python3="$SB_HOME/.local/bin/python3"
     mkdir -p "${python3:h}"

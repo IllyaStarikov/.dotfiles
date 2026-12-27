@@ -50,5 +50,38 @@ test_a_sandbox_never_leads_back_to_the_checkout() {
   assert_empty "$outside" "sandbox files that are outside the sandbox"
 }
 
+# macOS checks every new executable file when it is started for the first time, which takes a
+# second or more on a busy machine, and the setup tests make hundreds of fakes.
+test_fakes_are_links_to_one_program() {
+  local first
+  new_sandbox
+  first="$SANDBOX"
+  fake one
+  fake two
+  new_sandbox
+  fake one
+  [[ "$first/bin/two" -ef "$first/bin/one" ]] || fail "two fakes are two programs"
+  [[ "$SANDBOX/bin/one" -ef "$first/bin/one" ]] || fail "a second sandbox has its own program"
+}
+
+test_a_fake_records_its_call_and_runs_its_body() {
+  local name
+  new_sandbox
+  fake silent
+  fake answer 'shift; echo "got $*"; exit 3'
+  # The setup links to commands under other names
+  ln -s "$SANDBOX/bin/answer" "$SANDBOX/bin/absolute"
+  ln -s absolute "$SANDBOX/bin/relative"
+  for name in answer absolute relative; do
+    : >"$SB_CALLS"
+    in_sandbox $name 'a\nb' 'c  d' '$HOME'
+    assert_equals "$RC" 3 "$name"
+    assert_equals "$OUT" 'got c  d $HOME' "$name"
+    assert_equals "$(calls)" 'answer a\nb c  d $HOME' "$name"
+  done
+  in_sandbox silent
+  assert_equals "$RC$OUT" 0 "a fake without a body"
+}
+
 run_test_functions
 run_tests

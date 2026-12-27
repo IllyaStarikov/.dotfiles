@@ -1213,7 +1213,11 @@ create_symlinks() {
   local -a link_args
   [[ "$DRY_RUN" == true ]] && link_args=(--dry-run)
   if [[ -f "$SCRIPT_DIR/symlinks.sh" ]]; then
-    zsh "$SCRIPT_DIR/symlinks.sh" "${link_args[@]}"
+    # It makes every link that it can, so a missing one is no reason to stop here.
+    if ! zsh "$SCRIPT_DIR/symlinks.sh" "${link_args[@]}"; then
+      report_failure symlinks "not every link could be made, see the messages above"
+      return 0
+    fi
   else
     error "Symlink script not found"
     return 1
@@ -1376,14 +1380,17 @@ main() {
       ;;
   esac
 
+  # Every mode is there to link the dotfiles. The other failures are of optional steps.
+  local -i rc=0
+  (( ${FAILED_ITEMS[(Ie)symlinks]} == 0 )) || rc=1
+
   if [[ "$DRY_RUN" == true ]]; then
     info "Dry run: no links were created"
-    return 0
+    return $rc
   fi
 
   echo ""
   echo "════════════════════════════════════════════════════════════════════"
-  # Everything reported is optional, so the exit status stays 0.
   if (( ${#FAILED_ITEMS[@]} > 0 )); then
     warning "Setup finished with failures (${#FAILED_ITEMS[@]}): ${(j:, :)FAILED_ITEMS}"
   else
@@ -1409,6 +1416,7 @@ main() {
     echo "  $i. ${steps[i]}"
   done
   echo "════════════════════════════════════════════════════════════════════"
+  return $rc
 }
 
 # Run only when executed, so that tests can source this file and call one function.
