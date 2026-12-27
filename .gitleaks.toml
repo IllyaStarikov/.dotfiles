@@ -3,9 +3,22 @@
 
 title = "Dotfiles Gitleaks Configuration"
 
-# The rules that ship with gitleaks, and nothing else. This repo is public, so no path or word is
-# exempt: a real key gets pasted into a test, a template or a README as easily as into a script,
-# and a random key can contain "test" or "user". Mark a single false positive with a
-# `gitleaks:allow` comment on its line.
+# The rules that ship with gitleaks, and one more below. This repo is public, so no path is
+# exempt: a real key gets pasted into a test, a template or a README as easily as into a script.
+# Mark a single false positive with a `gitleaks:allow` comment on its line.
 [extend]
 useDefault = true
+
+# The generic rule of gitleaks skips a value that contains a common word, such as "user", and one
+# with an entropy below 3.5. A random key can be either: of the keys with 32 hexadecimal digits,
+# one in five has a lower entropy.
+[[rules]]
+id = "dotfiles-assigned-key"
+description = "Key or token that is assigned to a name"
+# The only group is the value, because the first one is what --redact hides.
+regex = '''(?i)(?:api[_\-\s]?key|apikey|token|bearer|auth)['"\s]*[:=]['"\s]*([\w.\-]{20,})'''
+entropy = 3.0
+
+# Letters without a digit are a name in the code or a placeholder, such as config.service.api_token.
+[[rules.allowlists]]
+regexes = ['''^[a-zA-Z_.\-]+$''']

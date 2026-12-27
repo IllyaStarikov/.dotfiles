@@ -215,7 +215,7 @@ run_steps() {
   steps=("${(@f)$(steps_of "$1" "$2" | jq -r '.if // "", .uses // "", tojson')}")
   for condition uses step in "${steps[@]}"; do
     case "$condition" in
-      "" | "always()" | "runner.os == '$RUNNER_OS'") ;;
+      "" | "always()" | '${{ !cancelled() }}' | "runner.os == '$RUNNER_OS'") ;;
       "runner.os == '"*) continue ;;
       "inputs."*" == 'true'")
         input="${${condition#inputs.}% ==*}"
@@ -239,7 +239,7 @@ run_steps() {
 # Fake commands for jobs that run the tests: package managers, and a git that clones nothing.
 fake_packages() {
   fake sudo
-  fake brew '[ "$1" != --prefix ] || echo /homebrew'
+  fake brew
   fake git 'for last; do :; done
 case "$1" in
   clone) mkdir -p "$last"; exit ;;

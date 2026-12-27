@@ -86,14 +86,29 @@ Runs on every push and pull request:
 | `neovim-plugins` | Ubuntu | Those that need the Neovim plugins |
 | `integration-tests` | Ubuntu, macOS | `--integration --smoke --security`, setup, themes |
 
-`neovim-plugins` has the plugins at the commits in `lazy-lock.json`. Tests that need them are
-skipped in the other jobs. It has no language servers and no treesitter parsers besides those of
-Neovim.
+No job waits for another one, so that one run shows everything that is red.
 
-`e2e.yml` runs `--stress --e2e` every night. `performance/performance_test.zsh` runs nowhere: its
-limits are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails
-when any other test file is in no job. `smoke/code_quality_test.zsh` skips StyLua, ruff and taplo
-here, because `lint.yml` runs them in pinned versions.
+`neovim-plugins` has the plugins at the commits in `lazy-lock.json`. Tests that need them are
+skipped in the other jobs, so name a new file that needs them in its list. It has no language
+servers and no treesitter parsers besides those of Neovim.
+
+On macOS the tests run with the programs of the system. The GNU versions from Homebrew accept
+options that these do not know, so they stay out of `PATH`.
+
+`e2e.yml` runs `--stress --e2e` every night, and the tests of fixy, kitty and WezTerm with the
+formatters and the terminals installed. `performance/performance_test.zsh` runs nowhere: its limits
+are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails when any
+other test file is in no job, or when one that needs the plugins is in no job that has them.
+`smoke/code_quality_test.zsh` skips StyLua, ruff and taplo here, because `lint.yml` runs them in
+pinned versions.
+
+Checks that need a program which no job has run only on a real machine. The summary at the end of
+each run lists what it skipped. The largest groups:
+
+- completion and diagnostics with a language server (`functional/lsp_completion_test.zsh`,
+  `functional/nvim_lsp_attach_test.zsh`)
+- latexmk and markdownlint (`unit/config/language_test.zsh`)
+- the prompt of starship (`unit/config/theme_prompt_test.zsh`)
 
 ### Linting (`lint.yml`)
 
@@ -111,8 +126,9 @@ One job for each kind of file, and every job is blocking:
 ### Security (`security.yml`)
 
 Runs on every push and pull request, and weekly. gitleaks scans the whole history, because a secret
-that a later commit deletes is published all the same. `.gitleaksignore` lists the findings in old
-commits that are no secrets.
+that a later commit deletes is published all the same. `.gitleaks.toml` has the rules of gitleaks
+and one of its own, for values that are assigned to a key or a token. `.gitleaksignore` lists the
+findings in old commits that are no secrets.
 
 ### Release (`release.yml`)
 
@@ -126,9 +142,10 @@ and a link to all commits.
 Runs the dotfiles install + smoke tests inside Docker images (Ubuntu, Arch) and on a macOS
 runner so we catch regressions that only surface on a clean machine. `bootstrap` starts from an
 Ubuntu container with nothing but `sudo` and `git`. `nightly-tests` runs the stress and workflow
-tests on macOS with all Neovim plugins. It is skipped on a push; start the workflow by hand to run
-it earlier. A pull request from a fork skips the images and macOS; the workflow says why.
-`test-summary` accepts skipped jobs, but no failed or cancelled ones.
+tests on macOS with all Neovim plugins, and then the tests of fixy and the terminals. It is skipped
+on a push; start the workflow by hand to run it earlier. A pull request from a fork skips the
+images and macOS; the workflow says why. `test-summary` accepts skipped jobs, but no failed or
+cancelled ones.
 
 ## Performance Optimizations
 

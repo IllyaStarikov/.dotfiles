@@ -21,6 +21,7 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
 
+# No job waits for another one: a run has to show everything that is red.
 jobs:
   unit-tests:
     name: unit tests (${{ matrix.os }})
@@ -65,7 +66,6 @@ jobs:
     name: functional tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    needs: unit-tests
 
     strategy:
       fail-fast: false
@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # nvim_plugins_synced in test/lib/test_helpers.zsh fails instead of skipping.
+      # The helpers in test/lib that look for the plugins fail instead of skipping.
       REQUIRE_NVIM_PLUGINS: 1
       # Some of these files start Neovim with all plugins dozens of times.
       TEST_TIMEOUT: 180
@@ -138,8 +138,8 @@ jobs:
         run: >-
           ./test/runner.zsh --junit
           unit/nvim functional/nvim functional/lsp_completion_test.zsh
-          unit/config/keybindings_test.zsh integration/keybinding_conflicts.zsh
-          smoke performance/startup_structure_test.zsh
+          unit/config/keybindings_test.zsh unit/config/docs_keybindings_test.zsh
+          integration/keybinding_conflicts.zsh smoke performance/startup_structure_test.zsh
 
       - name: upload test results
         if: always()
@@ -154,7 +154,6 @@ jobs:
     name: integration tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    needs: functional-tests
     env:
       # These tests run whole installations and start tmux servers.
       TEST_TIMEOUT: 180

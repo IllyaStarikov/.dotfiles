@@ -145,6 +145,23 @@ jobs:
       - name: run stress and workflow tests
         run: ./test/runner.zsh --stress --e2e
 
+      # The tests of fixy, kitty and WezTerm skip most of their checks in every other job, which
+      # has neither the formatters nor the terminals. The versions are the newest ones, as on a
+      # Mac that is updated regularly.
+      - name: install the formatters and terminals
+        if: ${{ !cancelled() }}
+        run: |
+          brew install prettier ruff shfmt sqlparse stylua
+          brew install --cask kitty wezterm
+
+      - name: run the tests of the formatters and terminals
+        if: ${{ !cancelled() }}
+        run: >-
+          ./test/runner.zsh
+          unit/scripts/fixy_test.zsh unit/config/kitty_test.zsh unit/config/wezterm_test.zsh
+          unit/config/language_test.zsh unit/config/docs_usage_tools_test.zsh
+          unit/config/docs_guides_test.zsh
+
   # The images above already contain zsh and jq. A new Linux system has neither.
   bootstrap:
     name: bootstrap on a bare Ubuntu

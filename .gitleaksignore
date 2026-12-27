@@ -3,7 +3,7 @@
 # line here: mark it with a `gitleaks:allow` comment before the commit.
 
 # The alphabet and the digits, to test that censor-env hides a long value
-c5c252f04422bcc44ca0ee17e9036994112a2940:test/unit/scripts/censor_env_test.zsh:generic-api-key:105
+c5c252f04422bcc44ca0ee17e9036994112a2940:test/unit/scripts/censor_env_test.zsh:dotfiles-assigned-key:105
 
 # A made-up token, to test that bugreport hides it
 53a2b14e92488e60c1e69d94300fadafce5079bf:test/unit/scripts/bugreport_test.sh:generic-api-key:34

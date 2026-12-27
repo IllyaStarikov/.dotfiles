@@ -85,33 +85,92 @@ test_uploaded_results_exist() {
   done
 }
 
-# Set `reply` to the arguments of all calls of the test runner in all jobs.
-runner_arguments() {
-  run_test_jobs
-  reply=(${=${(M)${(f)${(F)JOB_CALLS}}:#runner.zsh *}#runner.zsh })
+# Set `reply` to all test files, as paths below test/.
+all_test_files() {
+  reply=("$DOTFILES_DIR"/test/**/*.zsh(.))
+  reply=("${(@)reply#$DOTFILES_DIR/test/}")
+  reply=("${(@)reply:#(runner.zsh|(lib|fixtures|logs|reports)/*)}")
+}
+
+# Set `reply` to the test files that some jobs run, chosen as the test runner does: a call with
+# categories searches only those, and a path selects files among them.
+# Usage: files_run_by <name in TEST_JOBS>...
+files_run_by() {
+  local entry call argument
+  local -a files categories paths selected
+  local -aU run
+  all_test_files
+  files=("${reply[@]}")
+  for entry in "$@"; do
+    for call in "${(@M)${(@f)JOB_CALLS[$entry]}:#runner.zsh *}"; do
+      categories=() paths=()
+      for argument in ${=call#runner.zsh }; do
+        case "$argument" in
+          --junit) ;;
+          --quick) categories+=(unit) ;;
+          --*) categories+=("${argument#--}") ;;
+          *) paths+=("$argument") ;;
+        esac
+      done
+      selected=("${files[@]}")
+      (( ${#categories} )) && selected=(${(M)files:#(${(~j:|:)categories})(/*|_test.zsh)})
+      (( ${#paths} )) || run+=("${selected[@]}")
+      for argument in "${paths[@]}"; do
+        if [[ -e "$DOTFILES_DIR/test/$argument" ]]; then
+          reply=(${(M)selected:#$argument(|/*)})
+        else
+          reply=(${(M)selected:#*$argument*})
+        fi
+        (( ${#reply} )) || fail "$entry: $argument selects no test file in: $call"
+        run+=("${reply[@]}")
+      done
+    done
+  done
+  reply=("${run[@]}")
 }
 
 # A category that no job runs, or a new directory below test/, is noticed here.
 test_every_test_file_runs_in_a_job() {
-  local file argument category
-  local -a reply files missing
+  local -a reply missing
   # The limits of performance_test.zsh are for a real Mac. e2e/runner.zsh runs the other one in
   # containers, as e2e.yml does itself.
   local -a exceptions=(performance/performance_test.zsh e2e/{runner,docker-e2e-test}.zsh)
-  runner_arguments
-  files=("$DOTFILES_DIR"/test/**/*.zsh(.))
-  files=("${(@)files#$DOTFILES_DIR/test/}")
-  files=("${(@)files:#(runner.zsh|(lib|fixtures|logs|reports)/*)}")
-  assert_greater_than "${#files}" 100 "test files"
-  for file in "${files[@]}"; do
-    (( ${exceptions[(Ie)$file]} )) && continue
-    category="${${file%%/*}%_test.zsh}"
-    for argument in "${reply[@]}"; do
-      [[ "$argument" == "--$category" || "$file" == "$argument"(|/*) ]] && continue 2
-    done
-    missing+=("$file")
-  done
+  run_test_jobs
+  all_test_files
+  missing=(${reply:|exceptions})
+  assert_greater_than "${#missing}" 100 "test files"
+  files_run_by "${TEST_JOBS[@]}"
+  missing=(${missing:|reply})
   assert_empty "$missing" "Test files that no job runs"
+}
+
+# In a job without the plugins, these files are skipped in whole or in part, and the job is green.
+test_files_that_need_plugins_run_in_a_job_with_plugins() {
+  local entry
+  local -a reply missing jobs
+  # What asks for the plugins, in the code of a test file
+  local -a signs=(nvim_{full,embed}_setup nvim_plugin 'need_[a-z_]*plugins' PLUGIN_ROOT=)
+  # The first one runs in no job, and this file has the signs only here.
+  local -a exceptions=(performance/performance_test.zsh unit/config/workflow_test_test.zsh)
+  run_test_jobs
+  for entry in "${TEST_JOBS[@]}"; do
+    [[ "$JOB_CALLS[$entry]" == *"nvim --headless +qa"* ]] && jobs+=("$entry")
+  done
+  all_test_files
+  missing=(${(f)"$(cd "$DOTFILES_DIR/test" \
+    && grep -lE "^[^#]*(${(j:|:)signs})" "${reply[@]}")"})
+  # The tests of the helpers do without the real plugins.
+  missing=(${${missing:|exceptions}:#unit/framework/*})
+  assert_greater_than "${#missing}" 30 "test files that need plugins"
+  files_run_by "${jobs[@]}"
+  missing=(${missing:|reply})
+  assert_empty "$missing" "Test files that no job with plugins runs"
+}
+
+# One run shows everything that is red. A job that waits for another is skipped when that fails.
+test_no_job_waits_for_another() {
+  assert_empty "$(jq -r '.jobs | del(.["test-status"]) | to_entries[] | select(.value.needs)
+    | .key' "$(github_json workflows/test.yml)")"
 }
 
 test_test_status_follows_every_job() {
@@ -129,6 +188,18 @@ test_test_status_follows_every_job() {
       assert_not_equals "$RC" 0 "a job with the result $result"
     fi
   done
+}
+
+# ── Test tools ──────────────────────────────────────────────────────────────
+
+# With the GNU versions of date, sed and others first in PATH, code that fails on a Mac is green.
+test_macos_tests_use_the_programs_of_the_system() {
+  new_runner
+  fake_packages
+  run_step actions/install-test-tools "" "install the packages" RUNNER_OS=macOS
+  assert_equals "$RC" 0 "$OUT"
+  assert_contains "$(<"$CALLS")" "brew install "
+  assert_empty "$(<"$BOX/github_path")" "directories in front of the system's"
 }
 
 # ── Neovim ──────────────────────────────────────────────────────────────────
@@ -307,6 +378,26 @@ test_a_path_into_a_home_directory_is_an_error() {
 }
 
 # ── End to end ──────────────────────────────────────────────────────────────
+
+# No other job has these programs, so the checks that need one are skipped everywhere else.
+test_nightly_job_has_the_formatters_and_terminals() {
+  local program file calls
+  local -a installed
+  run_test_jobs
+  calls="$JOB_CALLS[e2e nightly-tests macOS]"
+  for program file in \
+    prettier unit/scripts/fixy_test.zsh \
+    ruff unit/scripts/fixy_test.zsh \
+    shfmt unit/scripts/fixy_test.zsh \
+    sqlparse unit/scripts/fixy_test.zsh \
+    stylua unit/scripts/fixy_test.zsh \
+    kitty unit/config/kitty_test.zsh \
+    wezterm unit/config/wezterm_test.zsh; do
+    assert_contains "$calls" "$file" || continue
+    installed=(${(M)${(f)calls%$'\n'runner.zsh*$file*}:#brew install *})
+    assert_contains " $installed " " $program " "$file needs $program"
+  done
+}
 
 test_macos_e2e_runs_the_tests_after_a_verified_setup() {
   new_test_runner
