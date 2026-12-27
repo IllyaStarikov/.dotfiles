@@ -21,28 +21,24 @@ test_censor_env_executable() {
 
 test_censor_env_help_flag() {
   test_case "censor-env --help prints usage"
-  local out
-  out=$("$CENSOR_ENV" --help 2>&1) || true
-  if [[ "$out" == *"Usage"* ]]; then
-    pass
-  else
-    fail "Expected 'Usage' in --help output: $out"
-  fi
+  local before=$FAILED out rc=0
+  out=$("$CENSOR_ENV" --help 2>&1) || rc=$?
+  assert_success "$rc"
+  assert_contains "$out" "Usage"
+  (( FAILED > before )) || pass
 }
 
 test_censor_env_h_flag() {
   test_case "censor-env -h prints usage"
-  local out
-  out=$("$CENSOR_ENV" -h 2>&1) || true
-  if [[ "$out" == *"Usage"* ]]; then
-    pass
-  else
-    fail "Expected 'Usage' in -h output: $out"
-  fi
+  local before=$FAILED out rc=0
+  out=$("$CENSOR_ENV" -h 2>&1) || rc=$?
+  assert_success "$rc"
+  assert_contains "$out" "Usage"
+  (( FAILED > before )) || pass
 }
 
 # ============================================================================
-# Censoring behavior
+# Censoring behavior (redaction_test.zsh has more values that have to be hidden)
 # ============================================================================
 
 # Run censor-env with only PATH, HOME and the given variables. Sets OUT and RC.
@@ -68,7 +64,7 @@ test_censors_by_name() {
   local before=$FAILED value="${(l:12::Qw7:)}" name
   for name in FOO_KEY SECRET_VALUE TOKEN_VALUE PASSWORD_OLD DB_PASSWD PASSPHRASE \
     CREDENTIAL_ID PWD_OLD SMTP_PASS_OLD GITHUB_PAT AUTH_HEADER AUTHORIZATION_OLD \
-    APP_COOKIE AWS_SESSION SLACK_WEBHOOK SENTRY_DSN; do
+    OAUTH MYOAUTH OAUTH2_X APP_COOKIE AWS_SESSION SLACK_WEBHOOK SENTRY_DSN; do
     assert_censored "$name" "$value" "<REDACTED>"
   done
   for name in API_KEY GITHUB_TOKEN DB_PASSWORD AWS_SECRET DJANGO_SECRET_KEY MYKEY PGPASS \
@@ -103,20 +99,9 @@ test_censors_secret_inside_value() {
   assert_censored HOOK "https://hooks.slack.com/services/T0/$value" "https://<REDACTED>"
   assert_censored JAVA_OPTS "-Ddb.password=$value" "-Ddb.password=<REDACTED>"
   assert_censored CONN "Server=db;Pwd=$value;" "Server=db;Pwd=<REDACTED>"
-  (( FAILED > before )) || pass
-}
-
-# One value for each vendor's key format. They are shorter than the long tokens
-# that are hidden in any case, and generated, so that no line here looks like a key.
-test_censors_vendor_tokens() {
-  test_case "censor-env hides a token with a vendor's prefix in a neutral variable"
-  local before=$FAILED token
-  for token in "sk-${(l:12::Qw7:)}" "ghp_${(l:12::Qw7:)}" "github_pat_${(l:12::Qw7:)}" \
-    "glpat-${(l:12::Qw7:)}" "npm_${(l:20::Qw7:)}" "hf_${(l:20::Qw7:)}" "AIza${(l:30::Qw7:)}" \
-    "eyJ${(l:12::Qw7:)}.${(l:12::Qw7:)}" "AKIA${(l:16::QW7:)}" "xoxb-${(l:12::Qw7:)}" \
-    "sk_live_${(l:12::Qw7:)}"; do
-    assert_censored NEUTRAL_NAME "$token" "<REDACTED_TOKEN>"
-  done
+  assert_censored CURL_OPTS "-s --proxy-auth=$value" "-s --proxy-auth=<REDACTED>"
+  assert_censored CURL_OPTS "-s --api-key $value" "-s --api-key <REDACTED>"
+  assert_censored TOOL_OPTS "--password 'two $value' -s" "--password <REDACTED>"
   (( FAILED > before )) || pass
 }
 
@@ -128,6 +113,9 @@ test_censors_personal_data() {
   assert_censored WORKDIR "/home/testuser/x" "/home/<USER>/x"
   assert_censored CONTACT "user@example.com" "<EMAIL>"
   assert_censored SERVER "192.168.1.42" "<IP>"
+  assert_censored USER "testuser" "<USER>"
+  assert_censored LOGNAME "testuser" "<USER>"
+  assert_censored HOSTNAME "box.example.org" "<HOSTNAME>"
   (( FAILED > before )) || pass
 }
 
@@ -139,6 +127,8 @@ test_keeps_readable_values() {
   assert_censored KEYTIMEOUT "1" "1"
   assert_censored MY_PROJECT "hello-world" "hello-world"
   assert_censored GIT_AUTHOR_NAME "someone" "someone"
+  assert_censored USER_AGENT "tool/1.0" "tool/1.0"
+  assert_censored TOOL_OPTS "--max-tokens 100 -s" "--max-tokens 100 -s"
   assert_censored MULTI $'one\ntwo' 'one\ntwo'
   # bash sets PWD to the directory that it starts in
   cd / && assert_censored PWD "/" "/"
@@ -248,7 +238,6 @@ test_suite "censor-env script" \
   test_censors_by_name \
   test_censors_multiline_secret \
   test_censors_secret_inside_value \
-  test_censors_vendor_tokens \
   test_censors_personal_data \
   test_keeps_readable_values \
   test_rejects_unknown_option \

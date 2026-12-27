@@ -6,9 +6,9 @@ set -euo pipefail
 
 # A variable whose name matches is a secret, so its whole value is hidden. The
 # short words have to stand alone between underscores: PATH is not a PAT, and
-# GIT_AUTHOR_NAME is not AUTH.
+# GIT_AUTHOR_NAME is not AUTH. OAUTH and OAUTH2 are.
 SECRET_NAME='TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|KEY|PWD|PASS(_|$)'
-SECRET_NAME+='|(^|_)(PAT|AUTH|AUTHORIZATION|COOKIES?|SESSION|WEBHOOK|DSN)(_|$)'
+SECRET_NAME+='|(^|_)(PAT|[A-Z0-9]*AUTH[0-9]*|AUTHORIZATION|COOKIES?|SESSION|WEBHOOK|DSN)(_|$)'
 readonly SECRET_NAME
 
 usage() {
@@ -16,7 +16,8 @@ usage() {
   echo "  --copy  Also copy output to clipboard"
 }
 
-# Print each exported variable on one line, with the value of a secret hidden.
+# Print each exported variable on one line, with the value of a secret hidden, and
+# the names of the user and the host.
 # The records are NUL-separated because a value can contain newlines, and the
 # name ends at the first '=' because a value can contain more of them.
 list_env() {
@@ -29,6 +30,10 @@ list_env() {
     if ! [ "$name" = PWD ] && ! [ "$name" = OLDPWD ] && ! [ "$name" = KEYTIMEOUT ] \
       && [[ "$name" =~ $SECRET_NAME ]]; then
       value='<REDACTED>'
+    elif [[ "$name" =~ ^(USER|LOGNAME)$ ]]; then
+      value='<USER>'
+    elif [[ "$name" == HOSTNAME ]]; then
+      value='<HOSTNAME>'
     fi
     printf '%s=%s\n' "$name" "${value//$'\n'/\\n}"
   done | LC_ALL=C sort
@@ -38,22 +43,29 @@ list_env() {
 # The home directory rules come before the long-token rule, which would hide
 # the whole path, and the URL rule before the e-mail rule, which needs a dot in
 # the host. LC_ALL=C: BSD sed rejects invalid UTF-8 in any other locale.
+# test/unit/scripts/redaction_test.zsh has what bugreport hides as well.
 censor() {
+  local secret='(api|access|private|encryption)[_-]?key|token|secret|password|passwd|passphrase'
   LC_ALL=C sed -E \
     -e 's/-----BEGIN [A-Z0-9 ]*PRIVATE KEY.*/<REDACTED_KEY>/' \
-    -e 's/(Authorization["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e 's/((Authorization|Cookies?)\\*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
     -e 's/((Bearer|Basic)[[:space:]]+)[^[:space:]"'\'']+/\1<REDACTED>/gI' \
-    -e 's/((api[_-]?key|token|secret|password|passwd|passphrase|credentials?)[A-Za-z0-9_-]*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
-    -e 's/([^A-Za-z](pass|pwd)["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e "s/(($secret|credentials?)[A-Za-z0-9_-]*\\\\*[\"']?[[:space:]]*[=:]).*/\1<REDACTED>/I" \
+    -e "s/((^|[[:space:]=\"'])--?[A-Za-z0-9_-]*($secret)([[:space:]]+|\\\\*[\"'],[[:space:]]*)).*/\1<REDACTED>/I" \
+    -e "s/((^|[[:space:]=\"'])(-u|--user)([[:space:]]+|=))[^[:space:]:]+:.*/\1<REDACTED>/" \
+    -e 's/([^A-Za-z](pass|pwd|[A-Za-z0-9]*auth[0-9]*)\\*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e 's/(_KEY\\*["'\'']?[[:space:]]*[=:]|[?&]key=).*/\1<REDACTED>/' \
     -e 's/(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}/\1<REDACTED_TOKEN>/g' \
     -e 's/gh[pousr]_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
     -e 's/github_pat_[A-Za-z0-9_]+/<REDACTED_TOKEN>/g' \
-    -e 's/glpat-[A-Za-z0-9_.-]+/<REDACTED_TOKEN>/g' \
-    -e 's/(npm|hf)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
+    -e 's/gl(pat|rt|dt|cbt|ptt)-[A-Za-z0-9_.-]+/<REDACTED_TOKEN>/g' \
+    -e 's/(npm|hf|gsk|r8|lin_api)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
     -e 's/AIza[A-Za-z0-9_-]{30,}/<REDACTED_TOKEN>/g' \
+    -e 's/ya29\.[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
     -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
     -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
-    -e 's/xox[baprs]-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+    -e 's/(xox[baprs]|xapp-[0-9])-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+    -e 's/tskey-[a-z]+-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
     -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
     -e 's#(https?://)[^[:space:]]*hooks?[./][^[:space:]]*#\1<REDACTED>#gI' \
     -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]+@#\1<REDACTED>@#g' \

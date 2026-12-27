@@ -257,7 +257,7 @@ sanitize() {
     #         log line) or when the line is cut off before the closing quote.
     # bare:   an unquoted value. Only whitespace ends it, as a password may
     #         contain any other separator.
-    local secret='(api|access|private)[_-]?key|token|secret|password|passwd|passphrase'
+    local secret='(api|access|private|encryption)[_-]?key|token|secret|password|passwd|passphrase'
     local quoted='"([^"\\]|\\.)*("|$)|'"'([^'\\\\]|\\\\.)*('|\$)"'|\\+"[^"]*("|$)'
     local bare='<[^[:space:]>]*>?|[^[:space:]"'"'"'<][^[:space:]]*'
     local pem='[A-Z0-9 ]*PRIVATE KEY'
@@ -267,14 +267,19 @@ sanitize() {
 
     # Private keys first, as they span lines. The BEGIN and END lines stay, so
     # that the sweep still finds a key that a collector sanitized line by line.
+    # Cookies are next: the value goes on to the end of the line, and a rule for
+    # a part of it would leave the rest behind.
     # Then vendor-specific key formats (hyphen/underscore-delimited keys
     # escape the generic 40-char rule below), then webhook URLs, which work for
     # everyone who knows them, then credentials embedded in URLs (git remotes
     # with PATs) and HTTP auth headers (scheme + credential, e.g.
     # "Authorization: Bearer x" / "token x"), then the generic patterns.
-    # Secret-named keys are redacted as key=value / "key": "value", as flags
-    # and netrc entries ("--token x", "password x"), and as line-leading
-    # space-separated config (kitty/tmux: "remote_control_password x").
+    # Secret-named keys are redacted as key=value / "key": "value", as flags,
+    # also in a list ("--token x", "--token", "x"), as netrc entries
+    # ("password x"), and as line-leading space-separated config (kitty/tmux:
+    # "remote_control_password x"). FOO_KEY has to be in capitals, because
+    # primary_key and the like are no secrets.
+    # test/unit/scripts/redaction_test.zsh has what censor-env hides as well.
     print -r -- "$input" | LC_ALL=C sed -E \
         -e "s/-----BEGIN $pem.*-----END $pem( BLOCK)?-----/<REDACTED_KEY>/g" \
         -e "/-----BEGIN $pem/,/-----END $pem/{" \
@@ -282,27 +287,32 @@ sanitize() {
         -e "s/.*(-----END $pem)/\1/" \
         -e "/-----(BEGIN|END) $pem/!s/.*/<REDACTED_KEY>/" \
         -e '}' \
+        -e "s/(Cookies?\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|<[^[:space:]>]*>?|[^[:space:]\"'<\\\\].*)/\1<REDACTED>/gI" \
         -e 's/sk-(ant|proj|svcacct|admin)-[A-Za-z0-9_-]+/<REDACTED_TOKEN>/g' \
         -e 's/(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}/\1<REDACTED_TOKEN>/g' \
         -e 's/gh[pousr]_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
         -e 's/github_pat_[A-Za-z0-9_]{20,}/<REDACTED_TOKEN>/g' \
-        -e 's/glpat-[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
-        -e 's/(npm|hf)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
+        -e 's/gl(pat|rt|dt|cbt|ptt)-[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
+        -e 's/(npm|hf|gsk|r8|lin_api)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
         -e 's/AIza[A-Za-z0-9_-]{30,}/<REDACTED_TOKEN>/g' \
+        -e 's/ya29\.[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
         -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
         -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
-        -e 's/xox[baprs]-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+        -e 's/(xox[baprs]|xapp-[0-9])-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+        -e 's/tskey-[a-z]+-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
         -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
         -e "s#(https?://)[^[:space:]\"']*hooks?[./][^[:space:]\"'\\\\]*#\1<REDACTED>#gI" \
         -e 's/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/"[:space:]]+@/\1<REDACTED>@/g' \
         -e "s/(Authorization\\\\*[\"']?\]?[[:space:]]*[=:]+[[:space:]]*)($quoted|[^[:space:]\"']+([[:space:]]+[^[:space:]\"']+)?)/\1<REDACTED>/gI" \
-        -e 's/Bearer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer <REDACTED>/g' \
+        -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1<REDACTED>/gI' \
         -e 's/[A-Za-z0-9+\/]{40,}/<REDACTED_TOKEN>/g' \
         -e 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP_ADDRESS>/g' \
         -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g' \
-        -e "s/((($secret)[A-Za-z0-9_-]*|pass|pwd)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/gI" \
-        -e "s/((^|[[:space:]])(-u|--user)([[:space:]]+|=))(\"[^\":]*:[^\"]*(\"|$)|'[^':]*:[^']*('|$)|[^[:space:]:\"']+:[^[:space:]]+)/\1<REDACTED>/g" \
-        -e "s/((^|[[:space:]])(-[A-Za-z0-9-]*($secret)|[A-Za-z0-9-]*(password|passwd|passphrase))[[:space:]]+)($quoted|[^[:space:]=:\"'][^[:space:]]*)/\1<REDACTED>/gI" \
+        -e "s/(_KEY\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/g" \
+        -e "s/((($secret)[A-Za-z0-9_-]*|pass|pwd|auth[0-9]*|credentials?|[?&]key)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/gI" \
+        -e "s/((^|[[:space:]=\"'])(-u|--user)([[:space:]]+|=))(\"[^\":]*:[^\"]*(\"|$)|'[^':]*:[^']*('|$)|[^[:space:]:\"']+:[^[:space:]]+)/\1<REDACTED>/g" \
+        -e "s/((^|[[:space:]=\"'])-[A-Za-z0-9_-]*($secret)([[:space:]]+|\\\\*[\"'],[[:space:]]*))($quoted|<[^[:space:]>]*>?|[^[:space:]=:\"'<][^[:space:]]*)/\1<REDACTED>/gI" \
+        -e "s/((^|[[:space:]])[A-Za-z0-9-]*(password|passwd|passphrase)[[:space:]]+)($quoted|[^[:space:]=:\"'][^[:space:]]*)/\1<REDACTED>/gI" \
         -e "s/^([[:space:]]*[A-Za-z0-9_.@-]*($secret)([_.@-][A-Za-z0-9_.@-]*)?[[:space:]]+)[^[:space:]=:].*$/\1<REDACTED>/gI" \
         -e 's/\/Users\/[^\/]+/\/Users\/<USER>/g' \
         -e 's/\/usr\/local\/google\/[^[:space:]]*/~<REDACTED_PATH>/g' \
@@ -324,6 +334,7 @@ sanitize() {
         -e 's/\/usr\/local\/buildtools\/[^[:space:]]*/<BUILDTOOLS_PATH>/g' \
         -e 's/glinux[_-][^[:space:]]*/<LINUX_DISTRO>/g' \
         -e 's/rodete/<LINUX_DISTRO>/g' \
+        -e 's/(user\.(name|signingkey)[=[:space:]]+).*/\1<REDACTED>/I' \
         -e 's/((Serial Number[^:]*|Hardware UUID|Provisioning UDID):).*/\1 <REDACTED>/' \
         -e 's/(^|[^0-9A-Fa-f:])([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}([^0-9A-Fa-f:]|$)/\1<MAC_ADDRESS>\3/g' \
         -e 's/(^|[^0-9A-Za-z:])(([0-9A-Fa-f]{1,4}:){1,7}(:[0-9A-Fa-f]{1,4}){1,7}|([0-9A-Fa-f]{1,4}:){2,7}:)/\1<IPV6_ADDRESS>/g' \
@@ -950,8 +961,8 @@ collect_nvim_diagnostics() {
 probe_interactive_zsh() {
     # The code gets its own channel, as the configuration may print something.
     # --foreground: in a background process group zsh stops when it finds the
-    # terminal. The variable keeps zshrc from downloading zinit.
-    DOTFILES_SKIP_ZINIT_INSTALL=1 timeout --foreground 5 zsh -ic "{ $1 } >&3" \
+    # terminal.
+    timeout --foreground 5 zsh -ic "{ $1 } >&3" \
         3>&1 >/dev/null 2>&1 </dev/null \
         || echo "Unable to start an interactive zsh (timed out or failed)"
 }
@@ -969,7 +980,12 @@ time_command() {
 #######################################
 collect_shell_diagnostics() {
     log PROGRESS "Collecting shell diagnostics"
-    
+
+    # Keep zshrc from downloading zinit in the shells started here. This is not
+    # exported for the whole script: the report lists the environment, where it
+    # would look like a setting of the user.
+    local -x DOTFILES_SKIP_ZINIT_INSTALL=1
+
     # Zsh configuration
     {
         echo "=== Zsh Configuration ==="
@@ -1200,7 +1216,7 @@ collect_terminal_info() {
     # Git health check
     {
         echo "=== Git Configuration Health ==="
-        # Sanitized: user.email/user.name are PII
+        # Sanitized: user.name, user.email and user.signingkey are PII
         show_output 30 "Unable to list git config" grep -E "user\.|core\.|push\." \
             <(git config --list --show-origin 2>/dev/null) | sanitize
         echo

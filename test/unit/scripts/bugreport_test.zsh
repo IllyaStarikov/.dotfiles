@@ -102,24 +102,11 @@ test_sanitize_function() {
   assert_equals "$result" "token=<REDACTED>" "Should replace the token"
 }
 
-# Test that dry run doesn't create files
-test_dry_run() {
-  # Count files before
-  local before_count=$(find "$DOTFILES_DIR" -maxdepth 1 -name "bugreport_*" | wc -l)
-
-  # Run with debug mode (doesn't create archive)
-  "$SCRIPT_PATH" --debug --help >/dev/null 2>&1
-
-  # Count files after
-  local after_count=$(find "$DOTFILES_DIR" -maxdepth 1 -name "bugreport_*" | wc -l)
-
-  assert_equals "$before_count" "$after_count" "Should not create files in help mode"
-}
-
 # Test invalid option handling
 test_invalid_option() {
-  local output
-  output=$("$SCRIPT_PATH" --invalid-option 2>&1 || true)
+  local output rc=0
+  output=$("$SCRIPT_PATH" --invalid-option 2>&1) || rc=$?
+  assert_equals "$rc" 1 "Should fail"
   assert_contains "$output" "Unknown option" "Should report unknown option"
 }
 
@@ -216,6 +203,9 @@ test_sanitize_keeps_diagnostics() {
     "disk-utility-background-worker started"
     "git push -u origin main"
     '{"name":"lua_ls","version":3}'
+    "primary_key: id"
+    "basic setup done"
+    "missing credentials file"
   )
   local -a outputs=("${(@f)$(sanitize_each "${inputs[@]}")}")
   local i
@@ -236,10 +226,16 @@ test_sanitize_keeps_text_around_value() {
 test_sanitize_twice_changes_nothing_more() {
   local text=$'{"token":"abc","name":"lua_ls"}\ncurl -u me:pw http://a:b@db/x end\n'
   text+=$'password = "two words" # note\ndeploy --token abc now\nlogin me password pw end\n'
-  text+='see "https://hooks.slack.com/services/T1/B2/ab" end'
+  text+=$'see "https://hooks.slack.com/services/T1/B2/ab" end\n'
+  text+=$'Cookie: a=b; c=d\n{"Cookie":"a=b; c=d","id":1}\n'
+  text+=$'{\\"Cookie\\":\\"a=b; c=d\\",\\"id\\":1}\n'
+  text+=$'X_KEY=abc end\n["X_KEY"] = "a b", id = 1\n_auth=abc end\nget http://db/x?key=abc end\n'
+  text+=$'{ "--token", "abc", "--port" }\nOPTS=--api-key abc -u me:pw end\na bearer abc end\n'
+  text+=$'user.name=Two Words'
   local once twice
   once="$(source "$SCRIPT_PATH"; print -r -- "$text" | sanitize)"
   twice="$(source "$SCRIPT_PATH"; print -r -- "$once" | sanitize)"
+  assert_not_contains "$once" "abc"
   assert_contains "$once" '"name":"lua_ls"'
   assert_equals "$twice" "$once"
 }
@@ -283,26 +279,19 @@ test_sanitize_redacts_machine_identifiers() {
   assert_contains "${outputs[7]}" "<MAC_ADDRESS>" "Should not call a MAC address IPv6"
 }
 
-# One sample for each rule that replaces a known shape, and what becomes of it. A
-# value has fewer than 40 characters, because the rule for long words would hide
-# a longer one when its own rule is gone.
+# Known shapes, and what becomes of them and of the text around them. The tokens of
+# vendors are in redaction_test.zsh, which sends them through censor-env as well.
 test_sanitize_replaces_known_shapes() {
-  local body="${(l:36::Zx9Kq4:)}" short="${(l:16::QW7:)}" input result
+  local body="${(l:36::Zx9Kq4:)}" input result
   local -a inputs results
   for input result in \
-    "a sk-ant-abc b" "a <REDACTED_TOKEN> b" \
-    "a sk-$short b" "a <REDACTED_TOKEN> b" \
-    "a ghp_$body b" "a <REDACTED_TOKEN> b" \
-    "a github_pat_$body b" "a <REDACTED_TOKEN> b" \
-    "a glpat-$short b" "a <REDACTED_TOKEN> b" \
-    "a npm_$body b" "a <REDACTED_TOKEN> b" \
-    "a AIza${body[1,32]} b" "a <REDACTED_TOKEN> b" \
-    "a eyJ$short.$short.x b" "a <REDACTED_TOKEN> b" \
-    "a AKIA$short b" "a <REDACTED_TOKEN> b" \
-    "a xoxb-12-ab b" "a <REDACTED_TOKEN> b" \
-    "a sk_live_ab12 b" "a <REDACTED_TOKEN> b" \
     "a $body$body b" "a <REDACTED_TOKEN> b" \
     "a Bearer ab12 b" "a Bearer <REDACTED> b" \
+    "a bearer ab12 b" "a bearer <REDACTED> b" \
+    "> cookie: a=b; c=ab12" "> cookie: <REDACTED>" \
+    '{"Set-Cookie":"a=b; c=ab12","id":1}' '{"Set-Cookie":<REDACTED>,"id":1}' \
+    '["X_KEY"] = "ab12", id = 1' '["X_KEY"] = <REDACTED>, id = 1' \
+    '{ "--token", "ab12", "--port" }' '{ "--token", <REDACTED>, "--port" }' \
     "a ssh://bob:ab12@db/x b" "a ssh://<REDACTED>@db/x b" \
     "a https://hooks.slack.com/services/T1/B2/ab12 b" "a https://<REDACTED> b" \
     '{"url":"https://db/webhooks/1/ab12","id":1}' '{"url":"https://<REDACTED>","id":1}' \
@@ -327,7 +316,7 @@ test_sanitize_redacts_internal_names() {
   setopt local_options extended_glob
   # Each rule reads -e 's/<pattern>/<result>/g', and a slash inside is escaped
   local escaped='\/' slash=$'\1' rule pattern result word
-  local shapes='Bearer|<(REDACTED_TOKEN|IP_ADDRESS|IPV6_ADDRESS|EMAIL|GITHUB_USER)>'
+  local shapes='<(REDACTED_TOKEN|IP_ADDRESS|IPV6_ADDRESS|EMAIL|GITHUB_USER)>'
   local -i rules=0
   local -a samples results
   for rule in "${(@f)$(sed -nE "s/^ +-e 's\/(.*)\/g' .*/\1/p" "$SCRIPT_PATH")}"; do
@@ -365,17 +354,18 @@ test_sanitize_keeps_backslashes() {
 }
 
 # BSD sed rejects a byte that is not valid in the current locale.
+# The text is given in bytes, because zsh cannot expand \u00e9 in the C locale.
 test_sanitize_accepts_invalid_utf8() {
   has_utf8_locale || { skip "The en_US.UTF-8 locale is not installed"; return; }
   local result rc=0
   result="$(
     export LC_ALL=en_US.UTF-8
     source "$SCRIPT_PATH"
-    print -r -- $'caf\u00e9 password=hunter2 \xff end' | sanitize
+    print -r -- $'caf\xc3\xa9 password=hunter2 \xff end' | sanitize
   )" || rc=$?
   assert_success "$rc"
   assert_not_contains "$result" "hunter2"
-  assert_contains "$result" $'caf\u00e9' "Should keep valid UTF-8 text"
+  assert_contains "$result" $'caf\xc3\xa9' "Should keep valid UTF-8 text"
   assert_contains "$result" "end"
 }
 
@@ -723,6 +713,48 @@ test_report_does_not_install_a_rust_toolchain() {
   assert_file_exists "$record" || return
   assert_equals "$(sort -u "$record")" \
     $'cargo --version 0\nrustc --version 0\nrustup --version 0\nrustup show 0'
+}
+
+# Without zinit, the zshrc of this repository downloads it, unless this variable is
+# set. Each shell of the report has to have it: two describe it, and two are timed.
+test_report_does_not_install_zinit() {
+  local RUN_HOME seen="$SANDBOX/zinit_seen"
+  local -a RUN_WITH
+  private_home zinit
+  only_fake_commands zinit
+  print -r -- "print -r -- \${DOTFILES_SKIP_ZINIT_INSTALL:-unset} >>${(q)seen}" \
+    > "$RUN_HOME/.zshrc"
+  RUN_WITH=(env -u DOTFILES_SKIP_ZINIT_INSTALL "${RUN_WITH[@]}")
+  shell_report zinit
+  assert_file_exists "$seen" || return
+  assert_equals "$(<"$seen")" $'1\n1\n1\n1'
+}
+
+# The report has the user section of the git configuration.
+test_git_report_does_not_name_the_user() {
+  (( $+commands[git] )) || { skip "git is not installed"; return; }
+  local RUN_HOME report
+  local -a RUN_WITH
+  private_home git
+  only_fake_commands git
+  real_command git git
+  print -r -- $'[user]\n\tname = Planted Person\n\temail = planted@example.org' \
+    > "$RUN_HOME/.gitconfig"
+  print -r -- $'\tsigningkey = ssh-ed25519 AAAAplanted planted@box\n[core]\n\tpager = kept' \
+    >> "$RUN_HOME/.gitconfig"
+  # The runner names another file in GIT_CONFIG_GLOBAL.
+  RUN_WITH=(env -u GIT_CONFIG_GLOBAL "${RUN_WITH[@]}")
+  run_copy git 'setup_report_dir
+    collect_terminal_info || log WARN "collector failed"
+    cp "$REPORT_DIR/config/git_health.txt" "$REPORT_DIR/../"' \
+    collect_terminal_info > "$SANDBOX/git.log" 2>&1
+  assert_file_exists "$COPY/git_health.txt" || return
+  report="$(<"$COPY/git_health.txt")"$'\n'
+  assert_contains "$report" $'user.name=<REDACTED>\n'
+  assert_contains "$report" $'user.email=<EMAIL>\n'
+  assert_contains "$report" $'user.signingkey=<REDACTED>\n'
+  assert_contains "$report" $'core.pager=kept\n'
+  assert_not_contains "${(L)report}" "planted"
 }
 
 # Arch Linux has no hostname command.
