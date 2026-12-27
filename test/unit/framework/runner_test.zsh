@@ -409,6 +409,14 @@ check "shows a failure that comes before many passing checks" says "THE REASON"
 check "with its case" says "the broken case"
 check "and the compared values" says "Expected 'want' but got 'got'"
 
+# The runner shows the indented lines that follow a failed check. A value of several lines
+# has to be indented as well, or a log of CI ends in the middle of what was compared.
+add_test unit/early_test.zsh 'test_case "the broken case"' \
+  "assert_equals \$'one\\ntwo' \$'one\\nthree\\nfour' 'THE REASON'" "${passes[@]}"
+run_runner -- unit/early
+check "and every line of a value that has several" says \
+  $'THE REASON\n    Expected \'one\n    three\n    four\' but got \'one\n    two\''
+
 add_test unit/bare_test.zsh 'for i in {1..25}; do print "line $i"; done' 'exit 1'
 run_runner -- unit/bare
 check "shows the end of the output when no check failed" says "line 25"
@@ -522,7 +530,7 @@ add_test unit/a_test.zsh "for name in $names; do" \
 run_runner "${outside[@]}" TMUX_TMPDIR=/x -- unit/a_test.zsh
 check "programs, accounts and settings of the user are out of reach" exits 0
 
-passed_on=(USER=somebody LOGNAME=somebody SHELL=/bin/x TMPDIR="$WORK" LANG=C LC_ALL=C LC_CTYPE=C
+passed_on=(USER=somebody LOGNAME=somebody SHELL=/bin/x TMPDIR="$WORK" LANG=C LC_CTYPE=C
   CI=true CI_MODE=1 GITHUB_ACTIONS=true REQUIRE_NVIM_PLUGINS=1 NETWORK_TESTS=1 https_proxy=http://x)
 add_test unit/a_test.zsh "for setting in ${(j: :)${(@q)passed_on}}; do" \
   '  assert_equals "${setting%%=*}=$(printenv "${setting%%=*}")" "$setting"' 'done' true
@@ -535,6 +543,19 @@ add_test unit/a_test.zsh "for name in $names; do" \
   '  printenv "$name" >/dev/null && fail "$name is set"' 'done' true
 run_runner -- unit/a_test.zsh
 check "and what is not set stays unset" exits 0
+
+# sort, comm and the (o) of zsh follow the collation of the locale, and glibc, macOS and the
+# Rust coreutils of Ubuntu each order the same lines differently. A test compares such output
+# with a fixed text, so it gets the order of bytes. LC_ALL would overrule that.
+add_test unit/a_test.zsh \
+  'assert_equals "${LC_ALL-unset} $LC_CTYPE $LC_COLLATE" "unset en_US.UTF-8 C"' \
+  'assert_equals "$(print -l "a show" "a --version" B | sort | tr "\n" ,)" "B,a --version,a show,"' \
+  'words=(b A "a b" a-c); assert_equals "${(j:,:)${(@o)words}}" "A,a b,a-c,b"'
+run_runner LC_ALL=en_US.UTF-8 LC_CTYPE=C -- unit/a_test.zsh
+check "tests sort by bytes, and LC_ALL only sets the character set" exits 0
+add_test unit/a_test.zsh 'assert_equals "${LC_ALL-unset} ${LC_CTYPE-unset} $LC_COLLATE" "unset unset C"'
+run_runner -- unit/a_test.zsh
+check "without a locale they sort by bytes too" exits 0
 
 # zshrc clones the plugins that it misses, so tests get the installed ones or no zinit.
 add_test unit/a_test.zsh 'print -r -- "zinit: ${ZINIT_HOME-unset} $DOTFILES_SKIP_ZINIT_INSTALL"' \

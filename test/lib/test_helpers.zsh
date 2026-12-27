@@ -28,6 +28,14 @@ if (( ! ${+__TEST_SUBSHELL} )); then
   { [[ -d "$TEST_TMP_DIR" ]] || mkdir -p "$TEST_TMP_DIR" } && cd "$TEST_TMP_DIR" || exit 1
 fi
 
+# Sort by bytes, as under the runner: the collation of a locale differs between systems, and
+# tests compare sorted output with fixed text. LC_ALL would overrule LC_COLLATE.
+if [[ -n "${LC_ALL:-}" ]]; then
+  export LC_CTYPE="$LC_ALL"
+  unset LC_ALL
+fi
+export LC_COLLATE=C
+
 # Keep every tmux command of a test, and of the code it runs, away from the live server:
 # plain tmux gets there through $TMUX, and through /tmp when $TMUX_TMPDIR is gone.
 # See test/lib/guard/tmux. Once set, TMUX_GUARD_LIVE stays: a server that $TMUX names
@@ -104,10 +112,10 @@ pass() {
   return 0
 }
 
-# Record a failure. The message is printed as it is, followed by the line of
-# the test file that failed.
+# Record a failure. The message is printed with its later lines indented, followed by the
+# line of the test file that failed.
 fail() {
-  local frame location=""
+  local frame location="" newline=$'\n'
   # The first caller outside this directory is the test itself.
   for frame in "${funcfiletrace[@]}"; do
     [[ "$frame" == */lib/(test_helpers|framework).zsh:* ]] && continue
@@ -116,7 +124,8 @@ fail() {
   done
 
   echo -en "  ${RED}✗ FAILED${NC}: "
-  print -r -- "${1:-Test failed}"
+  # Later lines are indented like the location: those are the lines that the runner shows.
+  print -r -- "${${1:-Test failed}//$newline/$newline    }"
   [[ -n "$location" ]] && print -r -- "    at ${location#$DOTFILES_DIR/}"
   : $((FAILED++)) # Use : to avoid set -e failure when FAILED=0
   return 1
@@ -224,7 +233,7 @@ sandbox_theme() {
 # Usage: _assertion_failed <message> <detail>
 _assertion_failed() {
   local newline=$'\n'
-  fail "${1:+$1$newline    }$2"
+  fail "${1:+$1$newline}$2"
 }
 
 # Print the first 300 characters of a value.
@@ -317,7 +326,7 @@ assert_contains() {
   if [[ -z "$2" ]]; then
     _assertion_failed "${3:-}" "The text to look for is empty"
   elif [[ "$1" != *"$2"* ]]; then
-    _assertion_failed "${3:-}" "expected to contain: $2"$'\n'"    actual: $(_excerpt "$1")"
+    _assertion_failed "${3:-}" "expected to contain: $2"$'\n'"actual: $(_excerpt "$1")"
   fi
 }
 
@@ -325,7 +334,7 @@ assert_not_contains() {
   if [[ -z "$2" ]]; then
     _assertion_failed "${3:-}" "The text to look for is empty"
   elif [[ "$1" == *"$2"* ]]; then
-    _assertion_failed "${3:-}" "expected not to contain: $2"$'\n'"    actual: $(_excerpt "$1")"
+    _assertion_failed "${3:-}" "expected not to contain: $2"$'\n'"actual: $(_excerpt "$1")"
   fi
 }
 

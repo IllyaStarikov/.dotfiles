@@ -449,8 +449,8 @@ time_limit() {
 # one machine and fail on another. test/README.md lists what tests may rely on.
 # Usage: test_environment <directory of the test>
 test_environment() {
-  local dir="$1" home="$1/home" name
-  local -a passed_on=(USER LOGNAME SHELL TMPDIR LANG LC_ALL LC_CTYPE CI CI_MODE GITHUB_ACTIONS
+  local dir="$1" home="$1/home" name ctype=""
+  local -a passed_on=(USER LOGNAME SHELL TMPDIR LANG CI CI_MODE GITHUB_ACTIONS
     REQUIRE_NVIM_PLUGINS NETWORK_TESTS)
   # Plugins are downloaded through the proxy of the network. Its address can hold a password.
   [[ "${NETWORK_TESTS:-0}" == 1 ]] && passed_on+=(http_proxy https_proxy no_proxy)
@@ -460,6 +460,15 @@ test_environment() {
   for name in "${passed_on[@]}"; do
     [[ "${parameters[$name]:-}" == *export* ]] && reply+=("$name=${(P)name}")
   done
+
+  # sort, comm and the (o) of zsh follow the collation of the locale, which glibc, macOS and
+  # the Rust coreutils each implement differently. Tests compare such output with fixed text,
+  # so they sort by bytes. LC_ALL would overrule that: it only names the character set here.
+  for name in LC_CTYPE LC_ALL; do
+    [[ "${parameters[$name]:-}" == *export* && -n "${(P)name}" ]] && ctype="${(P)name}"
+  done
+  [[ -n "$ctype" ]] && reply+=(LC_CTYPE="$ctype")
+  reply+=(LC_COLLATE=C)
 
   # Without tmux the guard would make it look installed.
   whence -p tmux >/dev/null && reply+=(PATH="$GUARD_DIR:$PATH") || reply+=(PATH="$PATH")

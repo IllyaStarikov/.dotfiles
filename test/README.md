@@ -110,7 +110,9 @@ mistake. It also gets a home of its own, so that it cannot reach the real one wh
 | `TEST_STAND_IN` | The program behind every `stand_in`, one copy for all tests of a run |
 | `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | A test identity |
 | `VERBOSE`, `DEBUG` | `1` with `-v` or `-d`, otherwise `0` |
-| `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE` | As in your shell |
+| `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG` | As in your shell |
+| `LC_CTYPE` | As in your shell, or its `LC_ALL` if that is set; `LC_ALL` itself is not set |
+| `LC_COLLATE` | `C`: `sort`, `comm` and `(o)` order by bytes on every system |
 | `CI`, `CI_MODE`, `GITHUB_ACTIONS`, `REQUIRE_NVIM_PLUGINS`, `NETWORK_TESTS` | As in your shell |
 
 `$XDG_CONFIG_HOME/nvim` holds links to the files in `src/neovim` and a copy of
