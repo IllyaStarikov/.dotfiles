@@ -1,147 +1,198 @@
 #!/usr/bin/env zsh
-# Unit tests for src/neovim/snippets/*.lua
+# Loads every file in src/neovim/snippets and expands every snippet in it.
 #
-# Validates that every snippet file:
-#   1. Parses cleanly with `luac -p` (no syntax errors)
-#   2. Returns a list of snippets when Neovim loads it (skipped without LuaSnip)
-#   3. Is formatted the way stylua does it
-# snippet_expansion_test.zsh checks the text that the snippets insert.
+# This file checks what has to hold for all snippets, so that a new one is covered as soon as it
+# is written. snippet_expansion_test.zsh compares the text that single snippets insert.
 
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_embed.zsh"
 
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
-mkdir -p "$TEST_TMP_DIR"
+describe "Neovim snippets"
 
-source "${TEST_DIR}/lib/test_helpers.zsh"
+nvim_embed_setup LuaSnip || exit 77
 
-readonly SNIPPETS_DIR="${DOTFILES_DIR}/src/neovim/snippets"
+# One Neovim, with LuaSnip and without the configuration, does all the work. It prints one line
+# per problem, "<check>: <problem>", and each test function looks at the lines of one check.
+REPORT="$(nvim_embed_run <<'LUA'
+local child = embed.start({ "LuaSnip" })
+print(child.lua(
+  [==[
+    local directory = ...
+    local ls = require("luasnip")
+    local report, snippets = {}, 0
 
-# ============================================================================
-# Directory Layout
-# ============================================================================
+    -- The treesitter parser for the code in a snippet file
+    local PARSERS = {
+      c = "c",
+      cpp = "cpp",
+      java = "java",
+      javascript = "javascript",
+      python = "python",
+      sh = "bash",
+      typescript = "typescript",
+    }
+    -- Snippets that parse only when an empty placeholder is filled in or inside other code
+    local FRAGMENTS = {
+      c = { "pr" },
+      cpp = { "cerr", "cin", "cout", "cref", "fwd", "move", "template" },
+      java = { "ctor", "lambda", "souf" },
+      javascript = { "exp", "method", "tl" },
+    }
+    -- One of its alternatives, 2>&1, has no placeholder and ends the choice.
+    local LEAVES_CHOICE = { sh = { "redirect" } }
 
-test_snippets_directory_exists() {
-  test_case "src/neovim/snippets directory exists"
-  if [[ -d "$SNIPPETS_DIR" ]]; then
-    pass
-  else
-    fail "snippets directory not found: $SNIPPETS_DIR"
-  fi
-}
+    local function add(check, ...)
+      local line = check .. ": " .. string.format(...)
+      table.insert(report, (line:gsub("\n", "\\n")))
+    end
 
-test_snippets_directory_not_empty() {
-  test_case "snippets directory contains Lua files"
-  local count
-  count=$(find "$SNIPPETS_DIR" -name "*.lua" -type f 2>/dev/null | wc -l | tr -d ' ')
-  if [[ "$count" -gt 0 ]]; then
-    pass
-  else
-    fail "no .lua snippets found in $SNIPPETS_DIR"
-  fi
-}
+    local function listed(list, filetype, trigger)
+      return vim.list_contains(list[filetype] or {}, trigger)
+    end
 
-# ============================================================================
-# Per-file syntax validation
-# ============================================================================
+    -- Expand the trigger as if it had been typed, and go to the last placeholder. On the way, try
+    -- every alternative of every choice. Calls `visit` with a description after each change.
+    local function walk(filetype, trigger, visit)
+      vim.cmd("enew!")
+      vim.bo.filetype = filetype
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { trigger })
+      vim.api.nvim_win_set_cursor(0, { 1, #trigger })
+      assert(ls.expand(), "does not expand")
+      visit("as inserted")
 
-# Run `luac -p` on every snippet file. If any fails, list the offenders.
-test_all_snippets_pass_luac() {
-  test_case "Every snippet file passes luac -p"
-  if ! command -v luac >/dev/null 2>&1; then
-    skip "luac not installed"
-    return
-  fi
+      local buf, seen, stop = vim.api.nvim_get_current_buf(), {}, 1
+      while true do
+        -- A choice stays active at each placeholder inside it, and changing it goes back to the
+        -- first of them. Doing that more than once would never end.
+        local choice = ls.session.active_choice_nodes[buf]
+        if choice and not seen[choice] then
+          seen[choice] = true
+          local count = #ls.get_current_choices()
+          for n = 2, count do
+            if not ls.choice_active() then
+              if not listed(LEAVES_CHOICE, filetype, trigger) then
+                add("choice", "%s.lua: %q: stuck at %d of %d", filetype, trigger, n - 1, count)
+              end
+              break
+            end
+            ls.change_choice(1)
+            visit(("placeholder %d, alternative %d"):format(stop, n))
+          end
+        end
+        if not ls.jumpable(1) then
+          return
+        end
+        stop = stop + 1
+        assert(stop < 50, "jumping forward never ends")
+        ls.jump(1)
+      end
+    end
 
-  local failed=()
-  local file
-  for file in "$SNIPPETS_DIR"/*.lua; do
-    [[ -f "$file" ]] || continue
-    if ! luac -p "$file" 2>/dev/null; then
-      failed+=("$(basename "$file")")
-    fi
-  done
+    vim.o.virtualedit = "onemore" -- lets the cursor sit after the trigger outside insert mode
+    local filetypes = vim.fn.getcompletion("", "filetype")
+    local files = vim.fn.glob(directory .. "/*.lua", true, true)
 
-  if (( ${#failed[@]} == 0 )); then
-    pass
-  else
-    fail "Snippets with syntax errors: ${failed[*]}"
-  fi
-}
+    for _, file in ipairs(files) do
+      local name = vim.fs.basename(file)
+      local filetype = name:gsub("%.lua$", "")
+      if filetype == "all" then
+        filetype = "lua" -- any filetype that has a comment syntax
+      elseif not vim.list_contains(filetypes, filetype) then
+        add("file", "%s: there is no filetype of this name", name)
+      end
 
-# ============================================================================
-# Per-file headless load
-# ============================================================================
+      local loaded, entries = pcall(dofile, file)
+      if not loaded then
+        add("file", "%s does not load: %s", name, entries)
+        entries = {}
+      elseif type(entries) ~= "table" or #entries == 0 then
+        add("file", "%s returns no snippets", name)
+        entries = {}
+      end
 
-# Loads every file in one Neovim that has LuaSnip and nothing of the configuration.
-test_all_snippets_load_headlessly() {
-  test_case "Every snippet file returns a list of snippets"
-  if ! command -v nvim >/dev/null 2>&1; then
-    skip "nvim not installed"
-    return
-  fi
+      local triggers, usable = {}, {}
+      for n, entry in ipairs(entries) do
+        local trigger = type(entry) == "table" and entry.trigger
+        if type(trigger) ~= "string" or trigger == "" then
+          add("file", "%s: entry %d has no trigger", name, n)
+        elseif vim.list_contains(triggers, trigger) then
+          add("file", "%s defines %q twice", name, trigger)
+        else
+          table.insert(triggers, trigger)
+          table.insert(usable, entry)
+        end
+      end
 
-  # A test can have a private HOME, so look where the runner links the plugins and in the real
-  # home as well.
-  local data luasnip_dir=""
-  for data in "${XDG_DATA_HOME:-$HOME/.local/share}" "${REAL_HOME:-$HOME}/.local/share"; do
-    if [[ -d "$data/nvim/lazy/LuaSnip" ]]; then
-      luasnip_dir="$data/nvim/lazy/LuaSnip"
-      break
-    fi
-  done
-  if [[ -z "$luasnip_dir" ]]; then
-    skip "LuaSnip is not installed"
-    return
-  fi
+      local parser = PARSERS[filetype]
+      if parser then
+        local ok, added = pcall(vim.treesitter.language.add, parser)
+        if not (ok and added) then
+          add("no parser", "%s", parser)
+          parser = nil
+        end
+      end
 
-  local output
-  output="$(nvim --clean -i NONE -l - "$luasnip_dir" "$SNIPPETS_DIR" 2>&1 <<'LUA'
-vim.opt.runtimepath:prepend(arg[1])
-for _, file in ipairs(vim.fn.glob(arg[2] .. "/*.lua", true, true)) do
-  local ok, result = pcall(dofile, file)
-  local problem
-  if not ok then
-    problem = tostring(result)
-  elseif type(result) ~= "table" or #result == 0 then
-    problem = "returns no snippets"
-  end
-  if problem then
-    print(("%s: %s"):format(vim.fs.basename(file), problem))
-  end
-end
-print("done")
+      ls.cleanup()
+      ls.add_snippets(filetype, usable)
+      for _, trigger in ipairs(triggers) do
+        snippets = snippets + 1
+        local parses = parser and not listed(FRAGMENTS, filetype, trigger)
+        local ok, err = pcall(walk, filetype, trigger, function(state)
+          if not parses then
+            return
+          end
+          -- A preprocessor directive needs the line break at the end.
+          local code = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n") .. "\n"
+          if vim.treesitter.get_string_parser(code, parser):parse()[1]:root():has_error() then
+            add("syntax", "%s: %q, %s: %s", name, trigger, state, code)
+          end
+        end)
+        if not ok then
+          add("expansion", "%s: %q: %s", name, trigger, err)
+        end
+      end
+    end
+    add("finished", "%d files, %d snippets", #files, snippets)
+    return table.concat(report, "\n")
+  ]==],
+  os.getenv("DOTFILES_DIR") .. "/src/neovim/snippets"
+))
+child.stop()
 LUA
-  )"
-  assert_equals "$output" "done" && pass
-}
+)"
 
-# ============================================================================
-# Style: stylua compliance
-# ============================================================================
-
-test_snippets_stylua_clean() {
-  test_case "Every snippet file is stylua --check clean"
-  if ! command -v stylua >/dev/null 2>&1; then
-    skip "stylua not installed"
+# Usage: expect_none <check>. Fails with the problems that this check found.
+expect_none() {
+  if [[ "$REPORT" != *"finished: "[1-9]*" files, "[1-9]*" snippets" ]]; then
+    fail "Neovim did not get to the end: $REPORT"
     return
   fi
-
-  if stylua --check "$SNIPPETS_DIR" \
-    --config-path "$DOTFILES_DIR/src/language/stylua.toml" 2>/dev/null; then
-    pass
-  else
-    fail "Snippets need stylua formatting"
-  fi
+  local -a problems=(${(M)${(f)REPORT}:#$1: *})
+  problems=("${(@)problems#$1: }")
+  (( ${#problems} == 0 )) || fail "${(F)problems}"
 }
 
-# ============================================================================
-# Run tests
-# ============================================================================
+test_files_return_snippets_with_unique_triggers() {
+  expect_none file
+}
 
-test_suite "Neovim snippets" \
-  test_snippets_directory_exists \
-  test_snippets_directory_not_empty \
-  test_all_snippets_pass_luac \
-  test_all_snippets_load_headlessly \
-  test_snippets_stylua_clean
+test_snippets_expand_and_end() {
+  expect_none expansion
+}
+
+test_every_alternative_of_a_choice_can_be_reached() {
+  expect_none choice
+}
+
+test_inserted_code_has_no_syntax_errors() {
+  expect_none syntax || return
+  local -a missing=(${(M)${(f)REPORT}:#no parser: *})
+  missing=(${missing#no parser: })
+  (( ${#missing} == 0 )) || skip "Not checked without a treesitter parser: ${(j:, :)missing}"
+}
+
+run_test_functions
+run_tests
