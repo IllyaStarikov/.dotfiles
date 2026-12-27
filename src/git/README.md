@@ -113,8 +113,8 @@ packs, which slows lookups. It has no effect on a push.
 ## Common Issues
 
 **Gitleaks blocking commits**: False positive? Add a `gitleaks:allow` comment to the line. This
-repo's `.gitleaks.toml` exempts no path or pattern on purpose, and its `.gitleaksignore` is only for
-findings in old commits.
+repo's `.gitleaks.toml` exempts no path on purpose, and its `.gitleaksignore` is only for findings
+in old commits.
 
 **"gitleaks is not installed"**: Without gitleaks every commit is refused. On macOS run
 `brew install gitleaks`. On Linux run `src/setup/install.sh`, or take 8.19 or newer from the

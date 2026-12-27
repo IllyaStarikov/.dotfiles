@@ -247,7 +247,7 @@ test_scan_result_decides_whether_the_commit_is_made() {
   STUB=leaks PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
   assert_failure $RC "$OUT"
   assert_contains "$OUT" "secrets detected"
-  # .gitleaks.toml exempts nothing on purpose, and .gitleaksignore is for old commits.
+  # .gitleaks.toml exempts no path on purpose, and .gitleaksignore is for old commits.
   assert_equals "$(print -r -- "$OUT" | sed -n 's/^[0-9]\. //p')" \
     "Add a 'gitleaks:allow' comment to the line
 Use 'git commit --no-verify' to skip this check (NOT RECOMMENDED)"
