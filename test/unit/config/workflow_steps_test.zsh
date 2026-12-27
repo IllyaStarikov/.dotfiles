@@ -40,12 +40,12 @@ test_verify_setup_accepts_only_links_to_the_checkout() {
 
 test_bootstrap_job_starts_from_a_bare_system() {
   local tool json="$(github_json workflows/e2e.yml)"
+  local -a tools=(zsh git tmux rg nvim starship lazygit gitleaks)
   assert_match "$(jq -r '.jobs.bootstrap.container' "$json")" '^ubuntu:[0-9.]+$'
 
   new_runner
   fake apt-get
-  for tool in zsh git tmux rg nvim; do fake $tool 'exec "'"$BOX"'/tools/git" "$@"'; done
-  fake tmux
+  for tool in "${tools[@]:#git}"; do fake $tool; done
   run_job e2e bootstrap Linux
   assert_equals "$RC" 0 "$OUT"
   # What bootstrap.sh has to install itself must not be there before, nor the sudo that it and
@@ -53,9 +53,14 @@ test_bootstrap_job_starts_from_a_bare_system() {
   assert_equals "$(grep '^apt-get install' "$CALLS")" "apt-get install -y git ca-certificates"
   assert_contains "$(<"$CALLS")" "bootstrap.sh --core"
 
-  rm "$BOX/bin/nvim"
-  run_job e2e bootstrap Linux
-  assert_not_equals "$RC" 0 "without nvim"
+  # install.sh ends with 0 when a download fails, so the job has to miss each tool itself. The
+  # checkout needs git before that.
+  for tool in "${tools[@]:#git}"; do
+    fake $tool 'exit 1'
+    run_step e2e bootstrap "verify that the installed tools run"
+    assert_not_equals "$RC" 0 "$tool does not run"
+    fake $tool
+  done
 }
 
 test_e2e_summary_follows_every_job() {
@@ -119,6 +124,7 @@ test_downloaded_tools_are_pinned_and_verified() {
   # The last column is the path of the program in the archive.
   for workflow job tool program in \
     security scan gitleaks gitleaks \
+    lint shell shfmt shfmt \
     lint lua stylua stylua \
     lint toml taplo taplo \
     lint workflows actionlint actionlint \

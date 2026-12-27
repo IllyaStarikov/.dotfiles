@@ -27,7 +27,7 @@ create_lint_runner() {
   print 'return {}' >"$WORKSPACE/src/neovim/init.lua"
   print '#!/bin/sh' >"$WORKSPACE/src/scripts/tool"
   commit
-  for command in sudo pip npm curl sha256sum unzip gzip tar python luac stylua ruff taplo \
+  for command in sudo pip npm curl sha256sum unzip gzip tar python shfmt luac stylua ruff taplo \
     markdownlint actionlint shellcheck; do
     fake $command
   done
@@ -46,6 +46,7 @@ test_every_lint_job_fails_on_a_defect() {
   local -a defects=(
     shell "a zsh script" 'print "if true; then" >"$WORKSPACE/src/zsh/zshrc"'
     shell "a bash script" 'print "#!/bin/bash\nif true; then" >"$WORKSPACE/src/scripts/x"'
+    shell "a script that shfmt cannot read" 'fake shfmt "exit 1"'
     lua "a syntax error" 'fake luac "exit 1"'
     lua "a badly formatted file" 'fake stylua "exit 1"'
     python "a finding" 'fake ruff "[ \$1 != check ]"'
@@ -104,6 +105,25 @@ test_all_markdown_files_are_linted_but_the_broken_sample() {
   assert_contains "$(<"$CALLS")" ".github/README.md"
   assert_contains "$(<"$CALLS")" "test/fixtures/README.md"
   assert_not_contains "$(<"$CALLS")" "test/fixtures/sample.md"
+}
+
+# With -f, shfmt picks the shell scripts among the files.
+test_shfmt_reads_all_shell_scripts_but_the_samples() {
+  local -a calls
+  new_lint_runner
+  print '#!/bin/sh' | tee "$WORKSPACE"/{test/fixtures/sample.sh,"src/setup/two words.sh"} \
+    >/dev/null
+  commit
+  fake shfmt 'case "$1" in
+  -f=0) shift; for file; do case "$file" in *.sh | *.zsh) printf "%s\0" "$file" ;; esac; done ;;
+esac'
+  run_job lint shell Linux
+  assert_equals "$RC" 0 "$OUT"
+  calls=("${(@f)$(grep '^shfmt ' "$CALLS")}")
+  assert_equals "${#calls}" 2 "shfmt -f and shfmt: ${(j:; :)calls}"
+  assert_contains "$calls[1]" "src/scripts/tool"
+  assert_equals "$calls[2]" "shfmt src/setup/bootstrap.sh src/setup/install.sh \
+src/setup/two words.sh test/lib/check_shell_syntax.zsh test/runner.zsh"
 }
 
 test_all_lua_files_are_linted_but_the_broken_sample() {

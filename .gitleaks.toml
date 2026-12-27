@@ -15,11 +15,13 @@ useDefault = true
 [[rules]]
 id = "dotfiles-assigned-key"
 description = "Key, token or password that is assigned to a name"
-# The only group is the value, because the first one is what --redact hides.
-regex = '''(?i)(?:(?:api|access|secret)[_\-\s]?key|secret|password|passwd|token|bearer|auth)['"\s]*[:=]['"\s]*([\w.\-]{20,})'''
+# The only group is the value, because the first one is what --redact hides. In small letters, _key
+# is also the end of names such as cache_key and primary_key.
+regex = '''(?i)(?:(?:api|access|secret)[_\-\s]?key|(?-i:_KEY)|secret|password|passwd|token|bearer|auth)['"\s]*[:=]['"\s]*([\w.\-]{20,})'''
 entropy = 3.0
 
 # Letters without a digit are a name in the code or a placeholder, such as config.service.api_token.
+# So are letters before 1234567890, such as fake-key-1234567890.
 # gitleaks before 8.21, which the pre-commit hook accepts, ignores the newer [[rules.allowlists]].
 [rules.allowlist]
-regexes = ['''^[a-zA-Z_.\-]+$''']
+regexes = ['''^[a-zA-Z_.\-]+(?:1234567890)?$''']

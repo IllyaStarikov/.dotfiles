@@ -193,6 +193,10 @@ jobs:
           tmux -V
           rg --version
           nvim --version
+          # install.sh goes on when a download fails, or when its checksum is wrong.
+          starship --version
+          lazygit --version
+          gitleaks git --help >/dev/null
 
   test-summary:
     name: test result summary

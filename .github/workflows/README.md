@@ -45,8 +45,9 @@ Behaviour to keep in mind with the current majors (all run on Node 24):
 - `actions/checkout` v6+ stores persisted credentials under `$RUNNER_TEMP`, not in
   `.git/config`; v7 refuses fork-PR checkouts under `pull_request_target`/`workflow_run`
   unless `allow-unsafe-pr-checkout` is set.
-- `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after
-  the assets upload; with `generate_release_notes: true` a rerun replaces the notes.
+- `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after the
+  assets upload. A prerelease is published at once, before its files are there. With
+  `generate_release_notes: true` a rerun replaces the notes.
 
 ## Tokens and Input
 
@@ -103,8 +104,8 @@ of them are skipped on Linux.
 formatters and the terminals installed. `performance/performance_test.zsh` runs nowhere: its limits
 are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails when any
 other test file is in no job, or when one that needs the plugins is in no job that has them.
-`smoke/code_quality_test.zsh` skips StyLua, ruff and taplo here, because `lint.yml` runs them in
-pinned versions. Its check that shfmt can read the scripts runs only on a real machine.
+`smoke/code_quality_test.zsh` skips StyLua, shfmt, ruff and taplo here, because `lint.yml` runs them
+in pinned versions.
 
 Checks that need a program which no job has run only on a real machine. The summary at the end of
 each run lists what it skipped. The largest groups:
@@ -117,7 +118,8 @@ each run lists what it skipped. The largest groups:
 
 One job for each kind of file, and every job is blocking:
 
-- the syntax of all shell scripts, each with its own shell (`test/lib/check_shell_syntax.zsh`)
+- the syntax of all shell scripts, each with its own shell (`test/lib/check_shell_syntax.zsh`), and
+  that shfmt can read them, because fixy formats them with it
 - the syntax of all Lua files, and their formatting with StyLua
 - ruff for Python, and the tests of cortex
 - taplo for TOML, markdownlint for Markdown, and a parser for YAML and JSON
@@ -145,8 +147,9 @@ the latest release. Started by hand, the workflow tags the commit that it packed
 
 Runs `install.sh --core` in Docker images (Ubuntu, Arch) and on a macOS runner, checks the result
 and runs the unit tests there, so we catch regressions that only surface on a clean machine. The
-images also run the functional tests. `bootstrap` starts from an Ubuntu container with nothing but
-`git`, and runs as root without `sudo`; in the images a user with `sudo` runs the setup.
+images also run the functional tests; a user with `sudo` runs the setup there. `bootstrap` starts
+from an Ubuntu container with nothing but `git`, and runs as root without `sudo`. It checks that the
+installed programs start, because `install.sh` goes on when a download or its checksum fails.
 `nightly-tests` runs the stress and workflow tests on macOS with all Neovim plugins, and then the
 tests of fixy and the terminals. It is skipped on a push; start the workflow by hand to run it
 earlier. A pull request from a fork skips the images and macOS; the workflow says why.
