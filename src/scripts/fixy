@@ -73,6 +73,9 @@ DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 CONFIG_FILE="$DOTFILES/config/fixy.json"
 KEEP_SORTED_BIN="${HOME}/go/bin/keep-sorted"
 
+# ${mapfile[path]} is the content of a file, byte for byte and without a process.
+zmodload zsh/mapfile
+
 # The config file as one flat table, filled by load_config. The keys look like
 # "extensions:py:formatters". A list is stored as words separated by spaces.
 typeset -A CONFIG
@@ -496,13 +499,21 @@ is_extension_allowed() {
 }
 
 # Run an external formatter and keep what it writes to stderr.
-# Args: $@ - Command and arguments
+# Some formatters empty the file before they notice that they cannot format it.
+# The content is put back then, or the next formatter would succeed on an empty
+# file. Other changes stay, because rubocop and eslint also fail when they could
+# correct only a part of the problems.
+# Args: $1 - File path, $2... - Command and arguments
 # Sets: REPLY - The formatter's error output
 # Returns: The formatter's exit status. 127 also comes from a pyenv shim whose
 #          tool is missing in the active Python version.
 run_formatter() {
-  local rc=0
+  local file="$1" content="${mapfile[$1]:-}" rc=0
+  shift
   { REPLY=$("$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
+  if (( rc )) && [[ -n "$content" && ! -s "$file" ]]; then
+    print -rn -- "$content" > "$file"
+  fi
   return $rc
 }
 
@@ -541,7 +552,7 @@ run_formatter_with_priority() {
         sort_imports_with_ruff "$file"
       fi
       rc=0
-      run_formatter "${reply[@]}" || rc=$?
+      run_formatter "$file" "${reply[@]}" || rc=$?
       if (( rc == 0 )); then
         print_color green "✓"
         status_code=0
@@ -572,7 +583,7 @@ run_formatter_with_priority() {
     if (( ${#reply} )) && has_command "${reply[1]}"; then
       echo -n "  → Running $formatter (additional)... "
       rc=0
-      run_formatter "${reply[@]}" || rc=$?
+      run_formatter "$file" "${reply[@]}" || rc=$?
       if (( rc == 0 )); then
         print_color green "✓"
       elif (( rc == 127 )); then

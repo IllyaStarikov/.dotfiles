@@ -150,6 +150,21 @@ test_web_files_are_formatted() {
   assert_content a.json '{ "a": 1, "b": [1, 2] }\n'
 }
 
+# sqlformat comes with the Python package sqlparse. A pyenv shim for it can exist
+# without the tool.
+test_sql_is_formatted() {
+  sqlformat --version >/dev/null 2>&1 || { skip "sqlformat not installed"; return }
+  fresh_dir
+  local clean='SELECT a,\n       b\nFROM t\nWHERE x=1;\n'
+  printf 'select a,b from t where x=1;\n' >a.sql
+  fixy a.sql
+  assert_success $RC "$OUT"
+  assert_not_contains "$OUT" "trying next"
+  assert_content a.sql "$clean"
+  fixy a.sql
+  assert_content a.sql "$clean" "A second run changed a formatted file"
+}
+
 # prettier skips files that the .gitignore in the working directory matches,
 # and reports success.
 test_web_file_is_formatted_when_git_ignores_it() {
@@ -305,6 +320,36 @@ second failed on $DIR/a.sh
 second-is-broken"
 }
 
+# Some releases of sqlformat open the file for writing, then find that they cannot
+# parse it.
+test_file_emptied_by_a_failing_formatter_is_restored() {
+  fresh_dir
+  local original='#!/bin/sh\necho "caf\xe9"  \n\n\n'
+  printf '#!/bin/sh\n: >"$1"\necho first-is-broken >&2\nexit 1\n' | make_stub first
+  printf "$original" >a.sh
+  chmod 755 a.sh
+  PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
+  assert_failure $RC "$OUT"
+  assert_contains "$ERR" "first-is-broken"
+  assert_content a.sh "$original"
+  [[ -x a.sh ]] || fail "a.sh is no longer executable"
+
+  printf '#!/bin/sh\necho formatted >>"$1"\n' | make_stub second
+  PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
+  assert_success $RC "$OUT"
+  assert_content a.sh "${original}formatted\\n" "The next formatter got an empty file"
+}
+
+# rubocop and eslint exit with 1 when they corrected some problems but not all.
+test_corrections_of_a_failing_formatter_are_kept() {
+  fresh_dir
+  echo original >a.sh
+  printf '#!/bin/sh\necho corrected >"$1"\nexit 1\n' | make_stub first
+  PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
+  assert_failure $RC "$OUT"
+  assert_content a.sh 'corrected\n'
+}
+
 test_failing_additional_formatter_fails() {
   fresh_dir
   echo original >a.sh
@@ -453,6 +498,16 @@ test_config_has_no_dangling_names_or_unknown_fields() {
           ($read - keys | .[] | "\($name): no \(.)"))
   ' "$DOTFILES_DIR/config/fixy.json") || fail "jq cannot read config/fixy.json"
   assert_equals "$problems" ""
+}
+
+test_every_defined_formatter_is_used() {
+  (( $+commands[jq] )) || { skip "jq not installed"; return }
+  local unused
+  unused=$(jq -r '
+    [.extensions[] | (.formatters + (.additional // []))[]] as $used
+    | .formatters | keys - $used | .[]
+  ' "$DOTFILES_DIR/config/fixy.json") || fail "jq cannot read config/fixy.json"
+  assert_equals "$unused" "" "No extension uses these formatters"
 }
 
 # ---------------------------------------------------------------------------

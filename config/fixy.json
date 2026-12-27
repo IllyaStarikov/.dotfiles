@@ -55,11 +55,6 @@
       "format_args": "--config-path {dotfiles}/src/language/stylua.toml {file}",
       "description": "Lua formatter"
     },
-    "lua-format": {
-      "command": "lua-format",
-      "format_args": "-i --indent-width=2 {file}",
-      "description": "Lua code formatter"
-    },
     "prettier": {
       "command": "prettier",
       "format_args": "--write --ignore-path .prettierignore --tab-width 2 --print-width 100 --single-quote --trailing-comma es5 --arrow-parens always {file}",
@@ -96,8 +91,8 @@
     },
     "sqlformat": {
       "command": "sqlformat",
-      "format_args": "-r -k upper --indent_width 2 --output {file} {file}",
-      "description": "SQL formatter"
+      "format_args": "-r -k upper --indent_width 2 --in-place {file}",
+      "description": "SQL formatter (sqlparse 0.5.4 or newer)"
     },
     "pg_format": {
       "command": "pg_format",
@@ -108,11 +103,6 @@
       "command": "latexindent",
       "format_args": "-w -s {file}",
       "description": "LaTeX formatter"
-    },
-    "xmlformatter": {
-      "command": "xmlformatter",
-      "format_args": "-i 2 {file}",
-      "description": "XML formatter"
     },
     "xmllint": {
       "command": "xmllint",
@@ -265,8 +255,7 @@
     "lua": {
       "language": "Lua",
       "formatters": [
-        "stylua",
-        "lua-format"
+        "stylua"
       ]
     },
     "js": {
