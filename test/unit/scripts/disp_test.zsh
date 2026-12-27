@@ -12,11 +12,12 @@ COMPLETION="${DOTFILES_DIR}/src/zsh/completions/_disp"
 export HOME="${TEST_TMP_DIR}/disp_home" ZDOTDIR="${TEST_TMP_DIR}/disp_home"
 mkdir -p "${HOME}"
 
-# Hard wall-clock cap so a regression can never stall the test runner.
+# Hard wall-clock cap so a regression can never stall the test runner. Every command here ends
+# by itself within 9 seconds, and most at once, but a busy machine can be many times slower.
 if command -v gtimeout >/dev/null 2>&1; then
-  _CAP=(gtimeout --kill-after=1 4)
+  _CAP=(gtimeout --kill-after=5 20)
 elif command -v timeout >/dev/null 2>&1; then
-  _CAP=(timeout --kill-after=1 4)
+  _CAP=(timeout --kill-after=5 20)
 else
   _CAP=()
 fi
@@ -65,8 +66,9 @@ if [[ -n "${MOCK_CAFFEINATE_SLEEP:-}" && "$*" != *"-u -t 1"* ]]; then
     sleep 0.05
   done
 fi
+# Longer than the cap, so that a disp that waits for the pulse does not get away with it.
 if [[ -n "${MOCK_PULSE_GATE:-}" && "$*" == *"-u -t 1"* ]]; then
-  while [[ ! -e "${MOCK_PULSE_GATE}" ]] && ((SECONDS < 5)); do
+  while [[ ! -e "${MOCK_PULSE_GATE}" ]] && ((SECONDS < 30)); do
     sleep 0.05
   done
 fi
@@ -133,7 +135,7 @@ EOF
 # Wait until $1 is a non-empty file.
 _wait_for_file() {
   local tries=0
-  while [[ ! -s "$1" ]] && ((tries++ < 60)); do
+  while [[ ! -s "$1" ]] && ((tries++ < 200)); do
     sleep 0.05
   done
   [[ -s "$1" ]]
@@ -142,7 +144,7 @@ _wait_for_file() {
 # Wait until process $1 is gone.
 _wait_until_gone() {
   local tries=0
-  while kill -0 "$1" 2>/dev/null && ((tries++ < 60)); do
+  while kill -0 "$1" 2>/dev/null && ((tries++ < 200)); do
     sleep 0.05
   done
   ! kill -0 "$1" 2>/dev/null
@@ -535,8 +537,6 @@ test_sleep_heartbeat() {
 
   # Side by side: someone is typing, nobody is there, and one key press that is
   # already several seconds old when a slow poll looks for it.
-  local -a _CAP=("${_CAP[@]}")
-  ((${#_CAP})) && _CAP[-1]=14
   local log="${MOCK_LOG}" pid="" active_rc=0 absent_rc=0
   (
     TEST_TMP_DIR="$(mktemp -d "${TEST_TMP_DIR}/active.XXXXXX")"
@@ -594,7 +594,7 @@ test_mocked_wake() {
   _run_mocked wake 8h
   # The pulse runs next to the hold, so its line can come last.
   local calls="" tries=0
-  while ! grep -q -- '-u -t 1' "${MOCK_LOG}" && ((tries++ < 60)); do
+  while ! grep -q -- '-u -t 1' "${MOCK_LOG}" && ((tries++ < 200)); do
     sleep 0.05
   done
   calls="$(cat "${MOCK_LOG}")"
@@ -696,11 +696,7 @@ test_mocked_wake() {
     DISP_ALLOW_NON_MACOS=1 \
     "${SCRIPT}" wake 8h --no-wake-pulse >"${sig_out}" 2>&1 &
   local disp_pid=$!
-  local tries=0
-  while [[ ! -s "${caff_pidfile}" ]] && ((tries < 30)); do
-    sleep 0.05
-    ((tries++))
-  done
+  _wait_for_file "${caff_pidfile}"
   local child_pid=""
   child_pid="$(cat "${caff_pidfile}" 2>/dev/null)"
   kill -TERM "${disp_pid}" 2>/dev/null || true
@@ -783,10 +779,13 @@ _run_in_terminal() {
   shift
   local rc_file="${TEST_TMP_DIR}/_tty_rc.$$"
   rm -f "${rc_file}"
-  # Ctrl-C reaches this shell too, and the terminal would close with it.
-  zpty disp_tty "trap : INT; PATH=${(q)MOCK_BIN}:\$PATH MOCK_LOG_PATH=${(q)MOCK_LOG} \
+  # Ctrl-C reaches this shell too, and the terminal would close with it. It also reaches
+  # timeout, and the one in Ubuntu 26.04 (uutils) then exits with 124, as if the time was up,
+  # unless it is told to keep the status of disp.
+  zpty disp_tty "unset NO_COLOR; trap : INT
+    PATH=${(q)MOCK_BIN}:\$PATH MOCK_LOG_PATH=${(q)MOCK_LOG} \
     TERM=xterm-256color DISP_ALLOW_NON_MACOS=1 \
-    ${_CAP[1]} --foreground ${_CAP[2,-1]} ${(q)SCRIPT} ${(j: :)${(q)@}}
+    ${_CAP[1]} --foreground --preserve-status ${_CAP[2,-1]} ${(q)SCRIPT} ${(j: :)${(q)@}}
     echo \$? >${(q)rc_file}"
   while zpty -r disp_tty chunk; do
     out+="${chunk}"

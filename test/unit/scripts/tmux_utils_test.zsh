@@ -360,8 +360,12 @@ test_the_usage_text_lists_every_segment() {
   run_as "$OSTYPE" --help
   local -a listed=(${${(M)${(f)OUT}:#  [a-z]*}[@]/(#b)  ([a-z]##)*/$match[1]})
   assert_equals "$listed" "cpu memory battery clock"
+  export STUB_CPU=80 STUB_PAGE_SIZE=16384 STUB_BATTERY="'AC Power' 55%;"
   for segment in $listed; do
-    assert_not_empty "$("$TMUX_UTILS" $segment 2>/dev/null)" "$segment printed nothing"
+    run_as darwin25.0 $segment
+    assert_equals "$RC" 0 "$segment status"
+    assert_not_empty "$OUT" "$segment printed nothing"
+    assert_empty "$ERR" "$segment wrote to stderr"
   done
 }
 
