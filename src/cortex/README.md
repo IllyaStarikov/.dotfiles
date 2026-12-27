@@ -21,6 +21,9 @@ Install it into the global Python of pyenv. The `cortex` command always runs tha
 directory whose `.python-version` asks for another. Set `CORTEX_PYTHON` to the path of an
 interpreter to use a different one.
 
+On Apple Silicon, `pip install -e "$HOME/.dotfiles/src/cortex[mlx]"` installs mlx-lm as well, which
+runs the MLX models. Cortex needs version 0.26.2 of it or a newer one.
+
 ## Quick Start
 
 ```bash
@@ -46,10 +49,10 @@ cortex status
 - `model` - Set the active model and configure environment variables
 - `download` - Download models with progress tracking
 - `start/stop` - Manage model servers (MLX, Ollama). With `-b` a server runs in the background, one
-  for each provider. `stop` ends all of these, or that of one provider with `-p`, and leaves a
-  server alone that cortex did not start, such as that of the Ollama app. An MLX model whose
-  tokenizer needs its own Python code has to be started with `--trust-remote-code`, which lets the
-  repository run it
+  for each provider, and Ctrl-C ends only the wait for it. `stop` ends all of these, or that of one
+  provider with `-p`, and leaves a server alone that cortex did not start, such as that of the
+  Ollama app. An MLX model whose tokenizer needs its own Python code has to be started with
+  `--trust-remote-code`, which lets the repository run it
 - `chat` - Interactive chat with the current model, or one answer: `chat "question"`. Local models
   only
 - `logs` - View the most recent server log, or that of one provider with `-p`

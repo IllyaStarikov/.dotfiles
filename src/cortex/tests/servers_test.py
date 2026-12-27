@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import psutil
+from cortex.providers.mlx import mlx_lm_command
 
 from cortex import servers
 
@@ -40,7 +41,8 @@ class TestProcesses(unittest.TestCase):
         for provider, args, expected in (
             ("mlx", ["-m", "mlx_lm.server", "--port", "1"], True),
             ("mlx", ["-m", "mlx_lm", "server"], True),
-            ("mlx", ["-m", "mlx_lm", "chat"], False),
+            ("mlx", mlx_lm_command("server"), True),
+            ("mlx", mlx_lm_command("chat"), False),
             ("ollama", ["ollama", "serve"], True),
             ("ollama", ["ollama", "run"], False),
             ("mlx", ["ollama", "serve"], False),

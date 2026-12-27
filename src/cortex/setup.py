@@ -56,7 +56,8 @@ setup(
             "setuptools>=58.0.0",
         ],
         "mlx": [
-            "mlx-lm>=0.16.0",
+            # The first version whose chat command has --system-prompt
+            "mlx-lm>=0.26.2",
         ],
     },
     entry_points={

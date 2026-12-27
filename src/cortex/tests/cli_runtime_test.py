@@ -24,6 +24,7 @@ from click.testing import CliRunner
 from cortex.cli import cli
 from cortex.config import API_KEY_VARS, Config
 from cortex.providers import ProviderRegistry
+from cortex.providers.mlx import mlx_lm_command
 
 from cortex import cli as cli_module, servers
 from tests.fakes import (
@@ -202,7 +203,7 @@ class TestChat(RuntimeTestBase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         args = self.child_args()
-        self.assertEqual(args[:3], ["-m", "mlx_lm", "generate"])
+        self.assertEqual(args[:3], mlx_lm_command("generate")[1:])
         self.assertEqual(args[args.index("--prompt") + 1], "-")
         self.assertEqual((self.fake_dir / "stdin").read_text(), message)
         self.assertEqual(args[args.index("--max-tokens") + 1], "256")
@@ -231,7 +232,7 @@ class TestChat(RuntimeTestBase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("Type 'q' to quit", result.output)
-        self.assertEqual(self.child_args()[:3], ["-m", "mlx_lm", "chat"])
+        self.assertEqual(self.child_args()[:3], mlx_lm_command("chat")[1:])
 
     def test_local_copy_is_used_when_there_is_one(self):
         """mlx_lm gets the directory of a downloaded model, else the hub id."""
@@ -419,7 +420,7 @@ class TestServer(RuntimeTestBase):
     def test_trust_remote_code_is_opt_in(self):
         """A downloaded model may not run its own code unless asked to."""
         self.invoke("start")
-        self.assertEqual(self.child_args()[:3], ["-m", "mlx_lm", "server"])
+        self.assertEqual(self.child_args()[:3], mlx_lm_command("server")[1:])
         self.assertNotIn("--trust-remote-code", self.child_args())
 
         self.invoke("start", "--trust-remote-code")
@@ -461,7 +462,7 @@ class TestServer(RuntimeTestBase):
             self.assertEqual(result.exit_code, 1, result.output)
             self.assertIn("no such model", result.output)
             self.assertFalse(self.pid_file(provider).exists())
-            self.assertNotIn("server_status", self.saved_state())
+            self.assertFalse(self.saved_state().get("server_status"))
 
     def test_failed_start_shows_only_its_own_log_lines(self):
         """Not what an earlier run wrote to the same log."""
@@ -520,6 +521,28 @@ class TestServer(RuntimeTestBase):
         self.assertEqual(self.saved_state()["server_status"], {})
         self.assertIn("No server running", self.invoke("status").output)
         self.assertIn("No server appears to be running", self.invoke("stop").output)
+
+    def test_ctrl_c_ends_only_the_wait_for_a_background_server(self):
+        """The server runs on, and what is known of it is not that of an earlier one."""
+        old = {"model": "mlx-community/old", "port": 1, "started_at": "2020-01-01T00:00:00"}
+        self.state_dir.mkdir(parents=True)
+        state = {"server_status": {"mlx": old}}
+        (self.state_dir / "state.yaml").write_text(yaml.safe_dump(state))
+        self.linger()
+
+        with patch.object(servers, "port_open", side_effect=[False, KeyboardInterrupt]):
+            result = self.invoke("start", "-b", "-p", self.port)
+
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("keeps running", result.output)
+        self.assertIn("cortex stop -p mlx", result.output)
+        self.assertEqual(self.exported_port(), self.port)
+        self.assertEqual(self.exported("AVANTE_OPENAI_MODEL"), "default_model")
+        server = self.invoke("status").output.split("Server Status (Starting")[1]
+        self.assertRegex(server, rf"Model +{MODEL}")
+        self.assertRegex(server, rf"Port +{self.port}")
+        self.assertNotIn("2020-01-01", server)
+        self.assertIn("MLX server stopped", self.invoke("stop").output)
 
     def test_background_server_that_is_up(self):
         """An open port ends the wait."""

@@ -13,6 +13,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import aiohttp
 from cortex.providers import ModelCapability, ModelInfo
-from cortex.providers.mlx import MLXProvider, mlx_model_source
+from cortex.providers.mlx import MLXProvider, mlx_lm_command, mlx_model_source
 
 from tests.fakes import make_cm, make_response, make_session_class, stand_in
 
@@ -340,7 +341,7 @@ class TestMLXProvider(unittest.TestCase):
         result, command, _ = self._download("mlx-community/test-model")
 
         self.assertTrue(result)
-        self.assertEqual(command[:3], ["-m", "mlx_lm", "convert"])
+        self.assertEqual(command[:3], mlx_lm_command("convert")[1:])
         self.assertEqual(command[command.index("--hf-path") + 1], "mlx-community/test-model")
         # Full-precision models get quantized on download
         self.assertIn("-q", command)
@@ -447,7 +448,35 @@ class TestMLXProvider(unittest.TestCase):
         result, command, _ = self._download("org/model")
 
         self.assertTrue(result)
-        self.assertEqual(command[:3], ["-m", "mlx_lm", "convert"])
+        self.assertEqual(command[:3], mlx_lm_command("convert")[1:])
+
+    def test_mlx_lm_imports_nothing_from_the_current_directory(self):
+        """Test the command with a real interpreter, in a project that has such files."""
+        library, project = Path(self.temp_dir) / "library", Path(self.temp_dir) / "project"
+        (library / "mlx_lm").mkdir(parents=True)
+        # Without this file, an mlx_lm that is installed would come first
+        (library / "mlx_lm" / "__init__.py").touch()
+        (library / "mlx_lm" / "__main__.py").write_text("from . import cli\n")
+        (library / "mlx_lm" / "cli.py").write_text(
+            "import os, queue, sys\nprint(os.environ.get('PYTHONSAFEPATH'), sys.argv)\n"
+        )
+        (project / "mlx_lm").mkdir(parents=True)
+        # Python has not loaded any of these yet when it starts the command
+        for name in ("mlx_lm/__init__", "mlx_lm/__main__", "queue", "runpy", "types"):
+            (project / f"{name}.py").write_text(f"raise SystemExit('{name} of the project')\n")
+
+        result = subprocess.run(
+            mlx_lm_command("convert", "--help"),
+            cwd=project,
+            env={**os.environ, "PYTHONPATH": str(library), "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        # The variable is for the processes that mlx_lm starts
+        self.assertEqual(result.stdout, "1 ['mlx_lm', 'convert', '--help']\n")
 
     def test_is_model_available(self):
         """Test local model availability check."""

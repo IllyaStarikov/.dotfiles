@@ -42,7 +42,7 @@ from .providers import (
     infer_provider,
     registry,
 )
-from .providers.mlx import mlx_model_source
+from .providers.mlx import mlx_lm_command, mlx_model_source
 from .system_utils import ModelRecommender, SystemDetector
 
 # Extended commands are now integrated directly into cli.py
@@ -1266,16 +1266,9 @@ def start(ctx, model, port, background, trust_remote_code):
 
     if provider == "mlx":
         port = port or config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
-        server_cmd = [
-            sys.executable,
-            "-m",
-            "mlx_lm",
-            "server",
-            "--model",
-            _mlx_model_source(config, model_id),
-            "--port",
-            str(port),
-        ]
+        server_cmd = mlx_lm_command(
+            "server", "--model", _mlx_model_source(config, model_id), "--port", str(port)
+        )
         if trust_remote_code:
             server_cmd.append("--trust-remote-code")
 
@@ -1288,7 +1281,7 @@ def start(ctx, model, port, background, trust_remote_code):
                 return
             ctx.exit(_exit_code(returncode))
 
-        _start_in_background(config, provider, server_cmd, port)
+        _start_in_background(config, provider, model_id, server_cmd, port)
 
     else:
         port = _ollama_port(config)
@@ -1296,10 +1289,7 @@ def start(ctx, model, port, background, trust_remote_code):
         if subprocess.run(["ollama", "list"], capture_output=True, env=env).returncode == 0:
             console.print("[green]✓[/green] Ollama server is already running")
             return
-        _start_in_background(config, provider, ["ollama", "serve"], port, env)
-
-    record = {"model": model_id, "port": port, "started_at": datetime.now().isoformat()}
-    _record_server(config, provider, record)
+        _start_in_background(config, provider, model_id, ["ollama", "serve"], port, env)
 
 
 def _exit_code(returncode):
@@ -1354,7 +1344,7 @@ def _server_port(config, provider):
     return record.get("port") or config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
 
 
-def _start_in_background(config, provider, server_cmd, port, env=None):
+def _start_in_background(config, provider, model_id, server_cmd, port, env=None):
     """Start a server that outlives cortex, and fail if it exits right away."""
     name = SERVER_NAMES[provider]
     running, _ = _find_server(config, provider)
@@ -1366,6 +1356,11 @@ def _start_in_background(config, provider, server_cmd, port, env=None):
         )
     if servers.port_open(port):
         raise click.ClickException(f"port {port} is already in use")
+
+    # Before there is a PID file, so that the server is never found with the record of an
+    # earlier one, whenever cortex is interrupted
+    record = {"model": model_id, "port": port, "started_at": datetime.now().isoformat()}
+    _record_server(config, provider, record)
 
     log_file = config.state.server_log(provider)
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1381,18 +1376,28 @@ def _start_in_background(config, provider, server_cmd, port, env=None):
 
     ready = False
     deadline = time.monotonic() + START_GRACE_SECONDS
-    while not ready and time.monotonic() < deadline:
-        if process.poll() is not None:
-            pid_file.unlink(missing_ok=True)
-            with open(log_file, errors="replace") as log:
-                log.seek(log_start)
-                click.echo("".join(log.readlines()[-20:]), err=True)
-            raise click.ClickException(
-                f"{name} server exited with status {process.returncode}; log: {log_file}"
-            )
-        ready = servers.port_open(port)
-        if not ready:
-            time.sleep(0.1)
+    try:
+        while not ready and time.monotonic() < deadline:
+            if process.poll() is not None:
+                pid_file.unlink(missing_ok=True)
+                _record_server(config, provider, None)
+                with open(log_file, errors="replace") as log:
+                    log.seek(log_start)
+                    click.echo("".join(log.readlines()[-20:]), err=True)
+                raise click.ClickException(
+                    f"{name} server exited with status {process.returncode}; log: {log_file}"
+                )
+            ready = servers.port_open(port)
+            if not ready:
+                time.sleep(0.1)
+    except KeyboardInterrupt:
+        # The server has a session of its own, which a Ctrl-C does not reach
+        console.print(
+            f"\n[yellow]The {name} server (PID: {process.pid}) keeps running; "
+            f"stop it with 'cortex stop -p {provider}'.[/yellow]",
+            soft_wrap=True,
+        )
+        raise
 
     if ready:
         console.print(f"[green]✓[/green] {name} server started (PID: {process.pid})")
@@ -1594,10 +1599,7 @@ def _mlx_generate_command(config, model_id, temperature, max_tokens, system):
     Given as an argument, a prompt that starts with a dash is taken for an option, and
     mlx_lm rewrites every backslash-n in it to a newline.
     """
-    return [
-        sys.executable,
-        "-m",
-        "mlx_lm",
+    return mlx_lm_command(
         "generate",
         "--model",
         _mlx_model_source(config, model_id),
@@ -1611,7 +1613,7 @@ def _mlx_generate_command(config, model_id, temperature, max_tokens, system):
         "--verbose",
         "False",
         *_mlx_system_option(system),
-    ]
+    )
 
 
 def _mlx_system_option(system):
@@ -1751,17 +1753,14 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens):
                         click.echo(f"Error: mlx_lm exited with status {exit_code}", err=True)
                 else:
                     # Interactive mode
-                    cmd = [
-                        sys.executable,
-                        "-m",
-                        "mlx_lm",
+                    cmd = mlx_lm_command(
                         "chat",
                         "--model",
                         _mlx_model_source(config, model_id),
                         "--temp",
                         str(temperature),
                         *_mlx_system_option(system),
-                    ]
+                    )
                     if max_tokens:
                         cmd.extend(["--max-tokens", str(max_tokens)])
                     console.print("[dim]Starting interactive chat. Type 'q' to quit.[/dim]")

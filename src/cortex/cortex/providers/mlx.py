@@ -31,6 +31,15 @@ PROMPT_TAGS = ("text-generation", "image-text-to-text", "any-to-any", None)
 # Speech and music models, which mlx_lm cannot run. Not all of them have a tag.
 AUDIO_MODEL = re.compile(r"whisper|parakeet|kokoro|roformer|-(tts|asr)")
 
+# Runs mlx_lm like "python -m mlx_lm" would, except that modules in the current directory, which
+# can be any project, are not importable. That includes runpy, so the path comes first. The
+# variable does the same for the processes that mlx_lm starts; Python knows it from 3.11 on.
+MLX_LM_LAUNCHER = (
+    "import sys; sys.path = [path for path in sys.path if path]; sys.argv[0] = 'mlx_lm'; "
+    "import os, runpy; os.environ['PYTHONSAFEPATH'] = '1'; "
+    "runpy.run_module('mlx_lm', run_name='__main__')"
+)
+
 
 def mlx_models_dir(provider_config: Optional[Dict[str, Any]] = None) -> Path:
     """Return the directory that holds downloaded MLX models."""
@@ -78,7 +87,7 @@ def find_local_model(provider_config: Optional[Dict[str, Any]], model_id: str) -
 
 
 def local_model_dirs(provider_config: Optional[Dict[str, Any]]) -> Dict[str, Path]:
-    """Map the id of every complete local model to its directory."""
+    """Map the id of every complete local model that mlx_lm can run to its directory."""
     model_ids = []
     for root in (mlx_models_dir(provider_config), Path(LEGACY_MODELS_DIR).expanduser()):
         # A dot marks a download in progress
@@ -87,6 +96,7 @@ def local_model_dirs(provider_config: Optional[Dict[str, Any]]) -> Dict[str, Pat
     for repo_dir in sorted(hub_cache_dir().glob("models--mlx-community--*")):
         model_ids.append(repo_dir.name[len("models--") :].replace("--", "/", 1))
 
+    model_ids = [model_id for model_id in model_ids if not AUDIO_MODEL.search(model_id.lower())]
     found = {model_id: find_local_model(provider_config, model_id) for model_id in model_ids}
     return {model_id: model_dir for model_id, model_dir in found.items() if model_dir}
 
@@ -97,6 +107,15 @@ def mlx_model_source(provider_config: Optional[Dict[str, Any]], model_id: str) -
     Given an id, mlx_lm looks only in the HuggingFace cache and downloads what is not there.
     """
     return str(_find_downloaded(provider_config, model_id) or model_id)
+
+
+def mlx_lm_command(*args: str) -> List[str]:
+    """Return the command that runs mlx_lm with these arguments.
+
+    Not the mlx_lm command, which may belong to another Python than the one that runs cortex:
+    the shim of pyenv exists as soon as any version has the package.
+    """
+    return [sys.executable, "-c", MLX_LM_LAUNCHER, *args]
 
 
 class MLXProvider(BaseProvider):
@@ -350,8 +369,6 @@ class MLXProvider(BaseProvider):
         models = []
 
         for model_id, model_dir in local_model_dirs(self.config).items():
-            if AUDIO_MODEL.search(model_id.lower()):
-                continue
             try:
                 config = json.loads((model_dir / "config.json").read_text())
 
@@ -430,10 +447,7 @@ class MLXProvider(BaseProvider):
             if output_path.exists():
                 shutil.rmtree(output_path)
 
-            # Not the mlx_lm command, which may belong to another Python than the one that
-            # runs cortex: the shim of pyenv exists as soon as any version has the package
-            cmd = [sys.executable, "-m", "mlx_lm", "convert"]
-            cmd += ["--hf-path", model_id, "--mlx-path", str(output_path)]
+            cmd = mlx_lm_command("convert", "--hf-path", model_id, "--mlx-path", str(output_path))
             if not is_quantized:
                 cmd.append("-q")
 

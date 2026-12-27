@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import click
 import yaml
-from cortex.cli import _log_download_stats
+from cortex.cli import _log_download_stats, _record_server
 from cortex.config import Config, ConfigDefaults, StateDir
 
 SHIPPED_CONFIG = Path(__file__).resolve().parents[3] / "config" / "cortex" / "config.yaml"
@@ -347,6 +347,18 @@ KEY_WITHOUT_VALUE=
                 )
                 first, second = self._config(), self._config()
         self.assertEqual(len(saved["download_stats"]), 4)
+
+    def test_servers_started_at_the_same_time_are_both_recorded(self):
+        """Test that a start and a stop keep what another cortex saved about its server."""
+        first, second = self._config(), self._config()
+
+        _record_server(second, "ollama", {"port": 1})
+        _record_server(first, "mlx", {"port": 2})
+        saved = self._config().data["server_status"]
+        self.assertEqual(saved, {"ollama": {"port": 1}, "mlx": {"port": 2}})
+
+        _record_server(second, "ollama", None)
+        self.assertEqual(self._config().data["server_status"], {"mlx": {"port": 2}})
 
     def test_broken_state_file_is_ignored(self):
         """Test that an unreadable state file does not stop cortex."""

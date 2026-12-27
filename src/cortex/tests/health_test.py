@@ -319,6 +319,8 @@ class TestHealthMonitor(unittest.TestCase):
         self._plant(home / ".cache" / "mlx_models" / "mlx-community_a", 1000)
         self._plant(home / ".cache" / "mlx" / "mlx-community_b", 200)
         self._plant_in_hub("c", 30)
+        # Takes space too, but cortex cannot run it and does not list it
+        self._plant_in_hub("whisper-tiny", 7)
         self._plant(home / ".ollama" / "models" / "blobs", 4)
         # A second copy takes space, but is no other model
         self._plant_in_hub("a", 50000)
@@ -328,12 +330,12 @@ class TestHealthMonitor(unittest.TestCase):
             return round(disk["model_cache_gb"] * 1024**3)
 
         self.assertEqual(self._model_cache({"running": False})["mlx_models"], 3)
-        self.assertEqual(used(), 51234)
+        self.assertEqual(used(), 51241)
 
         # The configured directory can be one that is looked in anyway
         self.monitor.configure({"providers": {"mlx": {"models_dir": "~/.cache/mlx"}}})
         self.assertEqual(self._model_cache({"running": False})["mlx_models"], 3)
-        self.assertEqual(used(), 50234)
+        self.assertEqual(used(), 50241)
 
     def test_check_model_cache(self):
         """Test that models are counted, and not the directories Ollama keeps them in."""
