@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
-# Test: CLAUDE.md names files, directories and commands that exist, and its numbers of plugins,
-# themes, scripts, language configs and library files are true.
+# Test: CLAUDE.md names files and directories that exist, and its numbers of plugins, themes,
+# scripts, language configs and library files are true. src/cortex/tests/suite_test.py checks its
+# cortex commands.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -31,17 +32,6 @@ test_neovim_directories_exist() {
   assert_greater_than $#names 3 "the tree should be found"
   for name in $names; do
     assert_directory_exists "$DOTFILES_DIR/src/neovim/$name"
-  done
-}
-
-test_cortex_commands_exist() {
-  local cortex="$DOTFILES_DIR/src/scripts/cortex" name
-  local -x DOTFILES="$DOTFILES_DIR" # where the command looks for its package
-  "$cortex" --help >/dev/null 2>&1 || { skip "cortex does not run here"; return 77 }
-  local -a names=(${(f)"$(grep -oE '^cortex [a-z]+' "$PAGE" | cut -d ' ' -f 2 | sort -u)"})
-  assert_greater_than $#names 1 "the page should name commands"
-  for name in $names; do
-    "$cortex" "$name" --help >/dev/null 2>&1 || fail "cortex $name does not exist"
   done
 }
 

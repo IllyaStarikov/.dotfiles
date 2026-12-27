@@ -1,23 +1,14 @@
 #!/usr/bin/env zsh
-# Test: README.md at the top of the repository names files, options and requirements that exist,
+# Test: README.md at the top of the repository names scripts, options and requirements that exist,
 # doc/README.md lists the directories below it, and links to a heading on any page work.
 # The commands run in a sandbox, see test/lib/install_sandbox.zsh. unit/nvim/readme_keys_test.zsh
 # checks the keys.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 source "$TEST_DIR/lib/install_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 readonly README="$DOTFILES_DIR/README.md"
-
-# Print a "##" section of the page.
-section() {
-  awk -v heading="## $1" '/^## / { on = ($0 == heading) } on' "$README"
-}
-
-# Print the shell code in standard input.
-shell_code() {
-  awk '/^```/ { code = /^```bash$/; next } code'
-}
 
 # Print the long options in the input, each one once.
 options_in() {
@@ -70,7 +61,7 @@ anchors_of() {
   ' "$1"
 }
 
-# smoke/code_quality_test.zsh checks that the files exist.
+# docs_links_test.zsh checks that the files exist.
 test_links_to_headings_work() {
   [[ -e "$DOTFILES_DIR/.git" ]] || { skip "not a git checkout"; return; }
   local page link target
@@ -109,18 +100,6 @@ test_documentation_tree_is_complete() {
   assert_equals "$listed" "${(F)${(@ou)directories}}"
 }
 
-test_links_and_pictures_exist() {
-  local target
-  local -i count=0
-  grep -oE '\]\([^)]+\)' "$README" | sed -E 's/^..//; s/\)$//; s/#.*//' \
-    | while IFS= read -r target; do
-      [[ -z "$target" || "$target" == (http|https):* ]] && continue
-      count+=1
-      [[ -e "$DOTFILES_DIR/$target" ]] || fail "README.md points to $target"
-    done
-  assert_greater_than $count 10 "the page should have links"
-}
-
 # With --help after them, known options only print the help.
 test_setup_scripts_accept_the_options() {
   local line script
@@ -146,14 +125,14 @@ test_every_uninstall_option_is_listed() {
   in_sandbox zsh -f "$SB_REPO/src/setup/uninstall.sh" --help
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "--full"
-  assert_empty "$(comm -13 <(section "Uninstall / Reset" | options_in) \
+  assert_empty "$(comm -13 <(section "$README" "Uninstall / Reset" | options_in) \
     <(print -r -- "$OUT" | options_in | grep -vx -e --help))" "options that are not listed"
 }
 
 # A new Linux system has neither zsh nor jq, and install.sh needs both.
 test_linux_command_starts_without_zsh() {
   local code
-  code="$(section Install | shell_code | grep 'bootstrap\.sh')"
+  code="$(section "$README" Install | code_in bash | grep 'bootstrap\.sh')"
   assert_contains "$code" "git clone" "the command should be found" || return
   new_sandbox zsh jq
   fake id 'echo 1000'
@@ -169,7 +148,7 @@ test_linux_command_starts_without_zsh() {
 
 test_oldest_neovim_is_that_of_the_installer() {
   local oldest
-  oldest="$(section Requirements | sed -nE 's/.*Neovim ([0-9]+\.[0-9]+)\+.*/\1/p')"
+  oldest="$(section "$README" Requirements | sed -nE 's/.*Neovim ([0-9]+\.[0-9]+)\+.*/\1/p')"
   assert_not_empty "$oldest" "the page should name the oldest Neovim" || return
   new_sandbox
   fake nvim 'echo "NVIM v0.9.5"'
@@ -182,7 +161,7 @@ test_oldest_neovim_is_that_of_the_installer() {
 # versions, commands that can merge, such as checkout, stop with an error.
 test_reason_for_the_oldest_git_is_in_the_config() {
   local style
-  style="$(section Requirements \
+  style="$(section "$README" Requirements \
     | sed -nE 's/^- `git` [0-9.]+\+.*`([a-z0-9]+)` conflict style.*/\1/p')"
   assert_not_empty "$style" "the page should say what needs that git" || return
   assert_equals "$(git config -f "$DOTFILES_DIR/src/git/gitconfig" merge.conflictstyle)" "$style"
@@ -190,7 +169,7 @@ test_reason_for_the_oldest_git_is_in_the_config() {
 
 test_linux_versions_are_those_of_the_test_containers() {
   local listed tested
-  listed="$(section Requirements | awk -F ' *[|] *' '
+  listed="$(section "$README" Requirements | awk -F ' *[|] *' '
     !/^[|]/ || ++row < 3 || $2 == "macOS" { next }
     { print tolower($2), tolower($3) }' | sort)"
   tested="$(sed -nE 's/^FROM ([a-z]+):([^ ]+).*/\1 \2/p' "$DOTFILES_DIR"/test/e2e/Dockerfile.* \
@@ -202,7 +181,7 @@ test_linux_versions_are_those_of_the_test_containers() {
 test_numbers_of_themes_and_plugins_are_true() {
   local claim
   local -i count=0 plugins
-  assert_equals "$(section Features | grep -oE '[0-9]+ themes in [0-9]+ families')" \
+  assert_equals "$(section "$README" Features | grep -oE '[0-9]+ themes in [0-9]+ families')" \
     "$(jq -r '.families | "\(map(.variants | length) | add) themes in \(length) families"' \
       "$DOTFILES_DIR/config/themes.json")"
 
