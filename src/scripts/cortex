@@ -12,7 +12,7 @@
 #   cortex download        # Download the current model
 #   cortex start           # Start the model server
 #   cortex stop            # Stop the model server
-#   cortex status          # Show the current model and its server
+#   cortex status          # Show the current model and the servers that run
 #   cortex logs            # Show the server log
 #   cortex health          # Check the system, the servers and the API keys
 #

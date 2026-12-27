@@ -167,7 +167,7 @@ tmux-utils cpu         # Check CPU usage
 
 # AI-powered local development with Cortex (via pyenv)
 cortex chat            # Chat with the current local model
-cortex status          # Show the current model and the server started last
+cortex status          # Show the current model and the servers that run
 cortex model <model>   # Switch AI model
 ```
 
@@ -267,8 +267,9 @@ Test Categories:
 
 - Multi-OS testing (Ubuntu, macOS on Apple silicon, Arch Linux in Docker)
 - Security scanning with Gitleaks over the whole history
-- Quality checks: shell syntax, StyLua, Ruff, taplo, markdownlint, actionlint, and ShellCheck on
-  the workflow steps and the bash scripts (it cannot read zsh)
+- Quality checks: shell syntax, whether shfmt can read the scripts, StyLua, Ruff, taplo,
+  markdownlint, actionlint, and ShellCheck on the workflow steps and the bash scripts (it cannot
+  read zsh)
 - Automated dependency updates via Dependabot
 - GitHub Pages deployment for web publishing
 
@@ -372,7 +373,7 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 - **Lua module naming**: Don't name files `debug.lua` - conflicts with Lua's built-in `debug` module
 - **File moves/renames**: Update ALL `require()` paths when moving Lua modules
 
-**Code Formatting**: Always use `./src/scripts/fixy` instead of individual formatters. It uses the priority system defined in `/config/fixy.json`.
+**Code Formatting**: Always use `./src/scripts/fixy` instead of individual formatters. It uses the priority system defined in `/config/fixy.json`. The exception is `src/cortex`: CI checks it with ruff, and fixy formats Python with yapf and isort first. Use `ruff check --select I --fix --config src/language/ruff.toml src/cortex` and `ruff format --config src/language/ruff.toml src/cortex` there.
 
 **Private Repository**: Check for existence of `.dotfiles.private` before accessing work-specific configurations:
 
