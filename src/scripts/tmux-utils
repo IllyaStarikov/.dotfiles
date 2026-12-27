@@ -14,7 +14,8 @@
 #
 # CACHING:
 #   CPU and memory are cached for 10 seconds, the battery for 30
-#   Cache files stored in a per-user 0700 dir under XDG_RUNTIME_DIR/TMPDIR
+#   Cache files stored in a per-user 0700 dir under XDG_RUNTIME_DIR, TMPDIR or /tmp.
+#   When that dir belongs to somebody else, nothing is cached.
 #
 # PERFORMANCE:
 #   tmux runs this once per segment on every status refresh. A cached segment and
@@ -26,8 +27,8 @@
 zmodload zsh/datetime                 # $EPOCHSECONDS, strftime
 zmodload -F zsh/stat b:zstat          # stat(1) under a name that does not hide it
 
-# Cache configuration. Use a per-user directory so we don't write to
-# predictable /tmp paths (symlink-clobber risk on multi-user Linux).
+# Cache configuration. With neither variable set this is a predictable path in /tmp, where
+# another user can create it first, so open_cache checks who owns it.
 CACHE_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/tmux-utils-$UID"
 CPU_PREV_TOTAL_FILE="$CACHE_DIR/cpu_prev_total"
 CPU_PREV_IDLE_FILE="$CACHE_DIR/cpu_prev_idle"
@@ -35,10 +36,19 @@ CPU_PREV_IDLE_FILE="$CACHE_DIR/cpu_prev_idle"
 # Where /proc and /sys are on Linux. The tests point this at canned files.
 LINUX_ROOT="${TMUX_UTILS_ROOT:-}"
 
+# Create the cache directory if it is missing, and set $CACHE_IS_OURS to 1 if it can be
+# trusted: a real directory of this user. Others cannot replace such a directory in /tmp.
+typeset -i CACHE_IS_OURS=0
+open_cache() {
+    [ -d "$CACHE_DIR" ] || mkdir -p -m 0700 "$CACHE_DIR" 2>/dev/null
+    [[ -d "$CACHE_DIR" && ! -L "$CACHE_DIR" && -O "$CACHE_DIR" ]] && CACHE_IS_OURS=1
+}
+
 # Write a value to a cache file in one step: another tmux client can be reading it,
 # and an interrupted write must not leave half a value behind.
 # Usage: write_cache <file> <value>
 write_cache() {
+    ((CACHE_IS_OURS)) || return
     zmodload -F zsh/files b:zf_mv         # mv(1) without starting a process
     print -r -- "$2" > "$1.$$" && zf_mv -f "$1.$$" "$1"
 }
@@ -48,7 +58,8 @@ write_cache() {
 cached() {
     local file="$CACHE_DIR/$1"
     local -a mtime
-    if zstat -A mtime +mtime "$file" 2>/dev/null; then
+    open_cache
+    if ((CACHE_IS_OURS)) && zstat -A mtime +mtime "$file" 2>/dev/null; then
         local age=$((EPOCHSECONDS - mtime[1]))
         if ((age >= 0 && age < $2)); then
             REPLY="$(<"$file")"
@@ -57,7 +68,6 @@ cached() {
         fi
     fi
 
-    [ -d "$CACHE_DIR" ] || mkdir -p -m 0700 "$CACHE_DIR" 2>/dev/null
     REPLY=""
     "$3"
     write_cache "$file" "$REPLY"
@@ -76,8 +86,12 @@ get_cpu_usage() {
 
         local prev_total=0
         local prev_idle=0
-        [ -f "$CPU_PREV_TOTAL_FILE" ] && prev_total=$(<"$CPU_PREV_TOTAL_FILE")
-        [ -f "$CPU_PREV_IDLE_FILE" ] && prev_idle=$(<"$CPU_PREV_IDLE_FILE")
+        if ((CACHE_IS_OURS)); then
+            [ -f "$CPU_PREV_TOTAL_FILE" ] && prev_total=$(<"$CPU_PREV_TOTAL_FILE")
+            [ -f "$CPU_PREV_IDLE_FILE" ] && prev_idle=$(<"$CPU_PREV_IDLE_FILE")
+            # Take digits only: $((...)) would run a command in a text like "a[$(...)]".
+            [[ "$prev_total $prev_idle" == <->\ <-> ]] || prev_total=0 prev_idle=0
+        fi
 
         local total_diff=$((total_cpu_time - prev_total))
         local idle_diff=$((idle_time - prev_idle))

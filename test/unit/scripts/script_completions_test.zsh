@@ -4,6 +4,7 @@
 # and nothing else. theme and wifi-debug have tests of their own.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
+source "${TEST_DIR}/lib/press_tab.zsh"
 
 COMPLETIONS="${DOTFILES_DIR}/src/zsh/completions"
 WORK="$(mktemp -d "${TEST_TMP_DIR}/completions.XXXXXX")"
@@ -13,40 +14,16 @@ mkdir -p "${HOME}" "${WORK}/files"
 touch "${WORK}/files/notes.txt" "${WORK}/files/backup.tar.gz" "${WORK}/files/OLD.ZIP"
 setopt extended_glob
 
-if ! zmodload zsh/zpty 2>/dev/null; then
-  echo "SKIP: this zsh has no zsh/zpty module"
-  exit 77
-fi
+zmodload zsh/zpty 2>/dev/null || skip_file "this zsh has no zsh/zpty module"
 
-# A shell that lists the choices for $TAB_LINE as if Tab was pressed, then exits.
-cat >"${HOME}/.zshrc" <<'EOF'
-stty rows 100 columns 200
-TMOUT=10
-fpath=("$TAB_FPATH" $fpath)
+# For press_tab, which sets $OFFERED.
+cat >"${HOME}/.zshrc" <<EOF
+fpath=(${(q)COMPLETIONS} \$fpath)
 autoload -Uz compinit && compinit -u -D
-alias update='$DOTFILES/src/setup/update.sh'
-cd "$TAB_DIR"
-zle-line-init() {
-  BUFFER="$TAB_LINE" CURSOR=$#TAB_LINE
-  zle list-choices
-  BUFFER=exit
-  zle accept-line
-}
-zle -N zle-line-init
+alias update='\$DOTFILES/src/setup/update.sh'
+cd ${(q)WORK}/files
+source \$ZDOTDIR/tab.zsh
 EOF
-
-# Set $OFFERED to the words that zsh lists after the command line $1.
-press_tab() {
-  local chunk="" out=""
-  zpty script_tab "env -u FPATH TERM=xterm TAB_LINE=${(qq)1} DOTFILES=${(q)DOTFILES_DIR} \
-    TAB_FPATH=${(q)COMPLETIONS} TAB_DIR=${(q)WORK}/files zsh -d -i"
-  while zpty -r script_tab chunk; do
-    out+="${chunk}"
-  done
-  zpty -d script_tab
-  out="${out//$'\e['[0-9;?]#[a-zA-Z]/ }"  # terminal control sequences
-  OFFERED=(${=${out//$'\r'/ }})
-}
 
 # Print the options that a help text documents, one per line. They stand at the start
 # of a line, before two spaces and the description, or in brackets after "Usage:".

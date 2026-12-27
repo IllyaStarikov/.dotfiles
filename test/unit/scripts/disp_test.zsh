@@ -4,6 +4,7 @@
 # signal cleanup, and mocked macOS execution (`caffeinate`, `pmset`, `ioreg`).
 
 source "$(dirname "$0")/../../lib/test_helpers.zsh"
+source "${TEST_DIR}/lib/press_tab.zsh"
 
 SCRIPT="${DOTFILES_DIR}/src/scripts/disp"
 COMPLETION="${DOTFILES_DIR}/src/zsh/completions/_disp"
@@ -218,43 +219,19 @@ test_static_and_completion() {
   fi
 }
 
-# Press Tab after typing $1 at a prompt and set $_LAST_OUT to what zsh prints. The
-# shell runs in a pseudo-terminal because completion works only in the line editor.
-_press_tab() {
-  local rc_dir="${TEST_TMP_DIR}/_disp_tab.$$" chunk=""
-  mkdir -p "${rc_dir}"
-  cat >"${rc_dir}/.zshrc" <<'EOF'
-stty rows 100 columns 200
-TMOUT=10
-fpath=("$TAB_FPATH" $fpath)
-autoload -Uz compinit && compinit -u -D
-zle-line-init() {
-  BUFFER="$TAB_LINE" CURSOR=$#TAB_LINE
-  zle list-choices
-  BUFFER=exit
-  zle accept-line
-}
-zle -N zle-line-init
-EOF
-  _LAST_OUT=""
-  zpty disp_tab "env -u FPATH TERM=xterm ZDOTDIR=${(q)rc_dir} TAB_LINE=${(qq)1} \
-    TAB_FPATH=${(q)COMPLETION:h} zsh -d -i"
-  while zpty -r disp_tab chunk; do
-    _LAST_OUT+="${chunk}"
-  done
-  zpty -d disp_tab
-  setopt local_options extended_glob
-  _LAST_OUT="${_LAST_OUT//$'\e['[0-9;?]#[a-zA-Z]/ }"  # terminal control sequences
-  rm -rf "${rc_dir}"
-}
-
 test_completion_offers() {
   if ! zmodload zsh/zpty 2>/dev/null; then
     test_case "disp <Tab>: completes flags and values"
     skip "this zsh has no zsh/zpty module"
     return
   fi
+  cat >"${ZDOTDIR}/.zshrc" <<EOF
+fpath=(${(q)COMPLETION:h} \$fpath)
+autoload -Uz compinit && compinit -u -D
+source \$ZDOTDIR/tab.zsh
+EOF
   local typed="" expected="" word="" missing=""
+  local -a OFFERED=()
   for typed expected in \
     'disp ' 'wake awake sleep off status help' \
     'disp wake ' '15m 1h30m 8h' \
@@ -267,15 +244,15 @@ test_completion_offers() {
     'disp sleep -r ' '15s 30s 1m 2m' \
     'disp off -' '--help --quiet'; do
     test_case "${typed}<Tab>: offers ${expected}"
-    _press_tab "${typed}"
+    press_tab "${typed}"
     missing=""
     for word in ${=expected}; do
-      [[ "${_LAST_OUT}" =~ "(^|[[:space:]])${word}([[:space:]]|$)" ]] || missing+=" ${word}"
+      ((${OFFERED[(Ie)${word}]})) || missing+=" ${word}"
     done
-    if [[ -z "${missing}" && "${_LAST_OUT}" != *"invalid argument"* ]]; then
+    if [[ -z "${missing}" && "${OFFERED}" != *"invalid argument"* ]]; then
       pass
     else
-      fail "Missing:${missing}; zsh printed: ${(V)_LAST_OUT}"
+      fail "Missing:${missing}; zsh printed: ${(V)OFFERED}"
     fi
   done
 }

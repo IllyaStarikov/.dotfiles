@@ -302,6 +302,69 @@ test_the_cache_directory_is_private() {
   assert_contains "$(ls -ld "$CACHE")" "drwx------"
 }
 
+# Make a directory with a fresh value for every segment, and set $PLANTED to its contents.
+plant_cache() {
+  local file value
+  mkdir -p "$1"
+  for file value in cpu 77 mem "77 77" battery planted cpu_prev_total 900 cpu_prev_idle 700; do
+    print -r -- "$value" >"$1/$file"
+  done
+  PLANTED="$(cat "$1"/*)"
+}
+
+# In /tmp another user could have made the directory first, as a link too. What is in it
+# must not be shown, and nothing may be written to it. That the directory has to belong to
+# the user is not covered: it takes a second user to make another one.
+test_a_cache_directory_that_is_a_link_is_not_used() {
+  local segment expected
+  export STUB_CPU=80 STUB_PAGE_SIZE=16384 STUB_BATTERY="'AC Power' 55%;"
+  for segment expected in cpu 10% memory 5GB battery 55%; do
+    fresh
+    plant_cache "$WORK/planted.$segment"
+    ln -s "$WORK/planted.$segment" "$CACHE"
+    run_as darwin25.0 $segment
+    assert_contains "$OUT" "$expected" "$segment"
+    assert_empty "$ERR" "$segment"
+    assert_equals "$(cat "$WORK/planted.$segment"/*)" "$PLANTED" "$segment wrote to it"
+  done
+  fresh
+  plant_cache "$WORK/planted.linux"
+  ln -s "$WORK/planted.linux" "$CACHE"
+  mkdir -p "$TMUX_UTILS_ROOT/proc"
+  print -r -- "cpu  100 0 100 700 100 0 0 0 0 0" >"$TMUX_UTILS_ROOT/proc/stat"
+  run_as linux-gnu cpu
+  assert_contains "$OUT" "20%"
+  assert_empty "$ERR"
+  assert_equals "$(cat "$WORK/planted.linux"/*)" "$PLANTED" "cpu on Linux wrote to it"
+}
+
+test_segments_work_without_a_cache_directory() {
+  fresh
+  : >"$XDG_RUNTIME_DIR/file"
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/file" STUB_CPU=80 run_as darwin25.0 cpu
+  assert_contains "$OUT" "10%"
+  assert_empty "$ERR"
+}
+
+# zsh evaluates the value of a variable in $((...)) as an expression, in which a subscript
+# can run commands.
+test_linux_cpu_ignores_a_last_sample_that_is_no_number() {
+  local file
+  for file in cpu_prev_total cpu_prev_idle; do
+    fresh
+    mkdir -p "$TMUX_UTILS_ROOT/proc" "$CACHE"
+    print -r -- "cpu  100 0 100 700 100 0 0 0 0 0" >"$TMUX_UTILS_ROOT/proc/stat"
+    print 900 | tee "$CACHE/cpu_prev_total" >"$CACHE/cpu_prev_idle"
+    print -r -- "path[\$(echo >${(q)WORK}/executed)1]" >"$CACHE/$file"
+    run_as linux-gnu cpu
+    [[ ! -e "$WORK/executed" ]] || fail "the contents of $file were executed"
+    rm -f "$WORK/executed"
+    assert_equals "$OUT" "🧠 #[fg=green]□□□□#[default] #[fg=green,bold]20%#[default]" "$file"
+    assert_empty "$ERR" "$file"
+    assert_equals "$(<"$CACHE/cpu_prev_total") $(<"$CACHE/cpu_prev_idle")" "1000 800" "$file"
+  done
+}
+
 # Run the clock with a timezone in which it is now the given time of day.
 clock_at() {
   local offset=$(($1 * 3600 + $2 * 60 + 30 - EPOCHSECONDS % 86400)) sign=-
