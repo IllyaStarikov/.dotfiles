@@ -152,9 +152,10 @@ child.keys("<CR>")
 child.report("embedded comment", "vim.fn.getline(1)", "<script>// send the form")
 LUA
 )"
+  # ${:- } is a space. A plain one would end the line, which the linters reject.
   assert_equals "$out" "python comment=# run the test|
 python string=x = 'run the test|'
-shell comment=# show this if|# 
+shell comment=# show this if|#${:- }
 embedded comment=<script>// send the form"
 }
 
