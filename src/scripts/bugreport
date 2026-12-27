@@ -312,8 +312,9 @@ sanitize() {
     # also in a list ("--token x", "--token", "x"), as netrc entries
     # ("password x"), and as line-leading space-separated config (kitty/tmux:
     # "remote_control_password x"). FOO_KEY and SESSION have to be in capitals,
-    # because primary_key, "session: 3" and the like are no secrets. The value of
-    # --cookie can be a list, and ps shows it without quotes: --cookie a=b; c=d
+    # because primary_key, "session: 3" and the like are no secrets. A session id
+    # is one however it is written: session_id, sessionId, Session-Id. The value
+    # of --cookie can be a list, and ps shows it without quotes: --cookie a=b; c=d
     # test/unit/scripts/redaction_test.zsh has what censor-env hides as well.
     print -r -- "$input" | LC_ALL=C sed -E \
         -e "s/-----BEGIN $pem.*-----END $pem( BLOCK)?-----/<REDACTED_KEY>/g" \
@@ -344,7 +345,7 @@ sanitize() {
         -e 's/[A-Za-z0-9+\/]{40,}/<REDACTED_TOKEN>/g' \
         -e 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP_ADDRESS>/g' \
         -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g' \
-        -e "s/((_KEY(_?[0-9]+)?|(^|[^A-Za-z0-9])([A-Z0-9]+_)*SESSION(_[A-Za-z0-9_]+)?|session_id)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/g" \
+        -e "s/((_KEY(_?[0-9]+)?|(^|[^A-Za-z0-9])([A-Z0-9]+_)*SESSION(_[A-Za-z0-9_]+)?|[Ss]ession[_-]?[Ii][Dd])\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/g" \
         -e "s/((($secret)[A-Za-z0-9_-]*|pass|pwd|auth[0-9]*|credentials?|[?&]key)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/gI" \
         -e "s/((^|[[:space:]=\"'])(-u|--user)([[:space:]]+|=))(\"[^\":]*:[^\"]*(\"|$)|'[^':]*:[^']*('|$)|[^[:space:]:\"']+:[^[:space:]]+)/\1<REDACTED>/g" \
         -e "s/((^|[[:space:]=\"'])-[A-Za-z0-9_-]*($secret|cookie)([[:space:]]+|\\\\*[\"'],[[:space:]]*))($quoted|<[^[:space:]>]*>?|[^[:space:]=:\"'<][^[:space:]]*(;[[:space:]]+[^[:space:]=\"'<]+=[^[:space:]]*)*)/\1<REDACTED>/gI" \

@@ -107,6 +107,10 @@ test_both_hide_what_a_name_marks_as_secret() {
     "{\"SESSION\":\"$KEY\"}" \
     "x session_id=$KEY" \
     "{\"session_id\":\"$KEY\"}" \
+    "{\"sessionId\":\"$KEY\"}" \
+    "{\"sessionID\":\"$KEY\"}" \
+    "Mcp-Session-Id: $KEY" \
+    "run --session-id=$KEY" \
     "https://db/webhook?id=$KEY" \
     "https://db/v1?key=$KEY" \
     "https://db/v1?a=b&key=$KEY" \
@@ -165,6 +169,8 @@ test_both_keep_ordinary_text() {
     "KEY_BACKSPACE=2" \
     "KEY_2=x" \
     "session_start=12" \
+    "session: 3" \
+    "session_idle=5" \
     "OBSESSION=12" \
     "hotkey: x" \
     "cookies are on" \
