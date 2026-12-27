@@ -1,0 +1,12 @@
+#compdef nvim-debug
+
+# Zsh completion for nvim-debug (Neovim with debug output, and its checks)
+
+_arguments \
+  '(- *)'{-h,--help}'[Show help message]' \
+  '--check[Check work environment detection]' \
+  '--test[Test Neovim startup with debug output]' \
+  '--lsp[Check LSP configuration]' \
+  '--logs[Show recent Neovim logs]' \
+  "--clean[Delete Neovim's cache directory]" \
+  '*:file:_files'

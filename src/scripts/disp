@@ -27,7 +27,11 @@
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
 # Load shared dotfiles Zsh library (colors, utils, logging, die).
-source "${0:A:h:h}/lib/init.zsh"
+# Every check below goes through die, so do not go on without it.
+source "${0:A:h:h}/lib/init.zsh" || {
+  print -u2 "disp: cannot load the dotfiles library"
+  exit 1
+}
 
 # Keep CLI misuse errors crisp (single-line message without stack frames).
 DIE_STACK_TRACE=0
@@ -45,12 +49,13 @@ CAFFEINATE_PID=""
 # Output & Validation Helpers
 # ============================================================================
 
-# Print colored output when stdout is a terminal, plain text otherwise.
+# Print colored output when stdout is a terminal, plain text otherwise. The text can
+# hold a command line, so its backslashes stay as they are (colorize expands them).
 say_color() {
   local color="$1"
   shift
   if supports_colors; then
-    colorize "$color" "$*"
+    print -r -- "${COLORS[$color]}$*${STYLES[RESET]}"
   else
     print -r -- "$*"
   fi
@@ -237,7 +242,7 @@ Options:
                                    (default: 10s).
   -p, --poll <secs>                HID idle poll interval in seconds (default: 2).
   -r, --resleep-interval <dur>     Heartbeat re-sleep interval to counter apps
-                                   holding assertions (default: 30s).
+                                   holding assertions (default: 30s, minimum: 4s).
   -k, --keep-awake                 Block system idle sleep (caffeinate -i) so
                                    ONLY the display sleeps.
       --idle-resleep               Re-sleep only after <grace> continuous
@@ -286,9 +291,12 @@ EOF
 
 # Echo integer seconds since last keyboard/mouse input via HIDIdleTime (ns).
 # Echoes 99999 on parse failure so callers treat "unknown" as deeply idle.
+# The entry sits within the first four levels of the registry; stopping there is
+# several times faster than dumping all of it, which remains the fallback.
 hid_idle_seconds() {
   local line="" ns=""
-  line="$(ioreg -c IOHIDSystem 2>/dev/null | grep -m1 '"HIDIdleTime"')"
+  line="$(ioreg -c IOHIDSystem -d 4 2>/dev/null | grep -m1 '"HIDIdleTime"')" \
+    || line="$(ioreg -c IOHIDSystem 2>/dev/null | grep -m1 '"HIDIdleTime"')"
   ns="${line##*= }"
   ns="${ns//[^0-9]/}"
   if [[ -z "$ns" ]]; then
@@ -323,14 +331,69 @@ kill_caffeinate_child() {
 # Subcommand: wake / awake
 # ============================================================================
 
+# Wait for the caffeinate child and exit with an error if it failed, which means
+# the display was released before the hold was over. Ctrl-C does not come back here:
+# on_wake_signal exits.
+wait_for_caffeinate() {
+  local rc=0
+  wait "$CAFFEINATE_PID" 2>/dev/null || rc=$?
+  CAFFEINATE_PID=""
+  ((rc == 0)) || die_released_early "$rc"
+}
+
+die_released_early() {
+  die GENERAL_ERROR \
+    "caffeinate exited early (status $1); the display is no longer held awake"
+}
+
 on_wake_signal() {
   kill_caffeinate_child
   ((QUIET)) || say_color GREEN "Stopped. Display will behave normally."
   exit 0
 }
 
+# Run a command under caffeinate and return its status. caffeinate turns into the
+# command, so signalling the child signals the command. It runs in the background
+# because zsh handles a signal only after a foreground command has ended.
+# Usage: run_wrapped <number of caffeinate options> <options...> <command...>
+run_wrapped() {
+  local -i option_count=$1 terminated=0 rc=0
+  shift
+  local -a options=("${@[1,option_count]}")
+  shift "$option_count"
+
+  # A background job loses the terminal as its input and ignores Ctrl-C, unless it
+  # gets both back.
+  local input=""
+  { : <&0; } 2>/dev/null || exec </dev/null
+  exec {input}<&0
+  (
+    trap - INT QUIT
+    exec {input}<&-
+    exec caffeinate "${options[@]}" -- "$@"
+  ) <&$input &
+  CAFFEINATE_PID=$!
+  exec {input}<&-
+
+  # The terminal sends Ctrl-C to the command as well, which decides how to end. zsh
+  # can lose the status of a child when a trap interrupts wait, so ignore it here.
+  trap '' INT
+  trap 'terminated=1; kill -TERM "$CAFFEINATE_PID" 2>/dev/null' TERM
+  wait "$CAFFEINATE_PID" 2>/dev/null
+  rc=$?
+  if ((terminated)); then
+    while kill -0 "$CAFFEINATE_PID" 2>/dev/null; do
+      wait "$CAFFEINATE_PID" 2>/dev/null
+    done
+    rc=143
+  fi
+  return "$rc"
+}
+
 cmd_wake() {
   local positional_dur="" flag_dur="" wait_pid=""
+  # An empty duration is an error, so record that one was given, not its text.
+  local have_positional=0 have_flag=0
   local display_only=0 ac_system=0 disk_awake=0 wake_pulse=1
   local duration_secs=0
   local -a wrap_cmd=()
@@ -343,8 +406,9 @@ cmd_wake() {
         ;;
       -d | -f | --for | --duration)
         [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
-        [[ -z "$flag_dur" ]] || die MISUSE "Duration flag specified more than once"
+        ((!have_flag)) || die MISUSE "Duration flag specified more than once"
         flag_dur="$2"
+        have_flag=1
         shift 2
         ;;
       -w | --pid)
@@ -384,8 +448,9 @@ cmd_wake() {
         die MISUSE "Unknown option for wake: $1"
         ;;
       *)
-        if [[ -z "$positional_dur" ]]; then
+        if ((!have_positional)); then
           positional_dur="$1"
+          have_positional=1
           shift
         else
           die MISUSE "Unexpected argument: '$1' (pass '--' before a command to wrap)"
@@ -394,13 +459,12 @@ cmd_wake() {
     esac
   done
 
-  if [[ -n "$positional_dur" && -n "$flag_dur" ]]; then
+  if ((have_positional && have_flag)); then
     die MISUSE "Duration specified twice ('${positional_dur}' and '${flag_dur}')"
   fi
 
-  local raw_dur="${positional_dur:-$flag_dur}"
-  if [[ -n "$raw_dur" ]]; then
-    parse_duration "$raw_dur" "duration" 0
+  if ((have_positional || have_flag)); then
+    parse_duration "${positional_dur}${flag_dur}" "duration" 0
     duration_secs=$REPLY
   fi
 
@@ -415,14 +479,17 @@ cmd_wake() {
   require_macos
   command_exists caffeinate || die DEPENDENCY_ERROR "caffeinate not found"
 
-  if [[ -n "$wait_pid" ]] && ! kill -0 "$wait_pid" 2>/dev/null; then
+  # kill -0 also fails for a running process of another user, which ps still finds.
+  if [[ -n "$wait_pid" ]] && ! kill -0 "$wait_pid" 2>/dev/null \
+    && ! ps -p "$wait_pid" >/dev/null 2>&1; then
     die STATE_ERROR "Process ${wait_pid} is not running"
   fi
 
   # Pulse UserIsActive for 1s to turn on a dimmed/asleep display immediately,
-  # avoiding `caffeinate -u`'s built-in 5-second default timeout quirk.
+  # avoiding `caffeinate -u`'s built-in 5-second default timeout quirk. It ends by
+  # itself, so nothing has to wait for it.
   if ((wake_pulse)); then
-    caffeinate -u -t 1 >/dev/null 2>&1 || true
+    caffeinate -u -t 1 >/dev/null 2>&1 &
   fi
 
   local -a caff_args=(-d)
@@ -432,7 +499,7 @@ cmd_wake() {
 
   if ((${#wrap_cmd[@]} > 0)); then
     ((QUIET)) || say_color CYAN "Display awake while running: ${wrap_cmd[*]}"
-    caffeinate "${caff_args[@]}" -- "${wrap_cmd[@]}"
+    run_wrapped ${#caff_args} "${caff_args[@]}" "${wrap_cmd[@]}"
     local rc=$?
     ((QUIET)) || say_color GREEN "Command finished (exit ${rc}). Display will behave normally."
     exit "$rc"
@@ -447,10 +514,10 @@ cmd_wake() {
     local end_at="$REPLY"
     ((QUIET)) || say_color CYAN \
       "Display awake for ${human_dur} (until ${end_at}) - Ctrl-C to stop."
-    caffeinate "${caff_args[@]}" -t "$duration_secs" &
+    # -w ends the hold early if this process dies without running its trap.
+    caffeinate "${caff_args[@]}" -t "$duration_secs" -w $$ &
     CAFFEINATE_PID=$!
-    wait "$CAFFEINATE_PID" 2>/dev/null || true
-    CAFFEINATE_PID=""
+    wait_for_caffeinate
     ((QUIET)) || say_color GREEN \
       "Finished (${human_dur} elapsed). Display will behave normally."
   elif [[ -n "$wait_pid" ]]; then
@@ -458,17 +525,16 @@ cmd_wake() {
       "Display awake while PID ${wait_pid} is running - Ctrl-C to stop."
     caffeinate "${caff_args[@]}" -w "$wait_pid" &
     CAFFEINATE_PID=$!
-    wait "$CAFFEINATE_PID" 2>/dev/null || true
-    CAFFEINATE_PID=""
+    wait_for_caffeinate
     ((QUIET)) || say_color GREEN \
       "PID ${wait_pid} exited. Display will behave normally."
   else
     ((QUIET)) || say_color CYAN "Display awake - Ctrl-C to stop."
     caffeinate "${caff_args[@]}" -w $$ &
     CAFFEINATE_PID=$!
-    wait "$CAFFEINATE_PID" 2>/dev/null || true
-    CAFFEINATE_PID=""
-    ((QUIET)) || say_color GREEN "Stopped. Display will behave normally."
+    wait_for_caffeinate
+    # It waits for this process, so ending while we run is early even with status 0.
+    die_released_early 0
   fi
 }
 
@@ -479,7 +545,7 @@ cmd_wake() {
 cmd_off_exec() {
   require_macos
   command_exists pmset || die DEPENDENCY_ERROR "pmset not found"
-  pmset displaysleepnow
+  pmset displaysleepnow || die GENERAL_ERROR "pmset displaysleepnow failed"
   ((QUIET)) || say_color CYAN "Display put to sleep."
   exit 0
 }
@@ -590,6 +656,7 @@ grace_idle() {
 
 cmd_sleep() {
   local positional_dur="" flag_dur="" once_only=0 duration_secs=0
+  local have_positional=0 have_flag=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -599,8 +666,9 @@ cmd_sleep() {
         ;;
       -d | -f | --for | --duration)
         [[ $# -ge 2 ]] || die MISUSE "Missing value for $1"
-        [[ -z "$flag_dur" ]] || die MISUSE "Duration flag specified more than once"
+        ((!have_flag)) || die MISUSE "Duration flag specified more than once"
         flag_dur="$2"
+        have_flag=1
         shift 2
         ;;
       -g | --grace | -t | --timeout)
@@ -645,8 +713,9 @@ cmd_sleep() {
         die MISUSE "Unknown option for sleep: $1"
         ;;
       *)
-        if [[ -z "$positional_dur" ]]; then
+        if ((!have_positional)); then
           positional_dur="$1"
+          have_positional=1
           shift
         else
           die MISUSE "Unexpected argument for sleep: $1"
@@ -656,13 +725,12 @@ cmd_sleep() {
   done
   (($# == 0)) || die MISUSE "Unexpected argument for sleep: $1"
 
-  if [[ -n "$positional_dur" && -n "$flag_dur" ]]; then
+  if ((have_positional && have_flag)); then
     die MISUSE "Duration specified twice ('${positional_dur}' and '${flag_dur}')"
   fi
 
-  local raw_dur="${positional_dur:-$flag_dur}"
-  if [[ -n "$raw_dur" ]]; then
-    parse_duration "$raw_dur" "duration" 0
+  if ((have_positional || have_flag)); then
+    parse_duration "${positional_dur}${flag_dur}" "duration" 0
     duration_secs=$REPLY
   fi
 
@@ -670,6 +738,10 @@ cmd_sleep() {
     die MISUSE "Cannot combine --once with a duration"
   fi
   ((SLEEP_POLL >= 1)) || die MISUSE "--poll must be at least 1 second"
+  # A wake counts only once the last re-sleep is older than the threshold, so a
+  # shorter heartbeat would hide every wake and leave no quit window.
+  ((SLEEP_RESLEEP_INTERVAL > SLEEP_AWAKE_THRESHOLD)) \
+    || die MISUSE "--resleep-interval must be at least $((SLEEP_AWAKE_THRESHOLD + 1))s"
 
   if ((once_only)); then
     cmd_off_exec
@@ -734,13 +806,15 @@ cmd_sleep() {
       idle="$(hid_idle_seconds)"
       now=$EPOCHSECONDS
 
-      if ((now - last_sleep >= SLEEP_RESLEEP_INTERVAL)); then
+      # Look for a wake first: the heartbeat resets last_sleep, which would hide it.
+      # With a long poll the input can be old by now, so its time counts as well.
+      if ((now - last_sleep > SLEEP_AWAKE_THRESHOLD
+        && (idle < SLEEP_AWAKE_THRESHOLD
+          || now - idle > last_sleep + SLEEP_AWAKE_THRESHOLD))); then
+        woke=1
+      elif ((now - last_sleep >= SLEEP_RESLEEP_INTERVAL)); then
         pmset displaysleepnow
         last_sleep=$now
-      fi
-
-      if ((idle < SLEEP_AWAKE_THRESHOLD && now - last_sleep > SLEEP_AWAKE_THRESHOLD)); then
-        woke=1
       fi
     done
 
@@ -762,6 +836,15 @@ extract_assertions() {
   print -r -- "$raw" \
     | grep -E "${kind} named:" \
     | sed -E 's/^[[:space:]]*pid ([0-9]+)\((.+)\): \[[^]]*\][^"]*"([^"]*)".*/pid \1 (\2) "\3"/'
+}
+
+# Set $REPLY to a pmset sleep timer as text. pmset counts minutes, and 0 is never.
+format_timer() {
+  case "$1" in
+    "") REPLY="unknown" ;;
+    0) REPLY="never" ;;
+    *) REPLY="$1 min" ;;
+  esac
 }
 
 cmd_status() {
@@ -807,11 +890,13 @@ cmd_status() {
   disp_blockers="$(extract_assertions "$assertions" \
     "(PreventUserIdleDisplaySleep|NoDisplaySleepAssertion)")"
   sys_blockers="$(extract_assertions "$assertions" \
-    "(PreventUserIdleSystemSleep|PreventSystemSleep)")"
+    "(PreventUserIdleSystemSleep|PreventSystemSleep|NoIdleSleepAssertion)")"
 
   say_color CYAN "Display Power Status"
-  print -r -- "  Display sleep timer : ${disp_timer:-unknown}${disp_timer:+ min}"
-  print -r -- "  System sleep timer  : ${sys_timer:-unknown}${sys_timer:+ min}"
+  format_timer "$disp_timer"
+  print -r -- "  Display sleep timer : $REPLY"
+  format_timer "$sys_timer"
+  print -r -- "  System sleep timer  : $REPLY"
   print -r -- "  HID idle time       : ${idle_str}"
 
   if [[ -n "$disp_blockers" ]]; then
@@ -819,6 +904,8 @@ cmd_status() {
     while IFS= read -r line; do
       [[ -n "$line" ]] && print -r -- "    - ${line}"
     done <<<"$disp_blockers"
+  elif [[ "$disp_timer" == 0 ]]; then
+    say_color GREEN "  Display assertions  : none (display sleep timer is off)"
   else
     say_color GREEN "  Display assertions  : none (display can idle-sleep)"
   fi

@@ -1,0 +1,8 @@
+#compdef extract
+
+# Zsh completion for extract (universal archive extractor)
+
+_arguments \
+  '(- *)'{-h,--help}'[Show help message]' \
+  '(-v --verbose)'{-v,--verbose}'[Show files being extracted]' \
+  '1:archive:_files -g "(#i)*.(tar|tgz|tbz2|txz|tzst|zip|7z|rar|gz|bz2|xz|zst|z)(-.)"'

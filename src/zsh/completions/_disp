@@ -33,9 +33,11 @@ _disp() {
   local curcontext="$curcontext" state line
   typeset -A opt_args
 
-  local dur_spec='(-d -f --for --duration)'{-d,-f,--for,--duration}
-  local grace_spec='(-g --grace -t --timeout)'{-g,--grace,-t,--timeout}
-  local resleep_spec='(-r --resleep-interval)'{-r,--resleep-interval}
+  # The flag lists stay outside these strings: braces in an assignment do not expand.
+  local wake_for='[Duration to keep awake]:duration:_disp_durations'
+  local sleep_for='[Stop keeping asleep after duration]:duration:_disp_durations'
+  local grace='[Quit window after wake]:grace:(3s 5s 10s 15s 30s)'
+  local resleep='[Heartbeat re-sleep interval, at least 4s]:interval:(15s 30s 1m 2m)'
 
   _arguments -C \
     '(-h --help)'{-h,--help}'[Show help message]' \
@@ -50,7 +52,7 @@ _disp() {
         wake | awake)
           _arguments \
             '(-h --help)'{-h,--help}'[Show help for wake]' \
-            "${dur_spec}"'[Duration to keep awake]:duration:_disp_durations' \
+            '(-d -f --for --duration)'{-d,-f,--for,--duration}"${wake_for}" \
             '(-w --pid)'{-w,--pid}'[Keep awake until PID exits]:process ID:_pids' \
             '--display-only[Prevent display idle sleep only (-d)]' \
             '(-s --ac-system)'{-s,--ac-system}'[Also block system sleep on AC power (-s)]' \
@@ -63,10 +65,10 @@ _disp() {
         sleep)
           _arguments \
             '(-h --help)'{-h,--help}'[Show help for sleep]' \
-            "${dur_spec}"'[Stop keeping asleep after duration]:duration:_disp_durations' \
-            "${grace_spec}"'[Quit window after wake]:grace:(3s 5s 10s 15s 30s)' \
+            '(-d -f --for --duration)'{-d,-f,--for,--duration}"${sleep_for}" \
+            '(-g --grace -t --timeout)'{-g,--grace,-t,--timeout}"${grace}" \
             '(-p --poll)'{-p,--poll}'[HID idle poll interval in seconds]:seconds:(1 2 5)' \
-            "${resleep_spec}"'[Heartbeat re-sleep interval]:interval:(15s 30s 1m 2m)' \
+            '(-r --resleep-interval)'{-r,--resleep-interval}"${resleep}" \
             '(-k --keep-awake)'{-k,--keep-awake}'[Keep the Mac awake while display sleeps]' \
             '--idle-resleep[Re-sleep only after continuous idle period]' \
             '(-1 --once)'{-1,--once}'[Put display to sleep once and exit]' \

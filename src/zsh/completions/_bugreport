@@ -1,0 +1,10 @@
+#compdef bugreport
+
+# Zsh completion for bugreport (dotfiles bug report generator)
+
+_arguments \
+  '(- *)'{-h,--help}'[Show help message]' \
+  '--test=-[Run tests and include results]::size:(small medium large)' \
+  '--no-logs[Exclude log files from report]' \
+  "--no-sanitize[Don't sanitize sensitive information]" \
+  '--debug[Enable debug output]'

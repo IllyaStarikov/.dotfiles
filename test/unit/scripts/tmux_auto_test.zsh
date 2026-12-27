@@ -1,107 +1,148 @@
 #!/usr/bin/env zsh
-# Behavioral tests for tmux-auto.
-#
-# The previous incarnation of this file was almost entirely
-# `grep -c '<pattern>' "$SCRIPT_PATH"` — refactor-fragile and prove-nothing
-# checks that pass any time the literal text is present, regardless of
-# whether the script actually behaves correctly. This rewrite invokes
-# the script in controlled fixtures with a mocked `tmux` binary and
-# asserts on observable behavior (exit code, captured tmux args).
+# Behavioral tests for tmux-auto: the tmux commands it issues, against a stub, and
+# the session a client really ends up in, against private tmux servers.
 
 source "$(dirname "$0")/../../lib/test_helpers.zsh"
 
 SCRIPT_PATH="$DOTFILES_DIR/src/scripts/tmux-auto"
 
-# Shared mock: replaces `tmux` on PATH with a script that records its
-# argv into $MOCK_LOG and returns 0 for has-session (so the script
-# always takes the "attach" branch and we capture the attach target).
-setup_tmux_mock() {
-  MOCK_DIR=$(mktemp -d -t tmux-auto-mock.XXXXXX)
-  export MOCK_LOG="$MOCK_DIR/calls.log"
-  : >"$MOCK_LOG"
-  cat >"$MOCK_DIR/tmux" <<'MOCK'
-#!/usr/bin/env bash
-echo "tmux $*" >> "${MOCK_LOG:?}"
-case "${1:-}" in
-  has-session) exit 0 ;;
-  *)           exit 0 ;;
-esac
-MOCK
-  chmod +x "$MOCK_DIR/tmux"
-  ORIGINAL_PATH="$PATH"
-  export PATH="$MOCK_DIR:$PATH"
+WORK="$(mktemp -d "$TEST_TMP_DIR/tmux-auto.XXXXXX")"
+WORK="${WORK:A}"
+# An empty HOME keeps the owner's zshenv from putting other directories ahead of
+# the stub in PATH. Without TMUX the script behaves as in a plain terminal.
+export HOME="$WORK/home" ZDOTDIR="$WORK/home"
+export GIT_CEILING_DIRECTORIES="$WORK"
+unset TMUX TMUX_PANE
+mkdir -p "$HOME" "$WORK/bin"
+
+export CALLS="$WORK/calls"
+cat >"$WORK/bin/tmux" <<'STUB'
+#!/bin/sh
+echo "tmux $*" >>"$CALLS"
+[ "$1" != has-session ] || exit "${STUB_HAS_SESSION:-0}"
+STUB
+chmod +x "$WORK/bin/tmux"
+
+# Run tmux-auto in a new directory with the stub tmux. Sets OUT, RC and CALLED.
+# Usage: run_in <directory> [argument...]
+run_in() {
+  mkdir -p "$WORK/$1"
+  : >"$CALLS"
+  OUT="$(cd "$WORK/$1" && shift && PATH="$WORK/bin:$PATH" "$SCRIPT_PATH" "$@" 2>&1)"
+  RC=$?
+  CALLED="$(<"$CALLS")"
 }
 
-# Leaves the recorded calls in $MOCK_CALLS.
-teardown_tmux_mock() {
-  export PATH="$ORIGINAL_PATH"
-  MOCK_CALLS="$(<$MOCK_LOG)"
-  rm -rf "$MOCK_DIR"
-}
-
-# ---- Structural sanity (cheap, fast) --------------------------------------
-
-test_script_exists() {
-  assert_file_exists "$SCRIPT_PATH" "tmux-auto script should exist"
-  assert_executable "$SCRIPT_PATH" "tmux-auto script should be executable"
-}
-
-test_has_shebang() {
-  local first_line
-  first_line=$(head -1 "$SCRIPT_PATH")
-  assert_equals "$first_line" "#!/usr/bin/env zsh" "Should have zsh shebang"
-}
-
-# ---- Behavioral tests -----------------------------------------------------
-
-# Too many positional args → usage error, exit 2.
 test_rejects_extra_args() {
-  setup_tmux_mock
-  local output rc
-  output=$("$SCRIPT_PATH" one two 2>&1)
-  rc=$?
-  teardown_tmux_mock
-  assert_equals "$rc" 2 "Should exit 2 on too many args"
-  assert_contains "$output" "too many arguments" "Should print usage error"
+  run_in extra one two
+  assert_equals "$RC" 2
+  assert_contains "$OUT" "too many arguments"
+  assert_empty "$CALLED"
 }
 
-# Session name derives from current dir's basename when not in a git repo.
-test_session_name_from_dir() {
-  setup_tmux_mock
-  local work
-  work=$(mktemp -d -t tmux-auto-work.XXXXXX)/myproject
-  mkdir -p "$work"
-  (cd "$work" && "$SCRIPT_PATH" >/dev/null 2>&1)
-  teardown_tmux_mock
-  assert_contains "$MOCK_CALLS" "has-session -t myproject"
-  rm -rf "${work%/myproject}"
+test_help() {
+  local flag
+  for flag in -h --help; do
+    run_in help $flag
+    assert_equals "$RC" 0 "$flag"
+    assert_contains "$OUT" "Usage: tmux-auto [path]"
+    assert_empty "$CALLED"
+  done
 }
 
-# Session name sanitizes dots and colons.
-test_session_name_sanitization() {
-  setup_tmux_mock
-  local work
-  work=$(mktemp -d -t tmux-auto-work.XXXXXX)
-  local dotted="$work/.foo.bar"
-  mkdir -p "$dotted"
-  (cd "$dotted" && "$SCRIPT_PATH" >/dev/null 2>&1)
-  teardown_tmux_mock
-  # `.foo.bar` → strip leading dot → `foo.bar` → replace dots with `_` → `foo_bar`.
-  assert_contains "$MOCK_CALLS" "has-session -t foo_bar"
-  rm -rf "$work"
+test_missing_directory() {
+  run_in missing nowhere
+  assert_equals "$RC" 1
+  assert_empty "$CALLED"
 }
 
-# Single path arg → cd into it before deriving the session name.
-test_accepts_path_argument() {
-  setup_tmux_mock
-  local work
-  work=$(mktemp -d -t tmux-auto-work.XXXXXX)/widget
-  mkdir -p "$work"
-  "$SCRIPT_PATH" "$work" >/dev/null 2>&1
-  teardown_tmux_mock
-  assert_contains "$MOCK_CALLS" "has-session -t widget"
-  rm -rf "${work%/widget}"
+test_session_is_named_after_the_directory() {
+  run_in myproject
+  assert_equals "$CALLED" "tmux new-session -A -s myproject"
 }
 
+test_session_name_has_no_dots_or_colons() {
+  run_in .foo.bar:baz
+  assert_equals "$CALLED" "tmux new-session -A -s foo_bar-baz"
+}
+
+test_path_argument() {
+  mkdir -p "$WORK/widget"
+  run_in elsewhere ../widget
+  assert_equals "$CALLED" "tmux new-session -A -s widget"
+}
+
+test_session_is_named_after_the_repository() {
+  command -v git >/dev/null || return 77
+  git init -q "$WORK/repo"
+  run_in repo/src/deep
+  assert_equals "$CALLED" "tmux new-session -A -s repo"
+}
+
+test_inside_tmux_creates_then_switches() {
+  local -x TMUX=/nowhere,1,0 STUB_HAS_SESSION=1
+  run_in inner
+  assert_equals "$RC" 0
+  assert_equals "$CALLED" "tmux has-session -t =inner
+tmux new-session -d -s inner -c $WORK/inner
+tmux switch-client -t =inner"
+}
+
+test_inside_tmux_switches_to_an_existing_session() {
+  local -x TMUX=/nowhere,1,0
+  run_in inner
+  assert_equals "$CALLED" "tmux has-session -t =inner
+tmux switch-client -t =inner"
+}
+
+# Wait up to 5 seconds until the client of the inner server is in session $1.
+wait_for_client() {
+  local tries
+  for tries in {1..100}; do
+    CLIENT="$(inner list-clients -F '#{client_session}' 2>/dev/null)"
+    [[ "$CLIENT" == "$1" ]] && return 0
+    sleep 0.05
+  done
+  return 0
+}
+
+# A pane of the outer server is the terminal in which a client of the inner server
+# runs. Both have their sockets in a directory with a short path, because a socket
+# path may be only about 100 characters long.
+test_the_client_lands_in_the_exact_session() {
+  if ! command -v tmux >/dev/null; then
+    skip "tmux is not installed"
+    return
+  fi
+  local sockets="$(mktemp -d /tmp/tmux-auto.XXXXXX)"
+  local -x SHELL=/bin/sh TERM="${TERM:-xterm}"
+  [[ "$TERM" == dumb ]] && TERM=xterm
+  outer() { TMUX_TMPDIR="$sockets" tmux -L outer -f /dev/null "$@"; }
+  inner() { TMUX_TMPDIR="$sockets" tmux "$@"; }
+
+  {
+    mkdir -p "$WORK/foo" "$WORK/bar"
+    # Names that a prefix match would accept for foo and bar.
+    inner new-session -d -s foobar
+    inner new-session -d -s barbell
+    outer new-session -d -c "$WORK/foo" \
+      "env -u TMUX -u TMUX_PANE TMUX_TMPDIR='$sockets' '$SCRIPT_PATH'"
+    wait_for_client foo
+    assert_equals "$CLIENT" foo "from a plain terminal"
+
+    inner new-window -t "=foo:" -c "$WORK/bar" "'$SCRIPT_PATH' 2>'$WORK/inside.err'"
+    wait_for_client bar
+    assert_equals "$CLIENT" bar "from inside tmux: $(cat "$WORK/inside.err" 2>/dev/null)"
+    assert_equals "$(inner display-message -p -t "=bar:" '#{pane_current_path}')" "$WORK/bar"
+  } always {
+    # Name the sockets: tmux falls back to /tmp, the live server, once TMUX_TMPDIR is gone.
+    tmux -S "$sockets/tmux-$UID/default" kill-server 2>/dev/null
+    tmux -S "$sockets/tmux-$UID/outer" kill-server 2>/dev/null
+    rm -rf "$sockets"
+  }
+}
+
+describe "tmux-auto"
 run_test_functions
+rm -rf "$WORK"
 run_tests

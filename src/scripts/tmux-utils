@@ -3,70 +3,80 @@
 #
 # DESCRIPTION:
 #   Provides lightweight system monitoring functions for tmux status bar.
-#   Includes CPU, memory, and battery monitoring with caching to minimize overhead.
+#   Shows CPU, memory, battery and time, with caching to minimize overhead.
 #
 # USAGE:
 #   tmux-utils cpu       # Show CPU usage percentage
-#   tmux-utils memory    # Show memory usage percentage
+#   tmux-utils memory    # Show memory used in GB
 #   tmux-utils battery   # Show battery percentage and status
+#   tmux-utils clock     # Show the time with a clock face
 #
 # CACHING:
-#   Results cached for 10 seconds to avoid excessive system calls
+#   CPU and memory are cached for 10 seconds, the battery for 30
 #   Cache files stored in a per-user 0700 dir under XDG_RUNTIME_DIR/TMPDIR
+#
+# PERFORMANCE:
+#   tmux runs this once per segment on every status refresh. A cached segment and
+#   the clock use zsh builtins only, so they start no other process. The functions
+#   return their result in $REPLY because a $(...) call would fork.
 #
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
-# OS detection
-OS_TYPE=$(uname -s)
+zmodload zsh/datetime                 # $EPOCHSECONDS, strftime
+zmodload -F zsh/stat b:zstat          # stat(1) under a name that does not hide it
 
 # Cache configuration. Use a per-user directory so we don't write to
 # predictable /tmp paths (symlink-clobber risk on multi-user Linux).
-CACHE_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/tmux-utils-$(id -u)"
-mkdir -p -m 0700 "$CACHE_DIR" 2>/dev/null
-CPU_CACHE_FILE="$CACHE_DIR/cpu"
+CACHE_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/tmux-utils-$UID"
 CPU_PREV_TOTAL_FILE="$CACHE_DIR/cpu_prev_total"
 CPU_PREV_IDLE_FILE="$CACHE_DIR/cpu_prev_idle"
-MEM_CACHE_FILE="$CACHE_DIR/mem"
-BATTERY_CACHE_FILE="$CACHE_DIR/battery"
 
-# Function to get CPU usage percentage
-get_cpu_usage() {
-    local current_time=$(date +%s)
-    local cache_time=0
+# Where /proc and /sys are on Linux. The tests point this at canned files.
+LINUX_ROOT="${TMUX_UTILS_ROOT:-}"
 
-    if [ -f "$CPU_CACHE_FILE" ]; then
-        if [ "$OS_TYPE" = "Linux" ]; then
-            cache_time=$(stat -c %Y "$CPU_CACHE_FILE" 2>/dev/null || echo 0)
-        else
-            cache_time=$(stat -f %m "$CPU_CACHE_FILE" 2>/dev/null || echo 0)
-        fi
-        local age=$((current_time - cache_time))
+# Write a value to a cache file in one step: another tmux client can be reading it,
+# and an interrupted write must not leave half a value behind.
+# Usage: write_cache <file> <value>
+write_cache() {
+    zmodload -F zsh/files b:zf_mv         # mv(1) without starting a process
+    print -r -- "$2" > "$1.$$" && zf_mv -f "$1.$$" "$1"
+}
 
-        if [ "$age" -lt 10 ]; then
-            cat "$CPU_CACHE_FILE"
-            return
+# Set $REPLY to the cached value of a segment, or call a function that computes it.
+# Usage: cached <cache file name> <lifetime in seconds> <function>
+cached() {
+    local file="$CACHE_DIR/$1"
+    local -a mtime
+    if zstat -A mtime +mtime "$file" 2>/dev/null; then
+        local age=$((EPOCHSECONDS - mtime[1]))
+        if ((age >= 0 && age < $2)); then
+            REPLY="$(<"$file")"
+            # A full disk can leave an empty file behind.
+            [ -n "$REPLY" ] && return
         fi
     fi
 
-    local cpu_percent=0
-    if [ "$OS_TYPE" = "Linux" ]; then
-        # Read /proc/stat for CPU times
-        local cpu_line=$(grep "^cpu " /proc/stat)
-        local user=$(echo "$cpu_line" | awk '{print $2}')
-        local nice=$(echo "$cpu_line" | awk '{print $3}')
-        local system=$(echo "$cpu_line" | awk '{print $4}')
-        local idle=$(echo "$cpu_line" | awk '{print $5}')
-        local iowait=$(echo "$cpu_line" | awk '{print $6}')
-        local irq=$(echo "$cpu_line" | awk '{print $7}')
-        local softirq=$(echo "$cpu_line" | awk '{print $8}')
+    [ -d "$CACHE_DIR" ] || mkdir -p -m 0700 "$CACHE_DIR" 2>/dev/null
+    REPLY=""
+    "$3"
+    write_cache "$file" "$REPLY"
+}
 
-        local total_cpu_time=$((user + nice + system + idle + iowait + irq + softirq))
-        local idle_time=$((idle + iowait))
+# Function to get CPU usage percentage
+get_cpu_usage() {
+    local -i cpu_percent=0
+    if [[ "$OSTYPE" == linux* ]]; then
+        # First line of /proc/stat: cpu user nice system idle iowait irq softirq ...
+        local -a cpu_line
+        read -rA cpu_line < "$LINUX_ROOT/proc/stat"
+
+        local total_cpu_time=$((${(j:+:)cpu_line[2,8]}))
+        local idle_time=$((cpu_line[5] + cpu_line[6]))
 
         local prev_total=0
         local prev_idle=0
-        [ -f "$CPU_PREV_TOTAL_FILE" ] && prev_total=$(cat "$CPU_PREV_TOTAL_FILE")
-        [ -f "$CPU_PREV_IDLE_FILE" ] && prev_idle=$(cat "$CPU_PREV_IDLE_FILE")
+        [ -f "$CPU_PREV_TOTAL_FILE" ] && prev_total=$(<"$CPU_PREV_TOTAL_FILE")
+        [ -f "$CPU_PREV_IDLE_FILE" ] && prev_idle=$(<"$CPU_PREV_IDLE_FILE")
 
         local total_diff=$((total_cpu_time - prev_total))
         local idle_diff=$((idle_time - prev_idle))
@@ -75,125 +85,84 @@ get_cpu_usage() {
             cpu_percent=$((100 * (total_diff - idle_diff) / total_diff))
         fi
 
-        echo "$total_cpu_time" > "$CPU_PREV_TOTAL_FILE"
-        echo "$idle_time" > "$CPU_PREV_IDLE_FILE"
+        write_cache "$CPU_PREV_TOTAL_FILE" "$total_cpu_time"
+        write_cache "$CPU_PREV_IDLE_FILE" "$idle_time"
     else
-        # macOS implementation
-        local cpu_sum=$(ps aux | awk 'NR>1 {sum+=$3} END {print sum}')
+        # macOS implementation. Asking ps for this one column is several times
+        # faster than `ps aux`, which also looks up every process's arguments.
+        local -a process_cpu=($(LC_ALL=C ps -A -o %cpu=))
         local cpu_cores=$(sysctl -n hw.ncpu)
-        cpu_percent=$(echo "scale=0; $cpu_sum / $cpu_cores" | bc | cut -d. -f1)
+        cpu_percent=$(((${(j:+:)process_cpu:-0}) / ${cpu_cores:-1}))
     fi
 
-    [ "$cpu_percent" -lt 0 ] && cpu_percent=0
-    echo "$cpu_percent" > "$CPU_CACHE_FILE"
-    echo "$cpu_percent"
+    ((cpu_percent < 0)) && cpu_percent=0
+    REPLY="$cpu_percent"
 }
 
-# Function to get memory usage
+# Function to get memory usage: percentage and whole gigabytes
 get_memory_usage() {
-    local current_time=$(date +%s)
-    local cache_time=0
-
-    if [ -f "$MEM_CACHE_FILE" ]; then
-        if [ "$OS_TYPE" = "Linux" ]; then
-            cache_time=$(stat -c %Y "$MEM_CACHE_FILE" 2>/dev/null || echo 0)
-        else
-            cache_time=$(stat -f %m "$MEM_CACHE_FILE" 2>/dev/null || echo 0)
-        fi
-        local age=$((current_time - cache_time))
-
-        if [ "$age" -lt 5 ]; then
-            cat "$MEM_CACHE_FILE"
-            return
-        fi
-    fi
-
     local mem_percent=0
     local mem_gb=0
-    if [ "$OS_TYPE" = "Linux" ]; then
-        local mem_info=$(grep -E '^(MemTotal|MemFree|Buffers|Cached|SReclaimable)' /proc/meminfo)
-        local mem_total=$(echo "$mem_info" | grep "MemTotal" | awk '{print $2}')
-        local mem_free=$(echo "$mem_info" | grep "MemFree" | awk '{print $2}')
-        local buffers=$(echo "$mem_info" | grep "Buffers" | awk '{print $2}')
-        local cached=$(echo "$mem_info" | grep "Cached" | awk '{print $2}')
-        local sreclaimable=$(echo "$mem_info" | grep "SReclaimable" | awk '{print $2}')
-        
-        local mem_used=$((mem_total - mem_free - buffers - cached - sreclaimable))
-        mem_percent=$((mem_used * 100 / mem_total))
-        mem_gb=$(echo "scale=0; $mem_used / 1024 / 1024" | bc)
-    else
-        # macOS implementation
-        local vm_stat=$(vm_stat)
-        local pages_free=$(echo "$vm_stat" | grep "Pages free" | awk '{print $3}' | tr -d '.' || echo "0")
-        local pages_active=$(echo "$vm_stat" | grep "Pages active" | awk '{print $3}' | tr -d '.' || echo "0")
-        local pages_inactive=$(echo "$vm_stat" | grep "Pages inactive" | awk '{print $3}' | tr -d '.' || echo "0")
-        local pages_speculative=$(echo "$vm_stat" | grep "Pages speculative" | awk '{print $3}' | tr -d '.' || echo "0")
-        local pages_wired=$(echo "$vm_stat" | grep "Pages wired down" | awk '{print $4}' | tr -d '.' || echo "0")
-        local pages_compressed=$(echo "$vm_stat" | grep "Pages occupied by compressor" | awk '{print $5}' | tr -d '.' || echo "0")
+    local line key
+    local -A amount
+    if [[ "$OSTYPE" == linux* ]]; then
+        # Lines look like "MemTotal:  16384000 kB"
+        while read -r key line; do
+            amount[${key%:}]="${line% kB}"
+        done < "$LINUX_ROOT/proc/meminfo"
 
-        local pages_used=$((pages_active + pages_wired + pages_compressed))
-        local pages_total=$((pages_free + pages_active + pages_inactive + pages_speculative + pages_wired + pages_compressed))
+        local mem_used=$((amount[MemTotal] - amount[MemFree] - amount[Buffers]
+            - amount[Cached] - amount[SReclaimable]))
+        mem_percent=$((mem_used * 100 / amount[MemTotal]))
+        mem_gb=$((mem_used / 1024 / 1024))
+    else
+        # macOS implementation. Lines look like "Pages free:  74792."
+        local vm_stat="$(vm_stat)"
+        for line in ${(f)vm_stat}; do
+            [[ "$line" == Pages\ * ]] && amount[${line%%:*}]="${${line##*: }%.}"
+        done
+
+        local pages_used=$((amount[Pages active] + amount[Pages wired down]
+            + amount[Pages occupied by compressor]))
+        local pages_total=$((pages_used + amount[Pages free] + amount[Pages inactive]
+            + amount[Pages speculative]))
 
         # Page size differs across Macs (16K on Apple Silicon, 4K on Intel)
-        local page_size=$(sysctl -n hw.pagesize 2>/dev/null || echo "16384")
-        mem_percent=$(echo "scale=0; $pages_used * 100 / $pages_total" | bc)
-        mem_gb=$(echo "scale=0; $pages_used * $page_size / 1024 / 1024 / 1024" | bc)
+        local page_size=16384
+        [[ "$vm_stat" =~ 'page size of ([0-9]+) bytes' ]] && page_size="${match[1]}"
+        ((pages_total > 0)) && mem_percent=$((pages_used * 100 / pages_total))
+        mem_gb=$((pages_used * page_size / 1024 / 1024 / 1024))
     fi
 
-    echo "$mem_percent $mem_gb" > "$MEM_CACHE_FILE"
-    echo "$mem_percent $mem_gb"
+    REPLY="$mem_percent $mem_gb"
 }
 
 # Function to get battery status
 get_battery_status() {
-    local current_time=$(date +%s)
-    local cache_time=0
-
-    if [ -f "$BATTERY_CACHE_FILE" ]; then
-        if [ "$OS_TYPE" = "Linux" ]; then
-            cache_time=$(stat -c %Y "$BATTERY_CACHE_FILE" 2>/dev/null || echo 0)
-        else
-            cache_time=$(stat -f %m "$BATTERY_CACHE_FILE" 2>/dev/null || echo 0)
-        fi
-        local age=$((current_time - cache_time))
-
-        if [ "$age" -lt 30 ]; then
-            cat "$BATTERY_CACHE_FILE"
-            return
-        fi
-    fi
-
-    local battery_percent=0
-    local battery_info=""
+    local battery_percent=""
     local on_ac=0
-    if [ "$OS_TYPE" = "Linux" ]; then
-        local battery_dir=$(find /sys/class/power_supply -name 'BAT*' | head -n 1)
-        if [ -n "$battery_dir" ]; then
-            battery_percent=$(cat "$battery_dir/capacity")
+    if [[ "$OSTYPE" == linux* ]]; then
+        local power="$LINUX_ROOT/sys/class/power_supply"
+        local -a battery_dir=("$power"/BAT*(N))
+        local -a ac_dir=("$power"/(AC|ADP)*(N))
+        if ((${#battery_dir})); then
+            battery_percent=$(cat "${battery_dir[1]}/capacity" 2>/dev/null)
         fi
-        # `find` uses fnmatch, not brace expansion — list each pattern explicitly
-        local ac_dir=$(find /sys/class/power_supply \( -name 'AC*' -o -name 'ADP*' \) 2>/dev/null | head -n 1)
-        if [ -n "$ac_dir" ] && [ "$(cat "$ac_dir/online" 2>/dev/null)" = "1" ]; then
+        if ((${#ac_dir})) && [ "$(cat "${ac_dir[1]}/online" 2>/dev/null)" = "1" ]; then
             on_ac=1
         fi
     else
-        # macOS implementation
-        battery_info=$(pmset -g batt | grep -E "[0-9]+%")
-        if [ -n "$battery_info" ]; then
-            battery_percent=$(echo "$battery_info" | grep -o "[0-9]\+%" | tr -d '%')
-        fi
-        if pmset -g batt | grep -q "'AC Power'"; then
-            on_ac=1
-        fi
+        # macOS implementation. pmset lists a UPS too, so look for the battery of the
+        # Mac first. Without one, show the first source that has a percentage.
+        local battery_info="$(pmset -g batt)"
+        local internal=$'InternalBattery[^%\n]*[^0-9%\n]([0-9]+)%'
+        [[ "$battery_info" =~ "$internal" || "$battery_info" =~ '([0-9]+)%' ]] \
+            && battery_percent="${match[1]}"
+        [[ "$battery_info" == *"'AC Power'"* ]] && on_ac=1
     fi
 
-    if [ -z "$battery_info" ] && [ "$OS_TYPE" != "Linux" ]; then
-        echo "No battery"
-        return
-    fi
-    
     if [ -z "$battery_percent" ]; then
-        echo "No battery"
+        REPLY="No battery"
         return
     fi
 
@@ -206,7 +175,8 @@ get_battery_status() {
         icon="🔋"
     fi
 
-    local bars=$(generate_bars "$battery_percent" "battery")
+    generate_bars "$battery_percent" "battery"
+    local bars="$REPLY"
     local text_color
     if [ "$battery_percent" -ge 50 ]; then
         text_color="#[fg=green,bold]"
@@ -216,9 +186,7 @@ get_battery_status() {
         text_color="#[fg=red,bold]"
     fi
 
-    local battery_output="${icon} ${bars} ${text_color}${battery_percent}%#[default]"
-    echo "$battery_output" > "$BATTERY_CACHE_FILE"
-    echo "$battery_output"
+    REPLY="${icon} ${bars} ${text_color}${battery_percent}%#[default]"
 }
 
 # Function to generate bar visualization with colors
@@ -303,16 +271,17 @@ generate_bars() {
             bars="${bars}${empty}"
         fi
     done
-    bars="${bars}#[default]"
-
-    echo "$bars"
+    REPLY="${bars}#[default]"
 }
 
 # Clock function with emoji
 get_clock() {
-    local hour=$(date +%I | sed 's/^0//')  # 12-hour format without leading zero
-    local minute=$(date +%M)
-    local clock
+    local now=$EPOCHSECONDS
+    local hour minute time clock
+    strftime -s hour %I "$now"
+    hour="${hour#0}"  # 12-hour format without leading zero
+    strftime -s minute %M "$now"
+    strftime -s time %H:%M "$now"
 
     # Determine if it's closer to the hour or half-hour
     if [ "$minute" -lt 15 ]; then
@@ -369,14 +338,16 @@ get_clock() {
         esac
     fi
 
-    echo "${clock} $(date +%H:%M)"
+    echo "${clock} ${time}"
 }
 
 # Main command dispatcher
 case "$1" in
     cpu)
-        cpu_percent=$(get_cpu_usage)
-        bars=$(generate_bars "$cpu_percent" "cpu_mem")
+        cached cpu 10 get_cpu_usage
+        cpu_percent="$REPLY"
+        generate_bars "$cpu_percent" "cpu_mem"
+        bars="$REPLY"
         # Get color for text with bold
         if [ "$cpu_percent" -le 49 ]; then
             text_color="#[fg=green,bold]"
@@ -389,8 +360,11 @@ case "$1" in
         ;;
 
     memory)
-        read mem_percent mem_gb <<< "$(get_memory_usage)"
-        bars=$(generate_bars "$mem_percent" "memory")
+        cached mem 10 get_memory_usage
+        mem_percent="${REPLY% *}"
+        mem_gb="${REPLY#* }"
+        generate_bars "$mem_percent" "memory"
+        bars="$REPLY"
         # Get color for text with bold
         if [ "$mem_percent" -le 74 ]; then
             text_color="#[fg=green,bold]"
@@ -403,24 +377,20 @@ case "$1" in
         ;;
 
     battery)
-        get_battery_status
+        cached battery 30 get_battery_status
+        echo "$REPLY"
         ;;
 
     clock)
         get_clock
         ;;
 
-    clock-simple)
-        echo "$(date +%H:%M)"
-        ;;
-
     *)
-        echo "Usage: $0 {cpu|memory|battery|clock|clock-simple}"
+        echo "Usage: $0 {cpu|memory|battery|clock}"
         echo "  cpu         - Show CPU usage with bars and percentage"
         echo "  memory      - Show memory usage with bars and GB used"
         echo "  battery     - Show battery status with icon and percentage"
         echo "  clock       - Show time with emoji clock face"
-        echo "  clock-simple - Show time in HH:MM format only"
         exit 1
         ;;
 esac

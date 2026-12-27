@@ -6,6 +6,13 @@
 # helpers at all, and it sits on the interactive tmux-attach path where the
 # lib source cost buys nothing.
 
+if [[ ${1:-} == (-h|--help) ]]; then
+  print "Usage: tmux-auto [path]"
+  print "Attach to the tmux session named after the git repository or directory at"
+  print "path (default: the current directory), or create it. Inside tmux, switch to it."
+  exit 0
+fi
+
 if (( $# > 1 )); then
   print -u2 "tmux-auto: too many arguments"
   exit 2
@@ -29,9 +36,14 @@ name=${name//:/-}
 name=${name#.}
 name=${name//./_}
 
-# Check if session already exists
-if tmux has-session -t "$name" 2>/dev/null; then
-  tmux attach -t "$name"
-else
-  tmux new-session -s "$name"
+# A client inside tmux has to be switched: attaching there would nest sessions.
+# "=" asks for this exact name, because tmux otherwise accepts a prefix of one.
+if [[ -n ${TMUX:-} ]]; then
+  tmux has-session -t "=$name" 2>/dev/null \
+    || tmux new-session -d -s "$name" -c "$PWD" \
+    || exit
+  exec tmux switch-client -t "=$name"
 fi
+
+# -A attaches if a session with exactly this name exists.
+exec tmux new-session -A -s "$name"

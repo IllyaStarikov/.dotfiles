@@ -1,0 +1,12 @@
+#compdef tmux-utils
+
+# Zsh completion for tmux-utils (segments of the tmux status line)
+
+local -a segments=(
+  'cpu:CPU usage with bars and percentage'
+  'memory:Memory usage with bars and GB used'
+  'battery:Battery status with icon and percentage'
+  'clock:Time with a clock face'
+)
+
+_arguments '1:segment:{ _describe -t segments segment segments }'

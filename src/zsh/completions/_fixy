@@ -1,0 +1,30 @@
+#compdef fixy
+
+# Zsh completion for fixy (universal code formatter)
+
+# The values of --type: every language in the config, by name and by extension.
+_fixy_types() {
+  local config="${DOTFILES:-$HOME/.dotfiles}/config/fixy.json"
+  local -aU types=(python lua sh)
+  if (( $+commands[jq] )) && [[ -f "$config" ]]; then
+    types=(${(f)"$(jq -r '.extensions | to_entries[]
+      | .key, (.value.language // empty | ascii_downcase)' "$config" 2>/dev/null)"})
+  fi
+  _describe -t types 'file type' types
+}
+
+_arguments \
+  '(- *)'{-h,--help}'[Show help message]' \
+  '(-a --all)'{-a,--all}'[Apply all operations (default)]' \
+  '(-t --trailing)'{-t,--trailing}'[Remove trailing whitespace]' \
+  '(-T --tabs)'{-T,--tabs}'[Convert tabs to spaces]' \
+  '(-q --quotes)'{-q,--quotes}'[Normalize smart quotes]' \
+  '(-f --formatters)'{-f,--formatters}'[Apply language formatters]' \
+  '(-s --sorted)'{-s,--sorted}'[Apply keep-sorted to marked sections]' \
+  '(-N --newline)'{-N,--newline}'[Ensure exactly one trailing newline]' \
+  '(-p --parallel)'{-p,--parallel}'[Process files in parallel]::jobs:' \
+  '--type[Override file type detection]:file type:_fixy_types' \
+  '(-n --dry-run)'{-n,--dry-run}'[Show what would be done]' \
+  '(-v --verbose)'{-v,--verbose}'[Verbose output]' \
+  '(-c --config)'{-c,--config}'[Use alternate config file]:config file:_files -g "*.json(-.)"' \
+  '*:file:_files'
