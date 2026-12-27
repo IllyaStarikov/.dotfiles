@@ -174,7 +174,17 @@ test_fetch_allows_only_https_with_tls_1_2() {
     assert_not_equals "${args[(I)$flag]}" 0 "curl gets no $flag" || return 1
   done
   assert_equals "${args[${args[(I)--output]} + 1]}" "$dest" "--output" \
-    && assert_equals "${args[-1]}" "$url" "the last argument"
+    && assert_equals "${args[-1]}" "$url" "the last argument" \
+    && assert_equals "${args[${args[(I)--max-time]} + 1]}" 60 "--max-time" || return 1
+
+  # install.sh allows a release archive more time.
+  (
+    source "$DOTFILES_DIR/src/lib/installer.zsh"
+    curl() { print -rl -- "$@" >"$calls"; }
+    _installer_fetch "$url" "$dest" 600
+  )
+  args=("${(@f)$(<"$calls")}")
+  assert_equals "${args[${args[(I)--max-time]} + 1]}" 600 "--max-time with a limit"
 }
 
 test_fetch_reports_a_failed_download() {

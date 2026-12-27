@@ -686,7 +686,7 @@ unpack_linux_release() {
     *) unpack=(chmod +x "$archive") ;;
   esac
   info "Downloading $name from $url"
-  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 --output "$archive" "$url" \
+  if ! _installer_fetch "$url" "$archive" 600 \
     || ! _installer_verify_sha "$archive" "$sha" \
     || ! "${unpack[@]}"; then
     warning "The $name release could not be downloaded, verified or unpacked"

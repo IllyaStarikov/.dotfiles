@@ -46,11 +46,13 @@ _installer_expected_sha() {
     '.installers | if has($key) then .[$key] | tostring else empty end' "$INSTALLER_URLS_JSON"
 }
 
-# Download to a tempfile with secure-transport flags.
+# Download to a file with secure-transport flags. A release archive needs more than the
+# usual 60 seconds.
+# Usage: _installer_fetch <url> <file> [<seconds>]
 _installer_fetch() {
   local url="$1" dest="$2"
   curl --proto '=https' --tlsv1.2 --fail --show-error --silent --location \
-    --retry 3 --max-time 60 \
+    --retry 3 --max-time "${3:-60}" \
     --output "$dest" \
     "$url"
 }
