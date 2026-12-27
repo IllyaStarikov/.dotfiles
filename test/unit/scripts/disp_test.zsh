@@ -345,6 +345,30 @@ test_help_and_dispatch() {
   fi
 }
 
+# A mistake at the command line gets one line. The call stack is for debugging disp.
+test_call_stack_only_on_request() {
+  test_case "disp: a misuse error is a single line"
+  _run_capture env LOG_LEVEL=INFO DIE_STACK_TRACE= "${SCRIPT}" teleport
+  if ((_LAST_RC == 2)) && [[ "${_LAST_OUT}" == "[ERROR] Unknown subcommand: 'teleport'"* ]] \
+    && [[ "${_LAST_OUT}" != *$'\n'* ]]; then
+    pass
+  else
+    fail "Expected one line and rc=2, got rc=${_LAST_RC}: ${_LAST_OUT}"
+  fi
+
+  local setting=""
+  for setting in LOG_LEVEL=DEBUG DIE_STACK_TRACE=1; do
+    test_case "disp: ${setting} adds the call stack to an error"
+    _run_capture env LOG_LEVEL=INFO DIE_STACK_TRACE= "${setting}" "${SCRIPT}" teleport
+    if ((_LAST_RC == 2)) && [[ "${_LAST_OUT}" == *"Unknown subcommand"* ]] \
+      && [[ "${_LAST_OUT}" == *$'\nStack trace:\n'*"/disp:"*" in main"* ]]; then
+      pass
+    else
+      fail "Expected a call stack and rc=2, got rc=${_LAST_RC}: ${_LAST_OUT}"
+    fi
+  done
+}
+
 # ============================================================================
 # 3. Duration & Flag Validation Checks
 # ============================================================================
@@ -928,6 +952,7 @@ test_mocked_off_sleep_status() {
 test_static_and_completion
 test_completion_offers
 test_help_and_dispatch
+test_call_stack_only_on_request
 test_validation
 test_empty_duration
 test_mocked_wake

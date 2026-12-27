@@ -33,9 +33,6 @@ source "${0:A:h:h}/lib/init.zsh" || {
   exit 1
 }
 
-# Keep CLI misuse errors crisp (single-line message without stack frames).
-DIE_STACK_TRACE=0
-
 # $EPOCHSECONDS and strftime for fork-free timing across macOS and Linux.
 zmodload zsh/datetime 2>/dev/null
 
