@@ -17,7 +17,8 @@ local GROUPS = {
   { 4.5, "Normal", "Normal" },
   { 3.5, "NormalFloat", "NormalFloat" },
   { 3.5, "Pmenu", "Pmenu" },
-  { 3.5, "StatusLine", "StatusLine" },
+  { 4.5, "StatusLine", "StatusLine" },
+  { 4.5, "StatusLineTerm", "StatusLineTerm" },
   { 3.5, "WhichKeyDesc", "NormalFloat" },
   -- Code, diagnostics and search
   { 3.0, "Function", "Normal" },
@@ -79,6 +80,10 @@ local GROUPS = {
 -- { minimum, group, group around it }: backgrounds that have to stand out
 local BACKGROUNDS = {
   { 1.13, "TelescopeSelection", "TelescopeNormal" },
+  -- The other places where the symbol under the cursor is used
+  { 1.13, "LspReferenceText", "Normal" },
+  { 1.13, "LspReferenceRead", "Normal" },
+  { 1.13, "LspReferenceWrite", "Normal" },
 }
 
 -- { minimum, option } of tmux, whose value starts with fg=...,bg=...

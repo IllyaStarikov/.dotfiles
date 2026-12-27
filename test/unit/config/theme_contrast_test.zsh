@@ -79,7 +79,9 @@ test_unreadable_template_is_rejected() {
   copy_theme_tree
   local file="$THEME_COPY/templates/neovim.lua"
   sed -E 's/ (FloatBorder|BlinkCmpLabelDescription) = \{ fg = [a-z._]+/ \1 = { fg = c.surface/
-    s/ (TelescopeSelection = .* bg =) .* \}/ \1 c.bg }/' "$file" >"$file.new"
+    s/ (TelescopeSelection = .* bg =) .* \}/ \1 c.bg }/
+    s/ (LspReferenceRead = \{ bg =) [a-z._]+/ \1 c.bg/
+    s/ (StatusLine = \{ fg =) [a-z._]+/ \1 c.red/' "$file" >"$file.new"
   mv "$file.new" "$file"
   validate_copy
   assert_equals "$STATUS" 1
@@ -87,6 +89,10 @@ test_unreadable_template_is_rejected() {
   assert_contains "$REPLY" "tokyonight_night: FloatBorder on NormalFloat has contrast 1.00"
   assert_contains "$REPLY" \
     "tokyonight_night: background of TelescopeSelection on TelescopeNormal has contrast 1.00"
+  assert_contains "$REPLY" \
+    "tokyonight_night: background of LspReferenceRead on Normal has contrast 1.00"
+  assert_not_contains "$REPLY" "LspReferenceText"
+  assert_contains "$REPLY" "tokyonight_moon: StatusLine has contrast 4.07, below 4.50"
 }
 
 test_unreadable_terminal_colors_are_rejected() {

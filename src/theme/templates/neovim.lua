@@ -75,6 +75,20 @@ local function readable_muted(c)
   return c.fg
 end
 
+-- The text of the statusline, on c.surface. A few palettes have a c.fg that is too close to
+-- that, so it moves toward black or white in small steps until it can be read.
+local function statusline_text(c)
+  local against_black = contrast("#000000", c.surface)
+  local strongest = against_black > contrast("#ffffff", c.surface) and "#000000" or "#ffffff"
+  for step = 0, 20 do
+    local color = blend(strongest, c.fg, step / 20)
+    if contrast(color, c.surface) >= 4.5 then
+      return color
+    end
+  end
+  return strongest
+end
+
 -- The background of the selected row in a list. c.surface marks it well enough where it
 -- differs from c.bg. In some palettes, such as tokyonight_storm, the two are nearly the same.
 local function selected_row(c)
@@ -92,6 +106,7 @@ end
 function M.setup()
   local c = M.colors
   local subtle = readable_muted(c)
+  local bar_text = statusline_text(c)
   local h1_band, h1_text = heading(c, c.red)
   local h2_band, h2_text = heading(c, c.magenta)
   local h3_band, h3_text = heading(c, c.cyan)
@@ -101,7 +116,7 @@ function M.setup()
 
   -- Reset all highlights
   vim.cmd("hi clear")
-  if vim.fn.exists("syntax_on") then
+  if vim.fn.exists("syntax_on") == 1 then
     vim.cmd("syntax reset")
   end
 
@@ -183,9 +198,9 @@ function M.setup()
     qfLineNr = { fg = subtle },
 
     -- Status/Tab line
-    StatusLine = { fg = c.fg, bg = c.surface },
+    StatusLine = { fg = bar_text, bg = c.surface },
     StatusLineNC = { fg = subtle, bg = c.surface },
-    StatusLineTerm = { fg = c.fg, bg = c.surface },
+    StatusLineTerm = { fg = bar_text, bg = c.surface },
     StatusLineTermNC = { fg = subtle, bg = c.surface },
     TabLine = { fg = c.fg, bg = c.surface },
     TabLineFill = { bg = c.surface },
@@ -415,9 +430,10 @@ function M.setup()
     ["@string.special.url"] = { fg = c.blue, underline = true },
 
     -- LSP
-    LspReferenceText = { bg = c.surface },
-    LspReferenceRead = { bg = c.surface },
-    LspReferenceWrite = { bg = c.surface },
+    -- c.surface would not show on the cursor line, and hardly at all in some palettes.
+    LspReferenceText = { bg = c.selection },
+    LspReferenceRead = { bg = c.selection },
+    LspReferenceWrite = { bg = c.selection, underline = true },
     LspSignatureActiveParameter = { fg = c.accent },
     LspCodeLens = { fg = subtle },
     LspInlayHint = { fg = subtle, bg = c.surface },

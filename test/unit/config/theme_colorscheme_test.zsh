@@ -132,6 +132,18 @@ for _, group in ipairs(vim.fn.getcompletion("", "highlight")) do
   builtin[group] = true
 end
 
+-- True if loading the file of a colorscheme runs `:syntax reset`.
+local function resets_syntax(file)
+  local vim_cmd, found = vim.cmd, false
+  vim.cmd = function(command)
+    found = found or command == "syntax reset"
+    vim_cmd(command)
+  end
+  dofile(file)
+  vim.cmd = vim_cmd
+  return found
+end
+
 local count = 0
 for file in vim.fs.dir(dir) do
   theme = file:gsub("%.lua$", "")
@@ -190,6 +202,15 @@ for file in vim.fs.dir(dir) do
     end
   end
 
+  -- An assignment to the symbol under the cursor looks different from the other places
+  local read = hl("LspReferenceRead")
+  if vim.deep_equal(read, hl("LspReferenceWrite")) then
+    problem("reference", "LspReferenceWrite looks like LspReferenceRead")
+  end
+  if not vim.deep_equal(read, hl("LspReferenceText")) then
+    problem("reference", "LspReferenceText does not look like LspReferenceRead")
+  end
+
   -- Text colored as added, removed or changed
   local expected = {
     ["@diff.plus"] = "green",
@@ -211,6 +232,12 @@ for file in vim.fs.dir(dir) do
 end
 
 theme = "template"
+for _, state in ipairs({ "on", "off" }) do
+  vim.cmd.syntax(state)
+  if resets_syntax(dir .. "/tokyonight_night.lua") ~= (state == "on") then
+    problem("syntax", "wrong use of `:syntax reset` with syntax %s", state)
+  end
+end
 for _, group in ipairs(vim.fn.getcompletion("", "highlight")) do
   if not builtin[group] and not has_user(group) then
     problem("unused", "%s belongs to no installed plugin", group)
@@ -256,6 +283,16 @@ test_gitsigns_previews_are_readable() {
 test_markdown_heading_levels_differ() {
   assert_not_empty "$REPORT_TEXT" "Nothing was measured"
   assert_empty "$(problems heading)"
+}
+
+test_references_show_where_a_symbol_is_written() {
+  assert_not_empty "$REPORT_TEXT" "Nothing was measured"
+  assert_empty "$(problems reference)"
+}
+
+test_syntax_is_only_reset_when_it_is_on() {
+  assert_not_empty "$REPORT_TEXT" "Nothing was measured"
+  assert_empty "$(problems syntax)"
 }
 
 test_status_text_uses_the_palette() {

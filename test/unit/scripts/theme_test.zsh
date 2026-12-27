@@ -20,6 +20,20 @@ test_forwards_arguments_and_status() {
   assert_equals "$rc" 3 "Should return the exit status of the switcher"
 }
 
+# When the repo is not in ~/.dotfiles, the switcher is next to the script itself. ~/.scripts is
+# a link to its directory, and the script can be linked from a directory in PATH as well.
+test_finds_the_switcher_through_a_symlink() {
+  mkdir -p "$WORK/dotfiles/src/scripts" "$WORK/links"
+  cp "$THEME_SCRIPT" "$WORK/dotfiles/src/scripts/theme"
+  ln -s "$WORK/dotfiles/src/scripts/theme" "$WORK/links/theme"
+  ln -s "$WORK/dotfiles/src/scripts" "$WORK/links/scripts"
+  local link output
+  for link in theme scripts/theme; do
+    output="$(DOTFILES="$WORK/empty" "$WORK/links/$link" day 2>&1)"
+    assert_equals "$output" "<day>" "Started through $link"
+  done
+}
+
 test_reports_a_missing_switcher() {
   # A copy outside the repo has no switcher next to it to fall back on.
   cp "$THEME_SCRIPT" "$WORK/bin/theme"

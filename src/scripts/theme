@@ -8,7 +8,7 @@
 # USAGE:
 #   theme [THEME|OPTION]
 #
-#   theme         # Interactive picker with live preview
+#   theme         # Interactive picker; without a terminal or fzf, like auto
 #   theme auto    # Light or dark default, from the macOS appearance
 #   theme dark    # Switch to dark theme
 #   theme light   # Switch to light theme
@@ -21,8 +21,8 @@
 DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 if [[ -f "$DOTFILES/src/theme/switch-theme.sh" ]]; then
     THEME_SWITCHER="$DOTFILES/src/theme/switch-theme.sh"
-elif [[ -f "$(dirname "$0")/../theme/switch-theme.sh" ]]; then
-    THEME_SWITCHER="$(dirname "$0")/../theme/switch-theme.sh"
+elif [[ -f "${0:A:h}/../theme/switch-theme.sh" ]]; then
+    THEME_SWITCHER="${0:A:h}/../theme/switch-theme.sh"
 else
     echo "Error: Theme switcher not found" >&2
     echo "Expected location: $DOTFILES/src/theme/switch-theme.sh" >&2

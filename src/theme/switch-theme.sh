@@ -13,7 +13,7 @@
 # USAGE:
 #   switch-theme.sh [THEME|OPTION]      (--help lists the options)
 #
-#   switch-theme.sh         # Interactive picker; without a terminal, like auto
+#   switch-theme.sh         # Interactive picker; without a terminal or fzf, like auto
 #   switch-theme.sh auto    # Light or dark default, from the OS appearance
 #   switch-theme.sh day     # TokyoNight Day (light)
 #   switch-theme.sh night   # TokyoNight Night (dark)

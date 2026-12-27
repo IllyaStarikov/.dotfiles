@@ -39,9 +39,9 @@ switch-theme.sh         # Main switching script (zsh)
 validate-themes.sh      # Checks that every theme is complete and readable: all of
                         #   its files and no others, valid colors, an entry in
                         #   config/themes.json, and enough contrast
-check-contrast.lua      # Minimum contrast of each kind of text, of borders and of
-                        #   the selected row, and the light palettes that stay
-                        #   below it; run by validate-themes.sh
+check-contrast.lua      # Minimum contrast of each kind of text, of borders, of the
+                        #   selected row and of LSP references, and the light
+                        #   palettes that stay below it; run by validate-themes.sh
 generate-theme.sh       # Generate configs from templates + colors.json
 regenerate-all.sh       # Regenerate all 57 themes; --check lists the ones that
                         #   differ from the generator's output and writes nothing
@@ -102,6 +102,9 @@ source ~/.config/theme/current-theme.sh
 # ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=#8991b4"   (text color blended into the background)
 ```
 
+Open zsh shells load this file again at their next prompt when it has changed. A shell that ran
+`theme-local` keeps its own theme until `theme` runs in it.
+
 ### Applications
 
 ```toml
@@ -125,7 +128,7 @@ source-file ~/.config/tmux/theme.conf
 
 | Flag | Description |
 |------|-------------|
-| (no args) | Interactive picker with live preview |
+| (no args) | Interactive picker with live preview; without a terminal or fzf, like `auto` |
 | `auto`, `--auto` | Auto-detect from macOS appearance |
 | `light`, `dark` | Default light or dark theme (`THEME_LIGHT` and `THEME_DARK` override) |
 | `--local THEME` | Session-only theming (terminal OSC + tmux session-local) |
