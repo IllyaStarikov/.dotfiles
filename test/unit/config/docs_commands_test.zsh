@@ -131,6 +131,32 @@ test_quick_edits_open_the_file_that_the_page_says() {
   assert_greater_than $checked 5 "the files should be found"
 }
 
+# Run both servers with a stand-in for Python, which writes down the address and the port.
+test_servers_are_open_to_whom_the_page_says() {
+  local SANDBOX STUBS name text call
+  local -i checked=0
+  new_sandbox docs_servers
+  make_stub "$STUBS/python3" ''
+  mkdir "$SANDBOX/project"
+  table_rows Command "$PAGES/shell.md" | while IFS=$'\t' read -r name text; do
+    [[ "$name" == (serve|share)\ * ]] || continue
+    checked+=1
+    : >"$SANDBOX/log"
+    sandbox_zsh -f -c 'source "$HOME/.zshenv"
+      source "$HOME/.zshrc"
+      cd "$HOME/project" && eval "$1"' zsh "${name%% *}"
+    call="$(grep http.server "$SANDBOX/log")"
+    assert_not_empty "$call" "$name should start a server" || continue
+    if [[ "$call" == *" --bind 127.0.0.1 "* ]]; then
+      assert_contains "$text" "this computer only" "$name"
+    else
+      assert_contains "$text" "whole network" "$name"
+    fi
+    [[ "$text" == *" on port "* ]] && assert_contains "$text" " on port ${call##* }" "$name"
+  done
+  assert_equals $checked 2 "the servers should be found"
+}
+
 test_aliases_run_what_the_page_says() {
   local name runs
   local -i checked=0
@@ -286,6 +312,13 @@ test_bat_themes_are_the_ones_that_theme_sets() {
   for mode in light dark; do
     name="$(switcher --shell $mode | sed -n 's/^export BAT_THEME="\(.*\)"$/\1/p')"
     assert_contains "$(<"$PAGES/modern-cli.md")" "\`$name\`" "the bat theme of theme $mode"
+  done
+  # bat ignores a name that it does not have, and prints a warning each time.
+  local -a known=(${(f)"$(jq -r '.. | .bat_theme? // empty' "$DOTFILES_DIR/config/themes.json")"})
+  assert_not_empty "$known" "the bat themes should be found"
+  for name in ${(f)"$(grep -ohE 'BAT_THEME=("[^"]*"|[^"` ]+)' "$PAGES"/*.md)"}; do
+    name="${(Q)name#*=}"
+    (( ${known[(Ie)$name]} )) || fail "a page sets BAT_THEME to $name, which no theme uses"
   done
 }
 
