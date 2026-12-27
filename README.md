@@ -11,9 +11,9 @@
 
 - **Battle-tested, production-ready dotfiles** refined over 10 years of daily use.
 - **One command, everything syncs** terminal, editor, tmux, prompt all switch themes together
-- **77 automated test files** across unit, functional, integration, performance, smoke, e2e, security, stress, and workflows categories
+- **Automated tests** from single functions up to a fresh install in a container
 - **20 languages, zero config** LSP, linting, formatting just work
-- **5 minutes to install, 30 seconds to uninstall** no leftovers, no regrets
+- **One script to install, one to uninstall** links removed, your old files back if you want
 
 |                                                  |                                                   |
 | :----------------------------------------------: | :-----------------------------------------------: |
@@ -24,19 +24,21 @@
 
 ## Requirements
 
-| Platform | Version                        |
-| -------- | ------------------------------ |
-| macOS    | 12.0+ (Intel or Apple Silicon) |
-| Ubuntu   | 20.04+                         |
-| Debian   | 11+                            |
-| Fedora   | 35+                            |
-| Arch     | Rolling                        |
+| Platform | Version                      |
+| -------- | ---------------------------- |
+| macOS    | 15+ (Intel or Apple Silicon) |
+| Ubuntu   | 26.04                        |
+| Arch     | Rolling                      |
+
+CI runs the core install on these two Linux systems and on the current macOS (Apple Silicon).
+macOS 15 is the oldest that Homebrew supports. The installer also accepts other systems with `apt`
+or `dnf`, such as Debian and Fedora, but nothing tests them.
 
 **Prerequisites:**
 
-- `git` 2.30+
-- `curl` or `wget`
-- `zsh` shell (macOS default, install on Linux)
+- `git` 2.35+, the first with the `zdiff3` conflict style that the git config uses
+- Neovim 0.12+, which the installer gets for you, also where the Linux package is older
+- `zsh`, `curl` and `jq`, which `bootstrap.sh` installs on Linux
 - ~5GB disk space (full install)
 - Internet connection
 
@@ -44,9 +46,19 @@
 
 ### Quick Start
 
+macOS:
+
 ```bash
 git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles && ~/.dotfiles/src/setup/install.sh
 ```
+
+Linux, where `zsh` and `jq` may be missing:
+
+```bash
+git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles && ~/.dotfiles/src/setup/bootstrap.sh
+```
+
+`bootstrap.sh` takes the same options as `install.sh`.
 
 | Mode     | Command                           | Time      | Description          |
 | -------- | --------------------------------- | --------- | -------------------- |
@@ -70,7 +82,7 @@ nvim "+Telescope find_files"  # Fuzzy find everything
 | ---------- | -------------------------------------------------------------------- |
 | **Neovim** | 50+ plugins, ~150ms startup, LSP for 20+ languages, AI built-in      |
 | **Zsh**    | Starship prompt, syntax highlighting, completions that actually work |
-| **tmux**   | Intuitive bindings, session persistence, theme-aware                 |
+| **tmux**   | Vim-style keys, live CPU, memory and battery, theme-aware            |
 | **Theme**  | 4 TokyoNight variants, one command syncs everything                  |
 | **Search** | fzf + ripgrep = find anything, fast                                  |
 
@@ -91,13 +103,13 @@ Full reference: [keymaps](src/neovim/keymaps/README.md)
 
 ## Performance
 
-| Component       | Measured | Notes               |
-| --------------- | -------- | ------------------- |
-| Neovim startup  | ~150ms   | M1 Mac, 50+ plugins |
-| Zsh startup     | 50-150ms | Zinit turbo mode    |
-| tmux startup    | ~125ms   | New session         |
-| Theme switching | <500ms   | All apps synced     |
-| Memory usage    | <200MB   | Under normal load   |
+| Component       | Measured  | Notes               |
+| --------------- | --------- | ------------------- |
+| Neovim startup  | ~150ms    | M1 Mac, 50+ plugins |
+| Zsh startup     | 100-200ms | Warm caches         |
+| tmux startup    | ~125ms    | New session         |
+| Theme switching | <500ms    | All apps synced     |
+| Memory usage    | <200MB    | Under normal load   |
 
 ## Documentation
 
@@ -132,12 +144,16 @@ Full reference: [keymaps](src/neovim/keymaps/README.md)
 
 ```bash
 ./src/setup/uninstall.sh             # Remove symlinks only
-./src/setup/uninstall.sh --restore   # Remove symlinks + restore backups
-./src/setup/uninstall.sh --full      # Complete removal
-./src/setup/uninstall.sh --dry-run   # Preview changes
+./src/setup/uninstall.sh --restore   # Also put the newest backup of each file back
+./src/setup/uninstall.sh --purge     # Also delete generated files: themes, caches, logs
+./src/setup/uninstall.sh --full      # Also delete the repository, after a confirmation
+./src/setup/uninstall.sh --dry-run   # Preview changes, with any of the above
 ```
 
-Backups are at `~/.dotfiles.backups/`
+`--full` stops if the repository, or the private one inside it, has uncommitted, stashed or unpushed
+work. `--force` deletes it anyway, and `--yes` skips the confirmation.
+
+Backups are at `~/.dotfiles.backups/`, and every option keeps them.
 
 ## Contributing
 
