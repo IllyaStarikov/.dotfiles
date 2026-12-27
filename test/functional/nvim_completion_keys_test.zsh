@@ -225,8 +225,6 @@ LUA
 
 # "dev" is a trigger of the docker-compose snippets, and a value that ends many lines.
 test_enter_ends_a_yaml_value_and_tab_expands_a_snippet() {
-  need_parsers yaml || return
-
   local out="$(run <<'LUA'
 child.lua([[
   local luasnip = require("luasnip")
