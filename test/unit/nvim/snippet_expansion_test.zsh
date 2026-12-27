@@ -8,28 +8,9 @@ TEST_DIR="${0:A:h:h:h}"
 DOTFILES_DIR="${TEST_DIR:h}"
 
 source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${TEST_DIR}/lib/nvim_embed.zsh"
 
 export SNIPPETS_DIR="${DOTFILES_DIR}/src/neovim/snippets"
-
-if ! command -v nvim >/dev/null 2>&1; then
-  print "SKIP: nvim is not installed"
-  exit 77
-fi
-
-# Find the installed plugins before HOME moves into the sandbox.
-export PLUGIN_ROOT=""
-for candidate in \
-  "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy" \
-  "${REAL_HOME:-$HOME}/.local/share/nvim/lazy"; do
-  if [[ -d "$candidate/LuaSnip" ]]; then
-    PLUGIN_ROOT="$candidate"
-    break
-  fi
-done
-if [[ -z "$PLUGIN_ROOT" ]]; then
-  print "SKIP: LuaSnip is not installed"
-  exit 77
-fi
 
 # The pyenv shim depends on HOME, so resolve the interpreter behind it now.
 export PYTHON=""
@@ -37,12 +18,11 @@ for candidate in python3 /usr/bin/python3; do
   PYTHON="$("$candidate" -c 'import sys; print(sys.executable)' 2>/dev/null)" && break
 done
 
-SANDBOX="$(mktemp -d "${TEST_TMP_DIR:-${TMPDIR:-/tmp}}/snippet_expansion.XXXXXX")" || exit 1
+nvim_embed_setup LuaSnip blink.cmp || exit 77
+export PLUGIN_ROOT="$NVIM_TEST_DATA/lazy"
+
+SANDBOX="$(mktemp -d "$TEST_TMP_DIR/snippet_expansion.XXXXXX")" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-export HOME="$SANDBOX/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
-export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
-mkdir -p "$HOME"
 
 cat >"$SANDBOX/harness.lua" <<'LUA'
 local plugins, snippets_dir, case_file = vim.env.PLUGIN_ROOT, vim.env.SNIPPETS_DIR, vim.env.CASE
@@ -275,8 +255,6 @@ LUA
 }
 
 test_typescript_declarations_are_offered_only_in_typescript() {
-  mkdir -p "$XDG_CONFIG_HOME"
-  ln -sfn "${SNIPPETS_DIR:h}" "$XDG_CONFIG_HOME/nvim"
   run_case <<'LUA'
 local H = ...
 -- Load the snippets again the way the configuration does, with its related filetypes. LuaSnip's
@@ -306,10 +284,12 @@ LUA
 }
 
 test_saving_the_typescript_file_updates_tsx() {
-  cp -R "$SNIPPETS_DIR" "$SANDBOX/edited_snippets"
+  # Copy the files, not the directory: it can be a link, and the original would be edited.
+  mkdir -p "$HOME/edited_snippets"
+  cp "$SNIPPETS_DIR"/*.lua "$HOME/edited_snippets"
   run_case <<'LUA'
 local H = ...
-local dir = vim.fs.dirname(vim.env.HOME) .. "/edited_snippets"
+local dir = vim.env.HOME .. "/edited_snippets"
 H.ls.cleanup()
 require("luasnip.loaders.from_lua").load({ paths = { dir } })
 H.eq(H.expand("typescriptreact", "", "type"), { "type Name = string" }, "before")
@@ -633,10 +613,6 @@ LUA
 }
 
 test_tex_completion_reuses_a_typed_backslash() {
-  if [[ ! -d "$PLUGIN_ROOT/blink.cmp" ]]; then
-    skip "blink.cmp is not installed"
-    return
-  fi
   run_case <<'LUA'
 local H = ...
 vim.opt.rtp:prepend(H.plugins .. "/blink.cmp")
@@ -713,10 +689,6 @@ LUA
 }
 
 test_todo_stays_out_of_the_menu_in_prose() {
-  if [[ ! -d "$PLUGIN_ROOT/blink.cmp" ]]; then
-    skip "blink.cmp is not installed"
-    return
-  fi
   run_case <<'LUA'
 local H = ...
 vim.opt.rtp:prepend(H.plugins .. "/blink.cmp")
@@ -734,10 +706,6 @@ LUA
 # blink.cmp tells the snippet about the text before the trigger, except when the typed part of the
 # trigger is all there is on the line.
 test_todo_accepted_after_a_partial_trigger_is_a_comment() {
-  if [[ ! -d "$PLUGIN_ROOT/blink.cmp" ]]; then
-    skip "blink.cmp is not installed"
-    return
-  fi
   run_case <<'LUA'
 local H = ...
 vim.opt.rtp:prepend(H.plugins .. "/blink.cmp")

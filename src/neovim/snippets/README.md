@@ -53,8 +53,8 @@ These work in insert mode and while a placeholder is selected.
 - Where Treesitter highlights the buffer, the menu leaves snippets out inside comments and strings.
 - In TeX, `Enter` expands a snippet only after you moved to it with `Ctrl+n` or `Ctrl+p`, so that it
   ends a line of prose as usual. `Tab` expands the first entry there too.
-- Outside a snippet, `Ctrl+h` deletes a character, `Ctrl+j` starts a new line and `Ctrl+l` does
-  nothing.
+- The `Ctrl` keys act on a snippet only while the cursor is on one of its lines. On other lines
+  `Ctrl+h` deletes a character, `Ctrl+j` starts a new line and `Ctrl+l` only expands a trigger.
 
 `Tab`, `Enter` and `Ctrl+k` are set in [`../plugins/completion.lua`](../plugins/completion.lua).
 `test/functional/nvim_completion_keys_test.zsh` presses the keys and checks what they do.
