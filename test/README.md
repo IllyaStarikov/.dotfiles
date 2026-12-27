@@ -129,6 +129,10 @@ Nothing else from the shell where you start the runner reaches a test: no runnin
 no `TERM`. A test would otherwise pass here and fail in CI, where these are not set. One that
 needs such a variable sets it.
 
+A test has no terminal either, also when you start the runner in one: it cannot open
+`/dev/tty`. With `-v` and one job it does write to yours. One that needs a terminal makes one
+with `zpty`, as `run_on_terminal` in `unit/framework/runner_test.zsh` does.
+
 When a test file ends, the runner stops what it has left running, tmux servers included. A
 warning names the programs that were still in its process group. The test should stop these
 itself, because nothing else does when it is started without the runner.
@@ -136,8 +140,8 @@ itself, because nothing else does when it is started without the runner.
 A test file that is started directly with `zsh` gets only a part of this, from
 `lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, and a `TEST_TMP_DIR`
 where it starts and which is removed at the end. **It runs with the real home**, the
-installed plugins and all variables of your shell, so give it a private `HOME` if it can
-change anything there.
+installed plugins, your terminal and all variables of your shell, so give it a private `HOME`
+if it can change anything there.
 
 ### Tests and tmux
 
@@ -298,7 +302,8 @@ levels need fewer `:h`. Use `$0` only before that line, which changes the direct
 1. **Signal over Coverage** - Test what matters, not everything
 2. **Fast Feedback** - All tests should complete quickly
 3. **Clear Failures** - Error messages should be actionable
-4. **Few Dependencies** - The suite needs zsh, git and `timeout` from coreutils. A test
+4. **Few Dependencies** - The suite needs zsh, git, `timeout` from coreutils, and `setsid`
+   (part of Linux) or perl (part of macOS) to take your terminal away from the tests. A test
    that needs another tool, such as nvim, tmux or python3, skips when it is missing
 5. **Reproducible** - Tests should be deterministic
 

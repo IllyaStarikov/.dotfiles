@@ -15,9 +15,12 @@ if [[ -z "${TEST_TMP_DIR:-}" ]]; then
   TEST_TMP_DIR="${TEST_TMP_DIR:A}"
   typeset -gr __OWN_TMP_DIR="$TEST_TMP_DIR" __TMP_DIR_OWNER="$sysparams[pid]"
   # zsh runs its exit hooks, one of which removes the directory, only when it exits by itself.
-  # timeout(1) sends TERM twice, and the second one must not end the hooks.
-  trap 'trap "" INT TERM; exit 130' INT
-  trap 'trap "" INT TERM; exit 143' TERM
+  # timeout(1) sends TERM twice, and the second one must not end the hooks. The traps count the
+  # signals and do not replace themselves with `trap ""`: when the second one is handled inside
+  # the first one, zsh 5.9 goes on with a trap that is gone, and crashes.
+  typeset -gi __SIGNALS=0
+  trap '(( __SIGNALS++ )) || exit 130' INT
+  trap '(( __SIGNALS++ )) || exit 143' TERM
 fi
 export TEST_TMP_DIR="${TEST_TMP_DIR:a}"
 
@@ -202,6 +205,10 @@ stand_in() {
   if [[ ! -x "$program" ]]; then
     program="$TEST_TMP_DIR/.stand_in"
     [[ -x "$program" ]] || command -p install -m 555 "$__STAND_IN" "$program"
+  fi
+  # Start it once now and not while a test waits for it: macOS can take seconds for that check.
+  if [[ ! -e "$program.checked" ]]; then
+    : >|"$program.sh" && "$program" </dev/null && : >|"$program.checked"
   fi
   { cat >|"$1.sh" && ln -sfn "$program" "$1" && [[ -x "$1" ]] } && return
   # The test must not go on and start the real program.

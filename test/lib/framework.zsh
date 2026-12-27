@@ -11,8 +11,7 @@
 #
 #   New tests should source test_helpers.zsh directly. This file exists for
 #   the older tests that call log(): test/security_test.zsh,
-#   test/smoke/quick_check.zsh, test/smoke/basic_functionality.zsh and
-#   test/integration/scripts_functionality.zsh.
+#   test/smoke/quick_check.zsh and test/smoke/basic_functionality.zsh.
 
 # Source the canonical test helpers (provides assertions, pass/fail/skip,
 # describe, test_case, test_suite, etc.).

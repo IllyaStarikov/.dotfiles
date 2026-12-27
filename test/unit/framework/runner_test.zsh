@@ -512,10 +512,15 @@ for name in a b; do
     'stand_in "$program" <<<"echo x"; assert_equals "$("$program")" x' \
     'print -r -- "${program:A}" >>"$REAL_HOME/programs"'
 done
+print -r -- 'echo "${0##*/}" >>"$REAL_HOME/starts"' >>"$FIXTURE/test/lib/stand_in.sh"
 run_runner -- unit/a_test unit/b_test
 programs=("${(@f)$(cat "$WORK/home/programs")}")
 check "all stand-ins of a run share one program, which is not in the checkout" eval \
   'exits 0 && [[ "$programs[1]" == "${WORK:A}/nested/"* && "$programs[1]" == "$programs[2]" ]]'
+starts=(${(f)"$(cat "$WORK/home/starts")"})
+check "it is started once before the first test uses it, not in every test ($starts)" \
+  test "$starts" = "stand_in gadget gadget"
+cp "$TEST_DIR/lib/stand_in.sh" "$FIXTURE/test/lib/"
 rm "$FIXTURE/test/unit/b_test.zsh"
 
 # Whoever starts the runner, and wherever, a test gets the same environment. Otherwise it passes
@@ -543,6 +548,22 @@ add_test unit/a_test.zsh "for name in $names; do" \
   '  printenv "$name" >/dev/null && fail "$name is set"' 'done' true
 run_runner -- unit/a_test.zsh
 check "and what is not set stays unset" exits 0
+
+# On the terminal of the user, a test could read what they type. It would also be a program in the
+# background there, and the system stops such a program when it changes the settings of the
+# terminal, as `read -d` does: the test would hang until its time limit.
+add_test unit/a_test.zsh 'print -n "a\0" | IFS= read -rd "" x' 'assert_equals "$x" a' \
+  '{ : </dev/tty } 2>/dev/null && fail "has a terminal"' true
+for args in "" "-v"; do
+  run_on_terminal NO_COLOR=1 TEST_TIMEOUT=10 -- ${=args}
+  check "a test has no terminal when the runner is started in one${args:+ with $args}" \
+    says "Passed:      1"
+done
+# Neither of the two programs that can take it away has to be installed.
+add_test unit/a_test.zsh pass
+system_tools_without "$WORK/tools" setsid perl
+run_runner "PATH=$WORK/tools" -- unit/a_test.zsh
+check "without setsid and perl a test runs as well" exits 0
 
 # sort, comm and the (o) of zsh follow the collation of the locale, and glibc, macOS and the
 # Rust coreutils of Ubuntu each order the same lines differently. A test compares such output

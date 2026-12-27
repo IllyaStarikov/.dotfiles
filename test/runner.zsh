@@ -539,7 +539,16 @@ start_test() {
     live=1
     (( NO_COLOR )) && reply+=(NO_COLOR=1)
   fi
-  command=(env -i "${reply[@]}")
+  # In a session of its own a test has no terminal. On the one of the user it would be a program in
+  # the background, and the system stops such a program, until its time limit here, when it changes
+  # the settings of the terminal, as `read -d` does. Linux has setsid(1), and macOS has perl, which
+  # gets no locale because it warns about one that is not installed. Both keep the process id.
+  if (( $+commands[setsid] )); then
+    command=(setsid)
+  elif (( $+commands[perl] )); then
+    command=(env -i PATH="$PATH" perl -MPOSIX=setsid -e 'setsid(); exec @ARGV; die')
+  fi
+  command+=(env -i "${reply[@]}")
   if (( $+commands[gtimeout] )); then
     command+=(gtimeout --kill-after=5 "$TEST_LIMIT[$file]")
   elif (( $+commands[timeout] )); then
@@ -604,8 +613,8 @@ stop_test_processes() {
     "$GUARD_DIR/tmux" -S "$socket" kill-server 2>/dev/null
   done
 
-  # `timeout` puts a test into a process group, which has the id of `timeout`. What the test has
-  # only just stopped gets up to a second to end.
+  # A test is in a process group that has the id of its first process, because of its session or
+  # else of `timeout`. What it has only just stopped gets up to a second to end.
   [[ "$group" == <2-> ]] || group=""
   repeat 50; do
     [[ -n "$group" ]] && kill -0 -- "-$group" 2>/dev/null || { group=""; break; }

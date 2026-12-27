@@ -56,7 +56,9 @@ fi
 This sets `TEST_DIR`, `DOTFILES_DIR` and `TEST_TMP_DIR`, unless the runner has done so, and
 changes to `TEST_TMP_DIR`. A `TEST_TMP_DIR` that it made is removed when the file ends, after
 an EXIT trap of the file, also with Ctrl-C or SIGTERM. A file that sets its own traps for
-these signals has to call `exit` in them. The directory stays when there is a tmux socket in it.
+these signals has to call `exit` in them, for the first signal only: `timeout` sends two. Such a
+trap counts them, because one that replaces itself with `trap ""` can crash zsh. The directory
+stays when there is a tmux socket in it.
 
 ## Core Functions
 
@@ -162,7 +164,9 @@ copy of `stand_in.sh`, which runs them. All stand-ins share that copy, so do not
 put something else there.
 
 A new script with `chmod +x` works too, but macOS checks every new executable file when
-it is started for the first time. That takes a second or more on a busy machine.
+it is started for the first time. That takes a second or more on a busy machine. `stand_in`
+starts its copy once before it returns, so that this does not happen while a test waits for a
+stand-in.
 
 ### The tmux Guard
 

@@ -313,6 +313,18 @@ for signal in INT:130 TERM:143; do
     eval '(( PROBE_RC == ${signal#*:} )) && ! says "still running" && [[ ! -e "$USED_TMP_DIR" ]]'
 done
 
+# timeout(1) sends its signal twice. When both arrive while zsh is busy, here with a long
+# expansion, it runs the trap for the second one inside the trap for the first one.
+for signals in "TERM TERM:143" "INT INT:130"; do
+  for i in 1 2 3; do
+    start_directly -- "(sleep 0.1; for signal in ${signals%:*}; do kill -\$signal \$\$; done) &" \
+      'busy() { while (( SECONDS < 20 )); do : {1..1000000}; done; }' busy 'print "still running"'
+    (( PROBE_RC == ${signals#*:} )) && [[ ! -e "$USED_TMP_DIR" ]] || break
+  done
+  check "it is removed also after ${signals%:*} at once" \
+    eval '(( PROBE_RC == ${signals#*:} )) && ! says "still running" && [[ ! -e "$USED_TMP_DIR" ]]'
+done
+
 # tmux falls back to /tmp, the live server, when the directory of its socket is gone.
 start_directly -- 'zmodload zsh/net/socket; mkdir tmux-1; cd tmux-1; zsocket -l default'
 check "it stays when there is a socket in it, which a program may still use" \
@@ -367,6 +379,13 @@ probe test_helpers "stand_in $GADGET <<<'echo one'" "stand_in $WIDGET <<<'echo t
 check "without a new executable file for each of them" accepted
 check "and without a change to the one that they share" \
   test "$(cat "$TEST_DIR/lib/stand_in.sh")" = "$shared"
+
+# The one that they share is new as well. Its first start must not be while a test waits for it.
+print -r -- 'echo "${0##*/}" >>"$HOME/starts"' >>"$CHECKOUT/test/lib/stand_in.sh"
+start_directly -- 'stand_in ./one <<<true; stand_in ./two <<<true' './two'
+check "which is started once before the first of them" \
+  test "$(cat "$WORK/home/starts")" = $'.stand_in\ntwo'
+cp "$TEST_DIR/lib/stand_in.sh" "$CHECKOUT/test/lib/"
 
 # A test that forgets that a stand-in is a link, or code under test that writes to it. In a
 # checkout of its own, because this one would lose the file.
@@ -617,6 +636,23 @@ old_name.zsh does not exist"
 if [[ -n "$found" || "$(wrong_file_entries "$WORK/README.md")" != "$expected" ]]; then
   (( BROKEN += 1 ))
   fail "$found; with mistakes: $(wrong_file_entries "$WORK/README.md")"
+else
+  pass
+fi
+
+# A file that is deleted or renamed is easily forgotten in the comment of another one.
+test_case "the files that the comments in lib/ name exist"
+named=() unknown=()
+for name in ${(fu)"$(grep -hE '^ *(#|--)' "$TEST_DIR"/lib/**/*(N.) \
+  | grep -oE '[$~A-Za-z0-9_.*<>/-]+')"}; do
+  name="${name%.}"
+  [[ "$name" == (.github|config|src|test)/?* && "$name" != *[\*\<]* ]] || continue
+  named+=("$name")
+  [[ -e "$DOTFILES_DIR/$name" ]] || unknown+=("$name")
+done
+if (( ${#unknown} || ${#named} == 0 )); then
+  (( BROKEN += 1 ))
+  fail "do not exist: $unknown"
 else
   pass
 fi
