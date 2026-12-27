@@ -31,14 +31,13 @@ local PRELUDE = [[
     package.preload[name] = function() return module end
   end
 
-  -- blink.cmp would download its matcher into the plugin directory. Its other one is in Lua.
-  local data, config = vim.fn.stdpath("data"), vim.fn.stdpath("config")
-  if vim.fn.glob(data .. "/lazy/blink.cmp/target/release/libblink_cmp_fuzzy.*") == "" then
-    package.preload["plugins.completion"] = function()
-      local options = dofile(config .. "/plugins/completion.lua")
-      options.fuzzy.implementation = "lua"
-      return options
-    end
+  -- blink.cmp has a matcher in Lua as well. For the other one it writes into the directory of the
+  -- plugin, whenever the installed one is missing or belongs to another release.
+  local config = vim.fn.stdpath("config")
+  package.preload["plugins.completion"] = function()
+    local options = dofile(config .. "/plugins/completion.lua")
+    options.fuzzy.implementation = "lua"
+    return options
   end
 ]]
 

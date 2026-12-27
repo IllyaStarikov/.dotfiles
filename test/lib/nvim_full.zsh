@@ -10,7 +10,8 @@
 # The Lua code gets `child`, a Neovim that has the file open; see nvim_full.lua.
 #
 # The plugins are only read: CI=true keeps lazy.nvim from installing them, Mason is replaced by
-# a stand-in, and `curl` fails, so that AI requests go nowhere.
+# a stand-in, blink.cmp uses the matcher that it does not have to download, and `curl` fails, so
+# that AI requests go nowhere.
 
 typeset -gA fact
 

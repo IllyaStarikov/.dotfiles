@@ -1,376 +1,348 @@
 #!/usr/bin/env zsh
-# Test: Neovim Plugin Configurations
+# What the plugins show when their keys are typed into the complete config: pickers, lists,
+# terminals, git windows, and the keys that close buffers. Also that Neovim can read every Lua
+# file of the config, which needs no plugins.
 #
-# Tests plugin configuration validity from src/neovim/plugins/*.lua:
-#   - ai.lua: AI integrations (Avante, CodeCompanion)
-#   - completion.lua: Completion configuration (blink.cmp)
-#   - snippets.lua: LuaSnip configuration
-#   - snacks.lua: Snacks.nvim dashboard/utilities
-#   - vimtex.lua: LaTeX integration
-#   - markdown-editing.lua: Markdown editing helpers (markdown.nvim)
-#   - markdown-render.lua: Markdown rendering (render-markdown.nvim)
-#   - markdown-preview.lua: Markdown browser preview (markdown-preview.nvim)
-#
-# Style guide: https://google.github.io/styleguide/shellguide.html
+# keymaps_lazy_plugins_test.zsh covers the keys of plugins that are not loaded yet, and the files
+# in test/functional/ the settings of single plugins.
 
-# Test environment configuration
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles-test-$$}"
-
-# Source test framework
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_sandbox.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
-# Without it every syntax check below would report an error in the file it reads.
-command -v luac >/dev/null || skip_file "luac is not installed"
+nvim_sandbox_init || exit $?
+trap 'nvim_sandbox_cleanup; nvim_full_cleanup' EXIT
 
-# Setup test
-setup_test
-
-describe "Neovim Plugin Configurations Tests"
-
-readonly PLUGINS_DIR="$DOTFILES_DIR/src/neovim/plugins"
+describe "Neovim plugins and their keys"
 
 # =============================================================================
-# DIRECTORY STRUCTURE
+# WITHOUT PLUGINS
 # =============================================================================
 
-test_case "Plugins directory exists"
-if [[ -d "$PLUGINS_DIR" ]]; then
+# Neovim runs LuaJIT. luac and stylua also accept the syntax of later Lua versions.
+test_case "Neovim can read every Lua file of the config"
+nvim_sandbox_driver <<'LUA' && pass
+local files = vim.fs.find(function(name)
+  return vim.endswith(name, ".lua")
+end, { path = vim.env.DOTFILES_DIR .. "/src/neovim", type = "file", limit = math.huge })
+assert(#files > 40, "only " .. #files .. " files were found")
+local errors = {}
+for _, file in ipairs(files) do
+  local _, err = loadfile(file)
+  table.insert(errors, err)
+end
+assert(#errors == 0, table.concat(errors, "\n"))
+LUA
+
+# =============================================================================
+# WITH EVERY PLUGIN
+# =============================================================================
+
+test_case "The plugins are installed"
+if nvim_full_setup; then
   pass
 else
-  fail "Missing: src/neovim/plugins/"
+  run_tests
+  exit
 fi
 
-test_case "Plugin configuration files exist"
-plugin_files=(
-  "init.lua"
-  "ai.lua"
-  "completion.lua"
-  "markdown-editing.lua"
-  "markdown-preview.lua"
-  "markdown-render.lua"
-  "snippets.lua"
-  "snacks.lua"
-)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git() {
+  command git -C "$NVIM_FULL_FILES" -c user.name=test -c user.email=test@example.com "$@"
+}
+mkdir "$NVIM_FULL_FILES/sub"
+# Vim script: aerial.nvim knows its functions, and no language server is configured for it.
+print -l 'function! One()' '  return 1 " TODO: more' 'endfunction' >"$NVIM_FULL_FILES/sub/a.vim"
+git init --quiet --initial-branch=main
+touch "$NVIM_FULL_FILES"/{b,c,d,e}.txt
+git add .
+git commit --quiet --message "add files"
+git remote add origin git@github.com:owner/repo.git
+print -l 'echo One()' 'echo One()' >>"$NVIM_FULL_FILES/sub/a.vim"
 
-all_exist=true
-for file in "${plugin_files[@]}"; do
-  if [[ ! -f "$PLUGINS_DIR/$file" ]]; then
-    fail "Missing plugin config: $file"
-    all_exist=false
-  fi
+# In place of programs that take over the terminal. They note the directory and wait.
+export STARTED="$NVIM_FULL/started"
+for name in lazygit python3 node; do
+  cat >"$NVIM_FULL/bin/$name" <<'SH'
+#!/bin/sh
+if [ "$1" = -cd ]; then # snacks.nvim asks where the configuration of lazygit is
+  echo "$HOME"
+  exit
+fi
+echo "${0##*/} ${PWD##*/}" >>"$STARTED"
+exec cat
+SH
+  chmod +x "$NVIM_FULL/bin/$name"
 done
-if $all_exist; then
-  pass
-fi
 
-# =============================================================================
-# LUA SYNTAX VALIDATION
-# =============================================================================
+# Type each key and wait for the window that it opens. The name of a window is its file type, or
+# the title of the picker, or what the function `shown` below says.
+nvim_full_run sub/a.vim <<'LUA'
+child.lua([[
+  vim.o.clipboard = "" -- not the clipboard of the machine that runs the test
+  local file, editor = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
+  vim.ui.open = function(url)
+    _G.opened = url
+  end
 
-test_case "All plugin Lua files have valid syntax"
-syntax_ok=true
-for file in "$PLUGINS_DIR"/*.lua; do
-  if [[ -f "$file" ]]; then
-    if ! luac -p "$file" 2>/dev/null; then
-      fail "Syntax error in: $(basename $file)"
-      syntax_ok=false
-    fi
-  fi
-done
-if $syntax_ok; then
-  pass
-fi
+  -- What the lists have to show
+  local items = { { bufnr = file, lnum = 1, text = "entry" } }
+  vim.fn.setqflist(items)
+  vim.fn.setloclist(0, items)
+  vim.diagnostic.set(vim.api.nvim_create_namespace("test"), file, {
+    { lnum = 0, col = 0, message = "wrong", severity = vim.diagnostic.severity.ERROR },
+  })
+  local function lines(first, last)
+    return { start = { line = first, character = 0 }, ["end"] = { line = last, character = 0 } }
+  end
+  local function location(first, last)
+    return { uri = vim.uri_from_bufnr(file), range = lines(first, last) }
+  end
+  local symbol = { name = "One", kind = 12, range = lines(0, 2), selectionRange = lines(0, 1) }
+  local answers = {
+    initialize = {
+      capabilities = {
+        documentSymbolProvider = true,
+        referencesProvider = true,
+        workspaceSymbolProvider = true,
+      },
+    },
+    ["textDocument/documentSymbol"] = { symbol },
+    -- Two calls: with a single one trouble.nvim goes there and opens no list.
+    ["textDocument/references"] = { location(3, 4), location(4, 5) },
+    ["workspace/symbol"] = { { name = "One", kind = 12, location = location(0, 2) } },
+  }
+  -- A server that runs inside Neovim
+  vim.lsp.start({
+    name = "test",
+    cmd = function()
+      return {
+        request = function(method, _, callback)
+          vim.schedule(function()
+            callback(nil, answers[method])
+          end)
+          return true, 1
+        end,
+        notify = function()
+          return true
+        end,
+        is_closing = function()
+          return false
+        end,
+        terminate = function() end,
+      }
+    end,
+  })
 
-# =============================================================================
-# AI PLUGINS CONFIGURATION
-# =============================================================================
+  local function name_of(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    local name, kind = vim.api.nvim_buf_get_name(buf), vim.bo[buf].filetype
+    local title = vim.api.nvim_win_get_config(win).title or {}
+    title = vim.trim(vim.iter(title):map(function(chunk)
+      return chunk[1]
+    end):join(""))
+    if kind == "TelescopePrompt" then
+      local picker = require("telescope.actions.state").get_current_picker(buf)
+      if not picker or picker.prompt_title ~= "Find Files" then
+        return picker and picker.prompt_title
+      end
+      return "Find Files in " .. vim.fs.basename(picker.cwd or vim.fn.getcwd())
+    elseif kind == "snacks_picker_list" then
+      local picker = Snacks.picker.get()[1]
+      return picker and picker.opts.source .. " in " .. vim.fs.basename(picker:cwd())
+    elseif kind == "snacks_terminal" then
+      return title ~= "" and title or "terminal " .. (name:match("%w+$") or "")
+    elseif kind == "trouble" then
+      return "trouble " .. tostring((vim.w[win].trouble or {}).mode)
+    elseif buf == file and Snacks.zen.win and Snacks.zen.win.win == win then
+      return vim.api.nvim_win_get_width(win) == vim.o.columns and "zoom" or "zen"
+    elseif vim.endswith(title, "Scratch") then
+      return "scratch " .. kind
+    elseif vim.wo[win].diff then
+      return "diff with " .. (name:match("^%w+") or "")
+    end
+    return kind
+  end
 
-test_case "AI plugins config exists and is valid"
-ai_file="$PLUGINS_DIR/ai.lua"
-if [[ -f "$ai_file" ]]; then
-  if luac -p "$ai_file" 2>/dev/null; then
-    pass
-  else
-    fail "Syntax error in ai.lua"
-  fi
-else
-  skip "ai.lua not found"
-fi
+  function _G.shown()
+    local names = { opened }
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if win ~= editor then
+        table.insert(names, name_of(win))
+      end
+    end
+    return names
+  end
 
-test_case "AI plugins include Avante or CodeCompanion"
-ai_file="$PLUGINS_DIR/ai.lua"
-if [[ -f "$ai_file" ]]; then
-  if grep -q "avante\|codecompanion\|CodeCompanion" "$ai_file"; then
-    pass
-  else
-    fail "AI plugins should include Avante or CodeCompanion"
-  fi
-else
-  skip "ai.lua not found"
-fi
+  function _G.close_all()
+    opened = nil
+    vim.cmd.stopinsert()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if win ~= editor then
+        pcall(vim.api.nvim_win_close, win, true)
+      end
+    end
+    vim.cmd.diffoff({ bang = true })
+    return #vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_buf() == file
+  end
+]])
+child.wait_for([[package.loaded["which-key"] ~= nil and vim.b.gitsigns_head ~= nil]])
+child.wait_for("(vim.lsp.get_clients({ bufnr = 0 })[1] or {}).initialized")
 
-# =============================================================================
-# COMPLETION CONFIGURATION
-# =============================================================================
+-- Generous for a busy machine, until the first key fails.
+local limit = 8000
+local function report_windows(group, keys)
+  local wrong = {}
+  for _, case in ipairs(keys) do
+    local key, expected = unpack(case)
+    child.keys(key)
+    local open = child.wait_for(("vim.tbl_contains(shown(), %q)"):format(expected), limit)
+    if open ~= true then
+      limit = 500
+      local message = "%s should open %s, but there is: %s"
+      local names = child.lua("return table.concat(shown(), ', ')")
+      table.insert(wrong, message:format(key, expected, names))
+    end
+    child.keys("<Esc>")
+    child.wait_for("close_all()", limit)
+  end
+  child.report(group, table.concat(wrong, "\n"))
+end
 
-test_case "Completion config exists and is valid"
-completion_file="$PLUGINS_DIR/completion.lua"
-if [[ -f "$completion_file" ]]; then
-  if luac -p "$completion_file" 2>/dev/null; then
-    pass
-  else
-    fail "Syntax error in completion.lua"
-  fi
-else
-  skip "completion.lua not found"
-fi
+report_windows("telescope", {
+  { "<C-p>", "Find Files in files" },
+  { "<Space>ff", "Find Files in files" },
+  { "<Space>fF", "Find Files in files" },
+  { "<Space>fd", "Find Files in nvim" },
+  { "<Space>fp", "Find Files in lazy" },
+  { "<Space>fr", "Oldfiles" },
+  { "<Space>fg", "Live Grep" },
+  { "<Space>fG", "Live Grep" },
+  { "<Space>f/", "Find Word (function)" },
+  { "<Space>fb", "Buffers" },
+  { "<Space>bb", "Buffers" },
+  { "<Space>fh", "Help" },
+  { "<Space>fc", "Commands" },
+  { "<Space>f:", "Command History" },
+  { "<Space>fk", "Key Maps" },
+  { "<Space>fm", "Marks" },
+  { "<Space>fj", "Jumplist" },
+  { "<Space>qf", "Quickfix" },
+  { "<Space>fs", "LSP Document Symbols" },
+  { "<Space>fS", "LSP Workspace Symbols" },
+  { "<Space>cF", "Document Symbols" },
+  { "<Space>fie", "Symbols" },
+  { "<Space>fim", "Symbols" },
+  { "<Space>fig", "Symbols" },
+  { "<Space>st", "Find Todo" },
+  { "<Space>gf", "Git Files" },
+  { "<Space>gS", "Git Status" },
+  { "<Space>gc", "Git Commits" },
+  { "<Space>gC", "Git BCommits" },
+  { "<Space>f;", "Git BCommits" }, -- the last one again
+})
+report_windows("git", {
+  { "<Space>gg", "terminal lazygit" },
+  { "<Space>gG", "terminal lazygit" },
+  { "<Space>gl", "Git Blame" },
+  { "<Space>gB", "https://github.com/owner/repo/blob/main/sub/a.vim#L1-L1" },
+  { "<Space>gs", "fugitive" },
+  { "<Space>gb", "fugitiveblame" },
+  { "<Space>gd", "diff with fugitive" },
+  { "<Space>gD", "diff with gitsigns" },
+})
+report_windows("lists", {
+  { "<Space>tt", "trouble diagnostics" },
+  { "<Space>tb", "trouble diagnostics" },
+  { "<Space>tq", "trouble qflist" },
+  { "<Space>tl", "trouble loclist" },
+  { "<Space>tr", "trouble lsp_references" },
+  { "gR", "trouble lsp_references" },
+  { "<Space>ts", "trouble symbols" },
+  { "<Space>tT", "trouble todo" },
+  { "<Space>oa", "aerial" },
+  { "<Space>oA", "aerial-nav" },
+  { "<Space>u", "undotree" },
+})
+report_windows("others", {
+  { "-", "explorer in files" },
+  { "<Space>oE", "explorer in sub" },
+  { "<Space>otp", "terminal python3" },
+  { "<Space>otn", "terminal node" },
+  { "<Space>ez", "zen" },
+  { "<Space>eZ", "zoom" },
+  { "<Space>nh", "snacks_notif_history" },
+  { "<Space>nD", "snacks_dashboard" },
+  { "<Space>xS", "scratch vim" },
+  { "<Space>xs", "scratch in files" },
+  { "<Space>xL", "scratch in files" },
+  { "<C-t>", "NvMenu" },
+})
 
-test_case "Completion uses blink.cmp"
-completion_file="$PLUGINS_DIR/completion.lua"
-if [[ -f "$completion_file" ]]; then
-  if grep -q "blink" "$completion_file"; then
-    pass
-  else
-    fail "Completion should use blink.cmp"
-  fi
-else
-  skip "completion.lua not found"
-fi
+child.lua("vim.notify('a note')")
+child.wait_for("vim.tbl_contains(shown(), 'snacks_notif')", limit)
+child.keys("<Space>nd")
+child.report("notes_gone", child.wait_for("not vim.tbl_contains(shown(), 'snacks_notif')", limit))
 
-# =============================================================================
-# SNIPPETS CONFIGURATION
-# =============================================================================
+-- Each key starts with the same five buffers and two windows on the third one.
+child.lua([[
+  function _G.open_all()
+    vim.cmd("silent! only")
+    for _, name in ipairs({ "sub/a.vim", "b.txt", "c.txt", "d.txt", "e.txt", "c.txt" }) do
+      vim.cmd.edit(name)
+    end
+    vim.cmd.split()
+  end
 
-test_case "Snippets config exists and is valid"
-snippets_file="$PLUGINS_DIR/snippets.lua"
-if [[ -f "$snippets_file" ]]; then
-  if luac -p "$snippets_file" 2>/dev/null; then
-    pass
-  else
-    fail "Syntax error in snippets.lua"
-  fi
-else
-  skip "snippets.lua not found"
-fi
+  -- "<open files> in <number of windows>"
+  function _G.buffers()
+    local names = vim.tbl_map(function(buffer)
+      return vim.fs.basename(buffer.name)
+    end, vim.fn.getbufinfo({ buflisted = 1 }))
+    table.sort(names)
+    return vim.trim(table.concat(names, " ") .. " in " .. vim.fn.winnr("$"))
+  end
+]])
+local wrong_buffers = {}
+for _, case in ipairs({
+  { "<Space>bd", "a.vim b.txt d.txt e.txt in 2" },
+  { "<Space>bl", "c.txt d.txt e.txt in 2" },
+  { "<Space>br", "a.vim b.txt c.txt in 2" },
+  { "<Space>bo", "c.txt in 2" },
+  { "<Space>bO", "c.txt in 2" },
+  { "<Space>bP", "c.txt in 2" }, -- all but the pinned one
+  { "<Space>bD", "in 2" },
+}) do
+  local key, expected = unpack(case)
+  child.lua("open_all()")
+  if key == "<Space>bP" then
+    child.keys("<Space>bp")
+    child.wait_for("vim.g.BufferlinePinnedBuffers", limit)
+    child.lua("vim.cmd.redrawtabline()") -- bufferline.nvim sorts the buffers when it draws them
+  end
+  child.keys(key)
+  if child.wait_for(("buffers() == %q"):format(expected), limit) ~= true then
+    limit = 500
+    local message = "%s should leave %s, but there is: %s"
+    table.insert(wrong_buffers, message:format(key, expected, child.lua("return buffers()")))
+  end
+end
+child.report("buffers", table.concat(wrong_buffers, "\n"))
+child.report("messages", child.lua("return vim.fn.execute('messages')"))
+LUA
 
-test_case "Snippets directory exists"
-if [[ -d "$DOTFILES_DIR/src/neovim/snippets" ]]; then
-  pass
-else
-  fail "Missing snippets directory"
-fi
+expect_fact "Every picker key opens its picker" telescope ""
+expect_fact "Every git key opens its window" git ""
+expect_fact "The keys for lists and outlines open them" lists ""
+expect_fact "The keys for the explorer, terminals and notes open them" others ""
+expect_fact "<leader>nd takes the notifications off the screen" notes_gone true
+expect_fact "The keys that close buffers keep the others, and the windows" buffers ""
+expect_fact "None of the keys leaves an error message" messages ""
 
-test_case "Snippet files have valid Lua syntax"
-snippets_dir="$DOTFILES_DIR/src/neovim/snippets"
-if [[ -d "$snippets_dir" ]]; then
-  syntax_ok=true
-  for file in "$snippets_dir"/*.lua; do
-    if [[ -f "$file" ]]; then
-      if ! luac -p "$file" 2>/dev/null; then
-        fail "Syntax error in snippet: $(basename $file)"
-        syntax_ok=false
-      fi
-    fi
-  done
-  if $syntax_ok; then
-    pass
-  fi
-else
-  skip "Snippets directory not found"
-fi
-
-# =============================================================================
-# SNACKS.NVIM CONFIGURATION
-# =============================================================================
-
-test_case "Snacks config exists and is valid"
-snacks_file="$PLUGINS_DIR/snacks.lua"
-if [[ -f "$snacks_file" ]]; then
-  if luac -p "$snacks_file" 2>/dev/null; then
-    pass
-  else
-    fail "Syntax error in snacks.lua"
-  fi
-else
-  skip "snacks.lua not found"
-fi
-
-# =============================================================================
-# MAIN PLUGINS.LUA FILE
-# =============================================================================
-
-test_case "Main plugins.lua exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/plugins.lua" ]]; then
-  pass
-else
-  fail "Missing main plugins.lua"
-fi
-
-test_case "Main plugins.lua has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/plugins.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in plugins.lua"
-fi
-
-test_case "Main plugins.lua registers specs with lazy.nvim"
-plugins_file="$DOTFILES_DIR/src/neovim/plugins.lua"
-# plugins.lua is a script that calls lazy.setup({...}), not a module
-# returning a table.
-if grep -q 'require("lazy").setup' "$plugins_file"; then
-  pass
-else
-  fail "plugins.lua should call require(\"lazy\").setup"
-fi
-
-# =============================================================================
-# LSP CONFIGURATION
-# =============================================================================
-
-test_case "LSP configuration exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/lsp.lua" ]]; then
-  pass
-else
-  fail "Missing lsp.lua configuration"
-fi
-
-test_case "LSP config has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/lsp.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in lsp.lua"
-fi
-
-# =============================================================================
-# UI CONFIGURATION
-# =============================================================================
-
-test_case "UI configuration exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/ui.lua" ]]; then
-  pass
-else
-  fail "Missing ui.lua configuration"
-fi
-
-test_case "UI config has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/ui.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in ui.lua"
-fi
-
-# =============================================================================
-# FIXY CONFIGURATION
-# =============================================================================
-
-test_case "Fixy configuration exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/fixy.lua" ]]; then
-  pass
-else
-  fail "Missing fixy.lua formatter integration"
-fi
-
-test_case "Fixy config has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/fixy.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in fixy.lua"
-fi
-
-# =============================================================================
-# MARKDOWN PLUGIN CONFIGURATION
-# =============================================================================
-
-test_case "Markdown editing config uses markdown.nvim"
-md_edit_file="$PLUGINS_DIR/markdown-editing.lua"
-if [[ -f "$md_edit_file" ]] && grep -q 'require("markdown")' "$md_edit_file"; then
-  pass
-else
-  fail "markdown-editing.lua should configure markdown.nvim"
-fi
-
-test_case "Markdown render config uses render-markdown.nvim"
-md_render_file="$PLUGINS_DIR/markdown-render.lua"
-if [[ -f "$md_render_file" ]] && grep -q 'require("render-markdown")' "$md_render_file"; then
-  pass
-else
-  fail "markdown-render.lua should configure render-markdown.nvim"
-fi
-
-test_case "Markdown render keeps rendering active in insert mode"
-if grep -q 'render_modes' "$md_render_file" && grep -q '"i"' "$md_render_file"; then
-  pass
-else
-  fail "render_modes should include insert mode (\"i\")"
-fi
-
-test_case "Markdown preview config sets mkdp globals"
-md_preview_file="$PLUGINS_DIR/markdown-preview.lua"
-if [[ -f "$md_preview_file" ]] && grep -q 'mkdp_filetypes' "$md_preview_file"; then
-  pass
-else
-  fail "markdown-preview.lua should set mkdp_* globals"
-fi
-
-# =============================================================================
-# GITSIGNS CONFIGURATION
-# =============================================================================
-
-test_case "Gitsigns configuration exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/gitsigns.lua" ]]; then
-  pass
-else
-  fail "Missing gitsigns.lua"
-fi
-
-test_case "Gitsigns config has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/gitsigns.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in gitsigns.lua"
-fi
-
-# =============================================================================
-# TELESCOPE CONFIGURATION
-# =============================================================================
-
-test_case "Telescope configuration exists"
-if [[ -f "$DOTFILES_DIR/src/neovim/telescope.lua" ]]; then
-  pass
-else
-  fail "Missing telescope.lua"
-fi
-
-test_case "Telescope config has valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/telescope.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in telescope.lua"
-fi
-
-# =============================================================================
-# DAP (DEBUG ADAPTER) CONFIGURATION
-# =============================================================================
-
-# DAP lives in the nvim-dap plugin spec (plugins.lua) plus keymaps/debug.lua;
-# there is no standalone dap.lua module.
-test_case "DAP configuration exists"
-if grep -q "mfussenegger/nvim-dap" "$DOTFILES_DIR/src/neovim/plugins.lua"; then
-  pass
-else
-  fail "Missing nvim-dap plugin spec in plugins.lua"
-fi
-
-test_case "DAP keymaps have valid syntax"
-if luac -p "$DOTFILES_DIR/src/neovim/keymaps/debug.lua" 2>/dev/null; then
-  pass
-else
-  fail "Syntax error in keymaps/debug.lua"
-fi
-
-# Cleanup
-cleanup_test
+test_case "lazygit starts in the working directory, or in that of the file"
+assert_equals "$(grep lazygit "$STARTED")" $'lazygit files\nlazygit sub' && pass
 
 run_tests
