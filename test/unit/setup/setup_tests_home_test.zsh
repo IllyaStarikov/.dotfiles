@@ -50,6 +50,18 @@ test_a_sandbox_never_leads_back_to_the_checkout() {
   assert_empty "$outside" "sandbox files that are outside the sandbox"
 }
 
+# Most of the fakes and expected values are made with jq.
+test_files_that_use_the_sandbox_are_skipped_without_jq() {
+  local missing expected
+  for missing expected in '' 0 jq 77; do
+    new_sandbox $missing
+    in_sandbox zsh -f -c 'source "$1"; echo loaded' test "$TEST_DIR/lib/install_sandbox.zsh"
+    assert_equals "$RC" "$expected" "without ${missing:-nothing}: $OUT_END"
+  done
+  assert_contains "$OUT" "jq is not installed"
+  assert_not_contains "$OUT" "loaded"
+}
+
 # macOS checks every new executable file when it is started for the first time, which takes a
 # second or more on a busy machine, and the setup tests make hundreds of fakes.
 test_fakes_are_links_to_one_program() {
@@ -81,6 +93,17 @@ test_a_fake_records_its_call_and_runs_its_body() {
   done
   in_sandbox silent
   assert_equals "$RC$OUT" 0 "a fake without a body"
+}
+
+# OUT_END says in a failure what went wrong.
+test_the_end_of_the_output_is_kept_for_messages() {
+  local -i lines
+  new_sandbox
+  for lines in 1 3 7; do
+    in_sandbox sh -c 'i=0; while [ $i -lt $1 ]; do i=$((i + 1)); echo "line $i"; done' sh $lines
+    assert_equals "$OUT_END" "$(print -r -- "$OUT" | tail -n 5)" "$lines lines"
+    assert_contains "$OUT_END" "line $lines"
+  done
 }
 
 run_test_functions

@@ -242,6 +242,17 @@ test_starship_installer_runs_only_with_the_right_digest() {
   done
 }
 
+test_starship_can_be_left_out() {
+  new_sandbox
+  fake_brew
+  echo '{"brew": {"core": ["git"]}}' >"$SB_REPO/config/packages.json"
+  run_install_code macos full \
+    'SKIP_STARSHIP=1; install_macos_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "failed=[]"
+  assert_empty "$(calls | grep '^curl ')" "downloads"
+}
+
 test_failed_brew_update_still_links_the_dotfiles() {
   new_sandbox
   fake xcode-select
@@ -353,6 +364,29 @@ test_time_limit_is_applied_once_per_package() {
   done
 }
 
+# Proxies and firewalls can make a download hang there, whatever the mode.
+test_core_mode_has_a_time_limit_only_on_a_work_mac() {
+  local machine limit installed limited
+  limit="$(jq -r '.brew.install' "$DOTFILES_DIR/config/timeouts.json")"
+  for machine in work personal; do
+    new_sandbox
+    [[ $machine == personal ]] || make_work_machine
+    fake_brew
+    fake xcode-select
+    fake timeout 'shift; exec "$@"'
+    run_install_code macos core 'setup_shell() { :; }; create_symlinks() { :; }; main'
+    assert_equals "$RC" 0 "$machine: $OUT_END"
+    installed="$(calls | sed -n 's/^brew install //p')"
+    limited="$(calls | sed -n "s/^timeout $limit brew install //p")"
+    assert_contains "$installed" "neovim" "$machine"
+    if [[ $machine == work ]]; then
+      assert_equals "$limited" "$installed" "packages with a time limit"
+    else
+      assert_not_contains "$(calls)" "timeout"
+    fi
+  done
+}
+
 test_python_build_runs_without_timeout_and_survives_failure() {
   new_sandbox
   fake_brew
@@ -367,16 +401,30 @@ test_python_build_runs_without_timeout_and_survives_failure() {
   assert_contains "$OUT" "Using system Python Python 3.9.1"
 }
 
-# A fake pyenv: the current global version, then the installed ones.
+# A fake pyenv: the current global version, then the installed ones. The pip3 among its shims
+# is recorded as shim-pip3.
 fake_pyenv() {
-  local current="$1"
+  local root="$SANDBOX/pyenv"
+  mkdir -p "$root/shims"
+  print -r -- "$1" >"$root/version"
   shift
+  fake shim-pip3
+  ln -s "$SANDBOX/bin/shim-pip3" "$root/shims/pip3"
   fake pyenv "case \"\$*\" in
-    global) echo '$current' ;;
+    root) echo '$root' ;;
+    global) cat '$root/version' ;;
+    'global '*) echo \"\$2\" >'$root/version' ;;
     'versions --bare') printf '%s\\n' $* ;;
     versions) printf '  %s\\n' $* ;;
     'install --list') printf '  %s\\n' 3.12.9 3.12.11 3.14.0 ;;
   esac"
+}
+
+# zshrc puts the shims of pyenv first in PATH, so later shells and Neovim use its Python. The
+# shell that starts the setup may not have them yet. Usage: assert_packages_go_to_pyenv <message>
+assert_packages_go_to_pyenv() {
+  assert_contains "$(calls)" "shim-pip3 install --upgrade pynvim" "$1"
+  assert_empty "$(calls | grep '^pip3 ')" "$1: packages for another Python"
 }
 
 test_chosen_python_is_left_alone() {
@@ -389,7 +437,7 @@ test_chosen_python_is_left_alone() {
     run_install_code macos full setup_python
     assert_equals "$RC" 0 "$OUT_END"
     assert_not_contains "$(calls)" "pyenv global 3" "$current"
-    assert_contains "$(calls)" "pynvim" "$current"
+    assert_packages_go_to_pyenv "$current"
   done
 }
 
@@ -401,18 +449,37 @@ test_newest_python_replaces_the_system_one() {
   run_install_code macos full setup_python
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$(calls)" "pyenv global 3.13.10"$'\n'
-  assert_contains "$(calls)" "pynvim"
+  assert_packages_go_to_pyenv 3.13.10
+}
+
+test_a_recent_system_python_is_used() {
+  local version
+  for version in 3.10.0 3.14.2; do
+    new_sandbox
+    fake_brew
+    fake pip3
+    fake python3 "echo 'Python $version'"
+    fake_pyenv system 3.9.22
+    run_install_code macos full setup_python
+    assert_equals "$RC" 0 "$OUT_END"
+    assert_contains "$OUT" "System Python $version is sufficient"
+    assert_empty "$(calls | grep -E '^pyenv (install|global .)')" "$version"
+    assert_not_empty "$(calls | grep '^pip3 install --upgrade pynvim')" "$version"
+    assert_not_contains "$(calls)" "shim-pip3" "$version"
+  done
 }
 
 test_python_is_built_from_the_configured_series() {
   new_sandbox
   fake_brew
+  fake pip3
   fake python3 'echo "Python 3.9.1"'
   fake_pyenv system 3.9.22
   # No 3.13 is on offer, so this is the newest of the fallback series
   run_install_code macos full setup_python
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$(calls)" "pyenv install -v 3.12.11"$'\n'"pyenv global 3.12.11"
+  assert_packages_go_to_pyenv 3.12.11
 }
 
 test_python_build_can_be_skipped_with_a_key() {
@@ -454,6 +521,20 @@ test_language_packages_are_ones_the_formatter_can_use() {
   assert_not_contains "$(calls)" "xmlformatter"
   assert_contains "$(calls)" "npm install -g neovim"
   assert_not_contains "$(calls)" "lua-fmt"
+}
+
+# The Python of Homebrew, like that of Debian, refuses packages without this option (PEP 668).
+test_an_externally_managed_python_gets_its_packages() {
+  new_sandbox
+  fake pip3 'case "$*" in
+    "install --help") echo "  --break-system-packages  Allow pip to modify" ;;
+    *--break-system-packages*) ;;
+    *) echo "error: externally-managed-environment" >&2; exit 1 ;;
+  esac'
+  run_install_code macos full 'setup_python; print -r -- "failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$(calls)" "pip3 install --break-system-packages --upgrade pynvim"
+  assert_contains "$OUT" "failed=[]"
 }
 
 test_gem_commands_are_installed_on_path() {

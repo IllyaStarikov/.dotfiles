@@ -9,13 +9,15 @@
 #
 #   source "${0:A:h:h:h}/lib/install_sandbox.zsh"   # also loads test_helpers.zsh
 #   new_sandbox                     # sets SANDBOX, SB_HOME, SB_REPO and SB_CALLS
-#   fake brew '[ "$1" != list ]'    # /bin/sh body; every call is recorded in SB_CALLS
+#   fake brew '[ "$1" != list ]'    # body for bash; every call is recorded in SB_CALLS
 #   run_install --symlinks          # execute install.sh; sets OUT, OUT_END and RC
 #   run_install_on macos --core     # the same, as if on the given system
 #   run_install_code macos full 'setup_neovim'   # source it and call parts of it
 #   calls                           # print the recorded calls, one per line
 
 (( $+functions[run_tests] )) || source "${${(%):-%x}:A:h}/test_helpers.zsh"
+
+command -v jq >/dev/null || skip_file "jq is not installed"
 
 # gzip is for GNU tar, which starts it. The tar of macOS does without.
 SANDBOX_TOOLS=(
@@ -33,7 +35,9 @@ new_sandbox() {
   if [[ ! -d "$pristine" ]]; then
     mkdir -p "$pristine"
     cp -RL "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$pristine/"
-    make_recorder
+    # The program that every fake is a link to, see stand_in.sh. A copy, because a sandbox has
+    # no links to the checkout.
+    cp "$TEST_DIR/lib/stand_in.sh" "$TEST_TMP_DIR/recorder"
   fi
   SANDBOX="$(mktemp -d "$TEST_TMP_DIR/install.XXXXXX")"
   SB_HOME="$SANDBOX/home"
@@ -67,33 +71,12 @@ new_sandbox() {
   fake curl 'exit 1'
 }
 
-# Write the program that every fake is a link to. It records its name and arguments, then runs
-# the file <name>.sh beside the link. macOS checks each new executable file when it is started
-# for the first time, which takes a second or more on a busy machine, and a test file makes
-# dozens of fakes.
-make_recorder() {
-  cat >"$TEST_TMP_DIR/recorder" <<'EOF'
-#!/bin/sh
-# The code under test may have made a link to the fake, under another name.
-fake=$0
-while [ ! -f "$fake.sh" ] && [ -L "$fake" ]; do
-  link=$(/usr/bin/readlink "$fake")
-  case $link in
-    /*) fake=$link ;;
-    *) fake=${fake%/*}/$link ;;
-  esac
-done
-printf '%s\n' "${fake##*/} $*" >>"${fake%/*}/../calls"
-. "$fake.sh"
-EOF
-  chmod +x "$TEST_TMP_DIR/recorder"
-}
-
-# Create a command that records its name and arguments, then runs a /bin/sh body. To replace
+# Create a command that records its name and arguments, then runs a body with bash. To replace
 # it by something else, remove it first: writing to it would write to the program behind it.
 # Usage: fake <name> [body]
 fake() {
-  print -r -- "${2:-exit 0}" >"$SANDBOX/bin/$1.sh"
+  print -rl -- "printf '%s\n' \"$1 \$*\" >>${(qq)SB_CALLS}" "${2:-exit 0}" \
+    >"$SANDBOX/bin/$1.sh"
   ln -sf "$TEST_TMP_DIR/recorder" "$SANDBOX/bin/$1"
 }
 
@@ -159,7 +142,7 @@ tree_listing() {
 in_sandbox() {
   RC=0
   OUT="$(sandbox_env "$@" </dev/null 2>&1)" || RC=$?
-  OUT_END="${(F)${(@f)OUT}[-5,-1]}"
+  OUT_END="$(print -r -- "$OUT" | tail -n 5)"
 }
 
 # The same, with the streams of the caller.

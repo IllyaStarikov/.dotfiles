@@ -336,7 +336,8 @@ detect_system() {
       info "No supported package manager found, but linking needs none"
     else
       error "No supported package manager found. Please install one of: apt-get, dnf, or pacman"
-      error "For manual installation, see: https://github.com/IllyaStarikov/.dotfiles#manual-setup"
+      error "Or install what you need from $DOTFILES_DIR/config/packages.json by hand"
+      error "To only link the dotfiles, run: $SCRIPT_DIR/install.sh --symlinks"
       exit 1
     fi
   else
@@ -485,6 +486,16 @@ setup_homebrew() {
   fi
 }
 
+# Print the time limit in seconds for a core package with all its dependencies. On a work
+# machine, proxies and firewalls can make a download hang. Elsewhere there is no limit: 0.
+core_time_limit() {
+  if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
+    get_config "timeouts.json" ".brew.install" "600"
+  else
+    echo 0
+  fi
+}
+
 install_macos_packages() {
   if ! use_brew; then
     warning "Skipping Homebrew package installation (--skip-brew flag set)"
@@ -504,15 +515,8 @@ install_macos_packages() {
   load_config_array gui_packages "packages.json" ".brew.gui"
   load_config_array extra_packages "packages.json" ".brew.extras"
 
-  # On a work machine, proxies and firewalls can make a download hang. The limit covers a
-  # package and all its dependencies.
-  local time_limit=0
-  if [[ "${IS_WORK_MACHINE:-false}" == true ]]; then
-    time_limit=$(get_config "timeouts.json" ".brew.install" "600")
-  fi
-
   info "Installing core packages..."
-  install_brew_packages formula "$time_limit" "${core_packages[@]}"
+  install_brew_packages formula "$(core_time_limit)" "${core_packages[@]}"
   info "Installing development packages..."
   install_brew_packages formula 0 "${dev_packages[@]}"
   info "Installing language servers..."
@@ -586,6 +590,11 @@ setup_macos() {
 
 # Linux-specific setup functions
 # Support multiple distributions with appropriate package managers
+
+# A container or a minimal system can be used as root, and may have no sudo then.
+if ! command -v sudo &>/dev/null && [[ "$(id -u)" == 0 ]]; then
+  sudo() { "$@"; }
+fi
 
 # Install packages with the distribution's package manager.
 linux_install() {
@@ -1088,6 +1097,11 @@ setup_python() {
   # Personal machine - use regular Python setup
   if [[ "$OS" == "macos" ]] && command -v pyenv &>/dev/null; then
     setup_pyenv_python
+    # The packages below are for the Python of later shells, where zshrc puts the shims of pyenv
+    # first in PATH. This one may have been started without them.
+    if [[ "$(pyenv global 2>/dev/null)" != (|system*) ]]; then
+      export PATH="$(pyenv root)/shims:$PATH"
+    fi
   fi
 
   # Install global Python packages
@@ -1374,7 +1388,8 @@ main() {
         if use_brew; then
           setup_macos_xcode
           setup_homebrew
-          install_brew_packages formula 0 git git-delta neovim tmux starship ripgrep fd
+          install_brew_packages formula "$(core_time_limit)" \
+            git git-delta neovim tmux starship ripgrep fd
         else
           info "Skipping Homebrew setup and packages (--skip-brew)"
         fi

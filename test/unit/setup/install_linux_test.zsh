@@ -99,6 +99,30 @@ test_linux_stops_when_the_package_lists_cannot_be_read() {
   done
 }
 
+# A container or a minimal system can be used as root, without a sudo command.
+test_only_root_can_do_without_sudo() {
+  local manager install
+  for manager install in \
+    apt 'apt-get install -y' dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do
+    new_sandbox
+    fake_linux_tools
+    fake_nvim 0.13.0
+    rm "$SANDBOX/bin/sudo"
+    fake id 'echo 0'
+    run_install_code $manager core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$manager: $OUT_END"
+    assert_not_empty "$(calls | grep "^$install .*ripgrep")" "$manager"
+    assert_contains "$OUT" "failed=[]" "$manager"
+
+    : >"$SB_CALLS"
+    fake id 'echo 1000'
+    run_install_code $manager core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$manager: $OUT_END"
+    assert_not_contains "$(calls)" "$install" "$manager was started without its rights"
+    assert_contains "$OUT" "failed=[$manager packages" "$manager"
+  done
+}
+
 # ── Failing optional steps ──────────────────────────────────────────────────
 
 test_failing_downloads_still_link_the_dotfiles() {
@@ -154,7 +178,7 @@ serve_release() {
 }
 
 # Release an executable, as a tar or zip archive. It records its calls as release-<name>.
-# Usage: serve_binary <name> <tar.gz|zip> [/bin/sh body]
+# Usage: serve_binary <name> <tar.gz|zip> [body of the fake]
 serve_binary() {
   local program="$SANDBOX/bin/release-$1" stage="$SANDBOX/stage" archive="$SANDBOX/release.$2"
   mkdir -p "$stage"
@@ -165,7 +189,7 @@ serve_binary() {
       tar -czf "$archive" -C "$stage" "$1"
       ;;
     zip)
-      # A file, although a new one starts slowly on macOS (see make_recorder): unzip may refuse
+      # A file, although a new one starts slowly on macOS (see stand_in.sh): unzip may refuse
       # to make a link that leads out of the directory it unpacks to.
       print -r -- $'#!/bin/sh\n'"exec '$program' \"\$@\"" >"$stage/$1"
       chmod +x "$stage/$1"
@@ -289,6 +313,19 @@ test_starship_comes_from_its_verified_release() {
   done
 }
 
+# The image for the end-to-end tests does without it.
+test_starship_can_be_left_out() {
+  new_sandbox
+  fake_linux_tools
+  fake_nvim 0.13.0
+  rm "$SANDBOX/bin/starship"
+  run_install_code apt core \
+    'SKIP_STARSHIP=1; install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_contains "$OUT" "failed=[]"
+  assert_empty "$(calls | grep '^curl ')" "downloads"
+}
+
 test_other_distributions_package_lazygit() {
   local manager install
   for manager install in dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do
@@ -339,6 +376,27 @@ test_linux_node_comes_from_fnm() {
     assert_contains "$OUT" "failed=[]"
     cmp -s "$SB_REPO/src/zsh/zshrc" "$DOTFILES_DIR/src/zsh/zshrc" || fail "~/.zshrc was edited"
     assert_not_contains "$(calls)" "nvm"
+  done
+}
+
+# ── Python ──────────────────────────────────────────────────────────────────
+
+test_pynvim_comes_from_the_distribution_when_pip_fails() {
+  local manager install package available failed
+  for manager install package in \
+    apt 'apt-get install -y' python3-pynvim \
+    dnf 'dnf install -y' python3-neovim \
+    pacman 'pacman -S --noconfirm' python-pynvim; do
+    for available failed in yes '' no pynvim; do
+      new_sandbox
+      echo '{"pip": {"optional": []}}' >"$SB_REPO/config/packages.json"
+      fake pip3 'exit 1'
+      fake sudo "[ $available = yes ] && [ \"\$*\" = '$install $package' ]"
+      run_install_code $manager full 'setup_python; print -r -- "failed=[$FAILED_ITEMS]"'
+      assert_equals "$RC" 0 "$manager: $OUT_END"
+      assert_contains "$(calls)" "sudo $install $package" "$manager"
+      assert_contains "$OUT" "failed=[$failed]" "$manager, available: $available"
+    done
   done
 }
 
@@ -415,14 +473,32 @@ test_unusable_neovim_release_is_a_warning() {
   done
 }
 
+# A file there is not the installer's link, so it is the user's.
+test_own_neovim_in_local_bin_is_kept() {
+  new_sandbox
+  fake_linux_tools
+  fake_nvim 0.9.5
+  serve_neovim_release 0.13.0
+  mkdir -p "$SB_HOME/.local/bin"
+  echo mine >"$SB_HOME/.local/bin/nvim"
+  run_install_code apt core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_equals "$(cat "$SB_HOME/.local/bin/nvim")" mine
+  assert_contains "$OUT" "nvim is not a symlink, leaving it alone"
+  assert_contains "$OUT" "failed=[Neovim]"
+}
+
 # ── bootstrap.sh ────────────────────────────────────────────────────────────
 
 test_bootstrap_installs_prerequisites_then_runs_install() {
-  local manager install
-  for manager install in apt-get 'apt-get install -y' dnf 'dnf install -y' \
-    pacman 'pacman -Syu --noconfirm --needed'; do
+  local manager commands
+  # A new Debian system has no package lists before the first update
+  for manager commands in \
+    apt-get $'sudo apt-get update\nsudo apt-get install -y' \
+    dnf 'sudo dnf install -y' \
+    pacman 'sudo pacman -Syu --noconfirm --needed'; do
     new_sandbox zsh jq
-    rm "$SANDBOX/bin/curl"
+    rm "$SANDBOX"/bin/{git,curl}
     fake id 'echo 1000'
     fake $manager
     # "Installing" the packages is what makes zsh available
@@ -431,7 +507,7 @@ test_bootstrap_installs_prerequisites_then_runs_install() {
     fake sudo "case \"\$*\" in *zsh*) mv '$SANDBOX/zsh' '$SANDBOX/bin/zsh' ;; esac"
     in_sandbox sh "$SB_REPO/src/setup/bootstrap.sh" --core --skip-brew
     assert_equals "$RC" 0 "$manager: $OUT_END"
-    assert_contains "$(calls)" "sudo $install zsh curl jq"$'\n' "$manager"
+    assert_equals "$(calls | grep '^sudo')" "$commands zsh git curl jq" "$manager"
     assert_equals "$(calls | tail -1)" \
       "zsh $SB_REPO/src/setup/install.sh --core --skip-brew" "$manager"
   done

@@ -46,5 +46,19 @@ test_unsupported_systems_are_refused_before_anything_is_linked() {
   done
 }
 
+# The message is all that a user of another distribution gets, so what it names must work.
+test_an_unknown_distribution_is_told_how_to_go_on() {
+  local command
+  new_sandbox
+  in_sandbox zsh -f -c "OSTYPE=linux-gnu; source '$SB_REPO/src/setup/install.sh' --core; main"
+  assert_equals "$RC" 1 "$OUT_END"
+  assert_file_exists "$(print -r -- "$OUT" | grep -oE '[^ ]+/packages\.json')" "the package lists"
+  command="$(print -r -- "$OUT" | sed -n 's/.* run: //p')"
+  assert_not_empty "$command" "the message should name a command" || return
+  in_sandbox zsh -f -c "OSTYPE=linux-gnu; source $command; main"
+  assert_equals "$RC" 0 "$command: $OUT_END"
+  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc" "$command"
+}
+
 run_test_functions
 run_tests
