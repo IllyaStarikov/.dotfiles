@@ -125,5 +125,18 @@ test_readme_names_every_log_file() {
   assert_file_exists "$LOG_DIR/main.log"
 }
 
+# Each item in the list under "In CI" ends with the job that it describes. Not in the list is the
+# job that only adds up the results.
+test_readme_lists_the_jobs_of_the_workflow() {
+  local -a jobs named
+  jobs=("${(@fo)$(sed -nE '/^jobs:/,$ s/^  ([a-z0-9_-]+):$/\1/p' \
+    "$DOTFILES_DIR/.github/workflows/e2e.yml")}")
+  jobs=("${(@)jobs:#test-summary}")
+  named=("${(@fou)$(awk '/^## / { ci = /^## In CI$/ } ci' "$README" \
+    | sed -nE 's/^.*\(`([a-z0-9_-]+)`\)$/\1/p')}")
+  assert_greater_than "${#jobs}" 1 "the jobs should be found"
+  assert_equals "${(j: :)named}" "${(j: :)jobs}" "jobs in the section In CI"
+}
+
 run_test_functions
 run_tests

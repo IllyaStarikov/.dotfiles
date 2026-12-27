@@ -63,12 +63,16 @@ docker run --rm --platform linux/amd64 -e CI=true -e E2E_TEST=true dotfiles-test
 
 `.github/workflows/e2e.yml` runs for pushes to main, for pull requests, every night and by hand:
 
-- Arch Linux and Ubuntu 26.04 in Docker, with the script above
-- A bare Ubuntu 26.04 container with only `sudo` and `git`, which runs `bootstrap.sh --core`
+- Arch Linux and Ubuntu 26.04 in Docker, with the script above (`e2e-tests`)
 - macOS without Docker: `install.sh --core --skip-brew`, then `test/runner.zsh --quick`
+  (`e2e-tests`)
+- A bare Ubuntu 26.04 container with only `sudo` and `git`, which runs `bootstrap.sh --core`
+  (`bootstrap`)
+- macOS with all Neovim plugins, only every night and by hand: `test/runner.zsh --stress --e2e`
+  (`nightly-tests`)
 
-The last two check the same links as phase 5, and that the setup changed no file in the
-repository. All output is in the log of the job.
+After the setup on macOS and on the bare Ubuntu, the same links as in phase 5 are checked, and
+that the setup changed no file in the repository. All output is in the log of the job.
 
 ## Files
 
