@@ -58,6 +58,26 @@ echo "🔐 Git Commit Signing Setup"
 echo "=========================="
 echo ""
 
+advise_unsigned() {
+    echo ""
+    echo "Or commit without signatures on this machine:"
+    echo "  git config --file ~/.gitconfig.local commit.gpgsign false"
+}
+
+# The program that git starts for every signature. Without it, a git that is set up to sign
+# refuses to commit. Some systems install git without OpenSSH.
+SIGN_PROGRAM="$(git config --global --includes --type=path gpg.ssh.program || true)"
+SIGN_PROGRAM="${SIGN_PROGRAM:-ssh-keygen}"
+if ! command -v "$SIGN_PROGRAM" >/dev/null; then
+    echo -e "${RED}$SIGN_PROGRAM is not installed, and git signs with it.${NC}"
+    if [[ "$SIGN_PROGRAM" == ssh-keygen ]]; then
+        echo "Install OpenSSH first. The package is openssh-client on Debian and Ubuntu,"
+        echo "openssh-clients on Fedora, and openssh on Arch and in Homebrew."
+    fi
+    advise_unsigned
+    exit 1
+fi
+
 # Settings for this machine only. ~/.gitconfig is a symlink to the tracked file, which
 # `git config --global` would rewrite; the tracked file includes this one last.
 LOCAL_CONFIG="$HOME/.gitconfig.local"
@@ -84,9 +104,7 @@ select_key() {
         echo -e "${RED}No SSH keys found!${NC}"
         echo "Please generate an SSH key first:"
         echo "  ssh-keygen -t ed25519 -C \"your.email@example.com\""
-        echo ""
-        echo "Or commit without signatures on this machine:"
-        echo "  git config --file ~/.gitconfig.local commit.gpgsign false"
+        advise_unsigned
         exit 1
     fi
 

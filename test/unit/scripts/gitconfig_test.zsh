@@ -136,7 +136,7 @@ log_on_a_terminal() {
   local -F deadline=$(( SECONDS + 10 ))
   rm -f "$rc_file"
   SCREEN="" RC=hung
-  zpty -b pager "env PATH=${(q)1} TERM=xterm LESS=FRX git -C ${(q)WORK}/repo log -1 --format=%s;
+  zpty -b pager "env PATH=${(q)1} TERM=xterm git -C ${(q)WORK}/repo log -1 --format=%s;
     print \$? >${(q)rc_file}.new; mv ${(q)rc_file}.new ${(q)rc_file}"
   while (( SECONDS < deadline )); do
     [[ -f "$rc_file" ]] && RC="$(<$rc_file)"
@@ -147,25 +147,26 @@ log_on_a_terminal() {
   zpty -d pager
 }
 
-test_log_works_with_and_without_delta() {
+# Some systems install git without less.
+test_log_works_with_every_pager_and_without_one() {
   zmodload zsh/zpty 2>/dev/null || { skip "zsh has no zpty module"; return; }
-  command -v less >/dev/null || { skip "less is not installed"; return; }
   local -F SECONDS
-  local SCREEN RC tool bin="$WORK/bin"
+  local SCREEN RC tool pager bin="$WORK/bin"
   mkdir -p "$bin"
-  for tool in git less sh; do ln -s "$(whence -p $tool)" "$bin/$tool"; done
+  for tool in git sh cat; do ln -s "$(whence -p $tool)" "$bin/$tool"; done
   git init -q "$WORK/repo"
   git -C "$WORK/repo" -c commit.gpgsign=false commit -q --allow-empty -m "the subject"
 
   log_on_a_terminal "$bin"
-  assert_equals "$RC" 0 "without delta: $SCREEN"
-  assert_contains "$SCREEN" "the subject"
+  assert_equals "$RC" 0 "without a pager: $SCREEN"
+  assert_equals "${SCREEN//$'\r'/}" $'the subject\n' "without a pager"
 
-  print -rl -- '#!/bin/sh' 'while read -r line; do echo "delta got: $line"; done' >"$bin/delta"
-  chmod +x "$bin/delta"
-  log_on_a_terminal "$bin"
-  assert_equals "$RC" 0 "with delta: $SCREEN"
-  assert_contains "$SCREEN" "delta got: the subject"
+  for pager in less delta; do # each is preferred to those before it
+    stand_in "$bin/$pager" <<<"while read -r line; do echo \"$pager got: \$line\"; done"
+    log_on_a_terminal "$bin"
+    assert_equals "$RC" 0 "with $pager: $SCREEN"
+    assert_contains "$SCREEN" "$pager got: the subject"
+  done
 }
 
 test_patch_mode_works_with_and_without_delta() {

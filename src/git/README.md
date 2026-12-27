@@ -66,7 +66,8 @@ aliases in `src/zsh/aliases.zsh`.
 `setup-git-signing` lists the public keys in `~/.ssh`, writes the chosen one to
 `~/.gitconfig.local`, and adds it to `~/.ssh/allowed_signers`, which `git log --show-signature`
 needs to verify a commit. Entries that are already in that file stay. `--key <file>` selects a key
-without a question.
+without a question. git signs with `ssh-keygen`, or the program in `gpg.ssh.program`: without it
+the script changes nothing and says what to install.
 
 10x easier than GPG - no key expiration, already have SSH keys.
 
@@ -76,7 +77,7 @@ Beautiful side-by-side diffs with syntax highlighting:
 
 ```ini
 [core]
-    pager = command -v delta >/dev/null 2>&1 && exec delta || exec less
+    pager = exec \"$(command -v delta || command -v less || echo cat)\"
 [interactive]
     diffFilter = command -v delta >/dev/null 2>&1 && exec delta --color-only || exec cat
 [delta]
@@ -120,10 +121,13 @@ findings in old commits.
 [releases](https://github.com/gitleaks/gitleaks/releases): Debian and Ubuntu package one that is too
 old.
 
-**Diffs are plain**: git falls back to `less`, and `git add -p` to plain hunks,
-without delta. Install it: `brew install git-delta`.
+**Diffs are plain**: Without delta, git falls back to `less`, or to no pager when that is missing
+too, and `git add -p` to plain hunks. Install it: `brew install git-delta`.
 
 **Commits fail with "Couldn't load public key"**: Run `./setup-git-signing`. Without a key on the
 machine, it prints the command that turns signing off there.
+
+**Commits fail with "cannot run ssh-keygen"**: Install OpenSSH. Arch, for one, installs git without
+it.
 
 See [GitHub SSH Signing Docs](https://docs.github.com/en/authentication/managing-commit-signature-verification/telling-git-about-your-signing-key) for more details.

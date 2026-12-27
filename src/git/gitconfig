@@ -8,8 +8,8 @@
 
 [core]
     editor = nvim
-    # less when delta is not installed: a pager that git cannot start breaks log, diff and show
-    pager = command -v delta >/dev/null 2>&1 && exec delta || exec less
+    # less without delta, and no pager without less: one that git cannot start hides the output
+    pager = exec \"$(command -v delta || command -v less || echo cat)\"
     excludesfile = ~/.gitignore
     # Performance: cache untracked files info, speeds up git status by 10-50%
     untrackedCache = true  # Default: keep (uses the cache only where an index already has one)

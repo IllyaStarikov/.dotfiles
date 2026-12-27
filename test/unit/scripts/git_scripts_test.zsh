@@ -29,6 +29,15 @@ mkdir -p "$TEMPLATE/src/scripts"
 cp -R "$DOTFILES_DIR/src/git" "$DOTFILES_DIR/src/lib" "$TEMPLATE/src/"
 cp "$DOTFILES_DIR/src/scripts/common.sh" "$TEMPLATE/src/scripts/"
 
+# git signs with ssh-keygen. Arch, for one, installs git without it. setup-git-signing only looks
+# whether it is there, so its tests can do with a stand-in, except where git makes a signature.
+readonly SSH_KEYGEN="$(whence -p ssh-keygen)"
+if [[ -z "$SSH_KEYGEN" ]]; then
+  mkdir "$WORK/bin"
+  stand_in "$WORK/bin/ssh-keygen" <<<'exit 1'
+  path+=("$WORK/bin")
+fi
+
 # Start over with an empty HOME and a checkout that is not at ~/.dotfiles.
 fresh() {
   local file
@@ -76,11 +85,13 @@ nested_private_repo() {
   chmod +x "$PRIVATE_HOOKS/pre-commit"
 }
 
-# A PATH that has what the hook needs except the scanner.
-path_without_gitleaks() {
+# A PATH that has what the scripts need except gitleaks and ssh-keygen.
+minimal_path() {
   local tool bin="$ROOT/bin"
   mkdir -p "$bin"
-  for tool in git zsh env; do ln -sf "$(whence -p $tool)" "$bin/$tool"; done
+  for tool in git zsh env grep cat dirname mkdir tail; do
+    ln -sf "$(whence -p $tool)" "$bin/$tool"
+  done
   print -r -- "$bin"
 }
 
@@ -108,7 +119,7 @@ test_installer_covers_the_private_repo() {
 
   print hello >"$PRIVATE/notes.txt"
   git -C "$PRIVATE" add notes.txt
-  run env PATH="$(path_without_gitleaks)" git -C "$PRIVATE" commit -m change
+  run env PATH="$(minimal_path)" git -C "$PRIVATE" commit -m change
   assert_failure $RC "a commit without gitleaks must be refused"
   assert_contains "$OUT" "gitleaks is not installed"
 }
@@ -210,7 +221,7 @@ scanned_repo() {
 test_missing_scanner_hint_fits_the_platform() {
   local REPO bin as_platform='cd "$1" && OSTYPE="$2" && source .git/hooks/pre-commit'
   scanned_repo
-  bin="$(path_without_gitleaks)"
+  bin="$(minimal_path)"
 
   run env PATH="$bin" zsh -fc "$as_platform" zsh "$REPO" darwin25.5.0
   assert_failure $RC "$OUT"
@@ -228,7 +239,7 @@ test_missing_scanner_hint_fits_the_platform() {
 test_scan_result_decides_whether_the_commit_is_made() {
   local REPO stub_path
   scanned_repo
-  stub_path="$(path_without_gitleaks)"
+  stub_path="$(minimal_path)"
   print -rl -- '#!/bin/sh' '[ "$STUB" = clean ] && exit 0' '[ "$STUB" = broken ] && exit 1' \
     'while [ "$1" != --exit-code ]; do shift; done' 'exit "$2"' >"$stub_path/gitleaks"
   chmod +x "$stub_path/gitleaks"
@@ -314,14 +325,10 @@ restore_identity() {
   export GIT_COMMITTER_NAME=Tester GIT_COMMITTER_EMAIL=tester@example.invalid
 }
 
-# Usage: make_key <file name>   Links a key pair that is generated once.
+# Usage: make_key <file name>   Writes files that look like a key pair. They cannot sign.
 make_key() {
-  local key="$WORK/keys/$1"
-  if [[ ! -f "$key" ]]; then
-    mkdir -p "$WORK/keys"
-    ssh-keygen -q -t ed25519 -N '' -C "$1" -f "$key"
-  fi
-  ln "$key" "$key.pub" "$HOME/.ssh/"
+  print -r -- "ssh-ed25519 AAAAexample$1 $1" >"$HOME/.ssh/$1.pub"
+  print -rl -- '-----BEGIN' b3BlbnNzaC1rZXktdjE= '-----END' >"$HOME/.ssh/$1"
 }
 
 # Usage: run_signing [answer]...   Types the answers, one per line, and then ends the input.
@@ -330,8 +337,9 @@ run_signing() {
   OUT="$(ulimit -t 5; print -rl -- "$@" | "$CHECKOUT/src/git/setup-git-signing" 2>&1)" || RC=$?
 }
 
-test_signing_setup_gives_verifiable_commits() {
-  local signers old='someone@example.invalid ssh-ed25519 AAAAexample'
+test_signing_setup_adds_the_key_to_the_allowed_signers_once() {
+  local old='someone@example.invalid ssh-ed25519 AAAAexample'
+  local -a signers
   {
     signing_home
     make_key id_ed25519
@@ -345,12 +353,71 @@ test_signing_setup_gives_verifiable_commits() {
     signers=(${(f)"$(<$HOME/.ssh/allowed_signers)"})
     assert_equals $#signers 2 "one line per key, however often the script runs"
     assert_equals "$signers[1]" "$old"
+    assert_contains "$signers[2]" "$(<$HOME/.ssh/id_ed25519.pub)"
+  } always {
+    restore_identity
+  }
+}
+
+test_signing_setup_gives_verifiable_commits() {
+  [[ -n "$SSH_KEYGEN" ]] || { skip "ssh-keygen is not installed"; return 0; }
+  {
+    signing_home
+    "$SSH_KEYGEN" -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"
+    run_signing
+    assert_success $RC "$OUT"
 
     git init -q "$ROOT/signed"
     run git -C "$ROOT/signed" commit -q --allow-empty -m signed
     assert_success $RC "$OUT"
     run git -C "$ROOT/signed" log -1 '--format=%G?'
     assert_equals "$OUT" G
+  } always {
+    restore_identity
+  }
+}
+
+# git refuses every commit when it is set up to sign and the program for it is missing.
+test_signing_setup_changes_nothing_without_the_program_that_signs() {
+  local setup option advice
+  {
+    signing_home
+    setup="$CHECKOUT/src/git/setup-git-signing"
+    make_key id_ed25519
+    for option in '' "--key $HOME/.ssh/id_ed25519.pub"; do
+      run env PATH="$(minimal_path)" "$setup" ${=option}
+      assert_failure $RC "$OUT"
+      assert_contains "$OUT" "ssh-keygen is not installed"
+      assert_contains "$OUT" openssh "the package to install"
+      assert_not_contains "$OUT" "will now be automatically signed"
+      [[ ! -e "$HOME/.gitconfig.local" ]] || fail "the git config was changed"
+      [[ ! -e "$HOME/.ssh/allowed_signers" ]] || fail "a signer was added"
+    done
+
+    git init -q "$ROOT/unsigned"
+    advice="$(print -r -- "$OUT" | grep 'git config --file')"
+    assert_not_empty "$advice" "$OUT"
+    eval "$advice"
+    run env PATH="$(minimal_path)" git -C "$ROOT/unsigned" commit -q --allow-empty -m unsigned
+    assert_success $RC "$OUT"
+  } always {
+    restore_identity
+  }
+}
+
+# A password manager can sign in place of ssh-keygen.
+test_signing_setup_accepts_another_program_that_signs() {
+  {
+    signing_home
+    make_key id_ed25519
+    git config --file "$HOME/.gitconfig.local" gpg.ssh.program "$ROOT/signer"
+    run_signing
+    assert_failure $RC "a program that does not exist"
+    assert_contains "$OUT" "$ROOT/signer is not installed"
+
+    stand_in "$ROOT/signer" <<<'exit 1'
+    run env PATH="$(minimal_path)" "$CHECKOUT/src/git/setup-git-signing"
+    assert_success $RC "$OUT"
   } always {
     restore_identity
   }
