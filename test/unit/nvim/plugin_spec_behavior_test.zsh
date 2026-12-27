@@ -3,7 +3,8 @@
 #
 # Boots the whole configuration in headless Neovim with a private HOME, then presses keys, runs
 # commands and reads the result. The installed plugins are only read: Mason is replaced by a
-# stand-in and CI=true keeps lazy.nvim from installing anything.
+# stand-in, CI=true keeps lazy.nvim from installing anything, and blink.cmp uses the matcher that
+# it does not have to download. curl always fails.
 #
 # Style guide: https://google.github.io/styleguide/shellguide.html
 
@@ -35,9 +36,28 @@ export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"
 export CI=true
 unset NVIM NVIM_LISTEN_ADDRESS VIRTUAL_ENV CONDA_PREFIX KITTY_LISTEN_ON TMUX
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/nvim" "$XDG_STATE_HOME/nvim/lazy" "$SANDBOX/files"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME/nvim/lazy" "$SANDBOX"/{files,no_network}
 ln -s "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
-ln -s "$LAZY_ROOT" "$XDG_DATA_HOME/nvim/lazy"
+print '#!/bin/sh\nexit 7' >"$SANDBOX/no_network/curl"
+chmod +x "$SANDBOX/no_network/curl"
+export PATH="$SANDBOX/no_network:$PATH"
+
+# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
+# would download the right one into its directory, and note in the file version that it did.
+MATCHER="$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release"
+mkdir -p "$MATCHER"
+touch "$MATCHER"/libblink_cmp_fuzzy.{dylib,so}
+print -n v1.0.0 >"$MATCHER/version"
+# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
+for plugin in "$LAZY_ROOT"/*(-/); do
+  mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
+  links=("$plugin"/*(DN))
+  links=("${(@)links:#*/blink.cmp/target}")
+  if (( ${#links} )); then
+    ln -s "${links[@]}" "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/"
+  fi
+done
+
 mkdir -p "$XDG_DATA_HOME/nvim/site"
 for name in parser queries; do
   if [[ -d "${LAZY_ROOT:h}/site/$name" ]]; then
@@ -79,6 +99,12 @@ vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long when the
 -- temporary directory is nested deeply.
 vim.loader.enable = nothing
+-- With its other matcher, blink.cmp can write into the installed plugin.
+package.preload["plugins.completion"] = function()
+  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
+  options.fuzzy.implementation = "lua"
+  return options
+end
 
 if vim.env.PROBE_MASON == "real" then
   dofile(vim.env.SANDBOX .. "/before_mason.lua")
@@ -1698,6 +1724,10 @@ probe broken <<<"$facts_about_work"
 expect_fact "A broken company plugin file is reported" errors "broken on purpose"
 expect_fact "A broken company plugin file does not stop the other plugins" \
   telescope_registered true
+
+# After every other case, because each of them starts Neovim on these plugins.
+test_case "The installed plugins are only read"
+assert_equals "$(cat "$MATCHER/version")" v1.0.0 && pass
 
 cleanup_test
 run_tests
