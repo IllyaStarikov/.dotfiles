@@ -112,7 +112,7 @@ class TestProbe(unittest.TestCase):
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                content_type, body = answers.get(self.path, ("text/plain", "Not Found"))
+                content_type, body = answers.get(self.path, ("application/json", ""))
                 self.send_response(200 if self.path in answers else 404)
                 self.send_header("Content-Type", content_type)
                 self.end_headers()
