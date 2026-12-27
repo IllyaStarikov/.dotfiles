@@ -10,7 +10,7 @@ Cortex runs MLX and Ollama models. It also lists and selects Claude, OpenAI and 
 
 ```bash
 pip install -e ~/.dotfiles/src/cortex
-pip install mlx-lm   # For MLX models, on Apple Silicon
+pip install -e "$HOME/.dotfiles/src/cortex[mlx]"   # Instead, for MLX models on Apple Silicon
 
 # Verify the installation
 cortex --version
