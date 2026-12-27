@@ -7,7 +7,7 @@ A production-grade AI model management system that provides unified access to mu
 - **Dynamic Model Discovery**: Automatically fetches and lists available models from all major providers
 - **Smart Recommendations**: Analyzes system specifications to recommend optimal models
 - **Unified Interface**: Single command interface for all AI providers
-- **Neovim Integration**: Seamlessly integrates with CodeCompanion and Avante.nvim
+- **Neovim Integration**: Serves the local models that CodeCompanion talks to
 - **MLX Optimization**: Native Apple Silicon support with MLX for maximum performance
 - **Ensemble Mode**: Run multiple local models in parallel for comparison
 
@@ -89,6 +89,9 @@ only with a key. The OpenAI API does not say how large a context window is, so i
 
 ## Neovim Integration
 
+CodeCompanion in this repo uses the MLX server on its default port 8080 (macOS) and the Ollama
+server. It has a model setting of its own and reads none of the variables below.
+
 Cortex exports the selected model for editors and other tools. Apply it to the current shell with
 `eval "$(cortex model --env)"`, or source `cortex.env` from the state directory:
 
@@ -96,7 +99,8 @@ Cortex exports the selected model for editors and other tools. Apply it to the c
 - `CORTEX_MODEL` - Current model name
 - `CORTEX_ENDPOINT` - API endpoint URL. With `eval`, it has the port of the MLX server that
   `cortex start -b` started; `cortex.env` always has the configured one
-- `AVANTE_PROVIDER`, `AVANTE_OPENAI_MODEL`, `AVANTE_OPENAI_ENDPOINT` - For Avante.nvim integration
+- `AVANTE_PROVIDER`, `AVANTE_OPENAI_MODEL`, `AVANTE_OPENAI_ENDPOINT` - For Avante.nvim, which
+  this repo's Neovim configuration does not install
 
 ## System Requirements
 

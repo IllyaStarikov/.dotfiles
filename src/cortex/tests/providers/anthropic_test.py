@@ -130,6 +130,9 @@ class TestAnthropicProvider(unittest.TestCase):
             self.assertFalse(model.open_source)
             self.assertFalse(model.metadata["available"])
             self.assertIn(ModelCapability.CODE, model.capabilities)
+            # The published limits, not those of a model that the API says nothing about
+            self.assertEqual(model.context_window, 1000000)
+            self.assertEqual(model.metadata["output_tokens"], 128000)
 
     def test_format_model_name(self):
         """Test model id formatting into display names (versions kept as-is)."""

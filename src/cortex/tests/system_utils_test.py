@@ -130,6 +130,8 @@ class TestSystemDetector(unittest.TestCase):
                 info = self._detect_mac(sysctl)
                 self.assertEqual(info.gpu_info, name)
                 self.assertEqual(info.gpu_memory_gb, 48.0)
+                # Read before the name of the chip, and kept without it
+                self.assertEqual(info.cpu_cores, 10)
 
     @patch("psutil.cpu_freq", side_effect=FileNotFoundError("no frequency"))
     @patch("psutil.cpu_count", return_value=10)
@@ -319,19 +321,20 @@ class TestModelRecommender(unittest.TestCase):
 
     def test_prefer_local(self):
         """Test that the preference decides between a local and an online model."""
-        # 100 and 95 points, before 15 for the local or 10 for the online one
         local = replace(self.models[1], metadata={})
         online = replace(self.models[2], metadata={})
 
+        # 100 and 95 points, and then 15 for the local or 10 for the online one
         for prefer_local, expected in (
-            (True, [local.id, online.id]),
-            (False, [online.id, local.id]),
+            (True, [(local.id, 115.0), (online.id, 95.0)]),
+            (False, [(online.id, 105.0), (local.id, 100.0)]),
         ):
             with self.subTest(prefer_local=prefer_local):
                 recommendations = ModelRecommender.recommend_models(
                     self.system_info, [online, local], prefer_local=prefer_local
                 )
-                self.assertEqual([m.id for m in recommendations], expected)
+                scores = [(m.id, m.metadata["fitness_score"]) for m in recommendations]
+                self.assertEqual(scores, expected)
 
     def test_recommend_models_capability_filter(self):
         """Test recommendation with capability filter."""
