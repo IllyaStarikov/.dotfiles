@@ -84,7 +84,8 @@ test_script_options_match_the_help() {
   local name script
   for name script in \
     fixy scripts/fixy nvim-debug scripts/nvim-debug bugreport scripts/bugreport \
-    extract scripts/extract update.sh setup/update.sh install.sh setup/install.sh \
+    extract scripts/extract tmux-utils scripts/tmux-utils \
+    update.sh setup/update.sh install.sh setup/install.sh \
     symlinks.sh setup/symlinks.sh uninstall.sh setup/uninstall.sh; do
     assert_offers_the_help "${name}" "${script}"
   done

@@ -45,11 +45,12 @@ fresh() {
   : >"$CALLS"
 }
 
-# Run a segment as on the given platform, with $OUT and $ERR as the result.
+# Run a segment as on the given platform, with $OUT, $ERR and $RC as the result.
 # zsh sets OSTYPE itself, so the platform has to be chosen inside the shell.
 run_as() {
   OUT="$(PATH="${RUN_PATH:-$STUBS:$PATH}" "$ZSH_BIN" -f -c 'OSTYPE=$1; source "$0" "$2"' \
     "$TMUX_UTILS" "$1" "$2" 2>"$WORK/err")"
+  RC=$?
   ERR="$(<"$WORK/err")"
 }
 ZSH_BIN="$(whence -p zsh)"
@@ -321,23 +322,47 @@ test_clock_face_is_the_nearest_half_hour() {
   done
 }
 
+test_help_prints_the_usage_and_asks_the_system_nothing() {
+  local flag
+  for flag in --help -h; do
+    fresh
+    run_as "$OSTYPE" $flag
+    assert_equals "$RC" 0 "$flag status"
+    assert_contains "$OUT" "Usage: tmux-utils {cpu|memory|battery|clock}"
+    assert_empty "$ERR" "$flag wrote to stderr"
+    assert_empty "$(<"$CALLS")" "$flag ran a command"
+    assert_equals "$(ls -A "$XDG_RUNTIME_DIR")" root "$flag left files behind"
+  done
+}
+
+# tmux shows what a segment prints on stdout, so a mistake must not end up there.
+test_a_wrong_argument_is_an_error_on_stderr() {
+  local argument
+  for argument in --bogus teleport ""; do
+    fresh
+    run_as "$OSTYPE" "$argument"
+    assert_equals "$RC" 1 "status for '$argument'"
+    assert_empty "$OUT" "'$argument' wrote to stdout"
+    assert_contains "$ERR" "Usage: tmux-utils"
+    assert_empty "$(<"$CALLS")" "'$argument' ran a command"
+    if [[ -n "$argument" ]]; then
+      assert_contains "$ERR" "Unknown argument: $argument"
+    else
+      assert_not_contains "$ERR" "Unknown argument"
+    fi
+  done
+}
+
 test_the_usage_text_lists_every_segment() {
   setopt local_options extended_glob
-  local output rc segment
+  local segment
   fresh
-  output="$("$TMUX_UTILS" 2>&1)"
-  rc=$?
-  assert_equals "$rc" 1
-  assert_contains "$output" "{cpu|memory|battery|clock}"
-  local -a listed=(${${(M)${(f)output}:#  *}[@]/(#b)  ([a-z-]##)*/$match[1]})
+  run_as "$OSTYPE" --help
+  local -a listed=(${${(M)${(f)OUT}:#  [a-z]*}[@]/(#b)  ([a-z]##)*/$match[1]})
   assert_equals "$listed" "cpu memory battery clock"
   for segment in $listed; do
     assert_not_empty "$("$TMUX_UTILS" $segment 2>/dev/null)" "$segment printed nothing"
   done
-  output="$("$TMUX_UTILS" teleport 2>&1)"
-  rc=$?
-  assert_equals "$rc" 1 "an unknown segment"
-  assert_contains "$output" "Usage:"
 }
 
 describe "tmux-utils"

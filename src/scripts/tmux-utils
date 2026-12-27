@@ -10,6 +10,7 @@
 #   tmux-utils memory    # Show memory used in GB
 #   tmux-utils battery   # Show battery percentage and status
 #   tmux-utils clock     # Show the time with a clock face
+#   tmux-utils --help    # Show the usage
 #
 # CACHING:
 #   CPU and memory are cached for 10 seconds, the battery for 30
@@ -341,6 +342,15 @@ get_clock() {
     echo "${clock} ${time}"
 }
 
+usage() {
+    echo "Usage: tmux-utils {cpu|memory|battery|clock}"
+    echo "  cpu         - Show CPU usage with bars and percentage"
+    echo "  memory      - Show memory usage with bars and GB used"
+    echo "  battery     - Show battery status with icon and percentage"
+    echo "  clock       - Show time with emoji clock face"
+    echo "  -h, --help  - Show this help and exit"
+}
+
 # Main command dispatcher
 case "$1" in
     cpu)
@@ -385,12 +395,13 @@ case "$1" in
         get_clock
         ;;
 
+    -h | --help)
+        usage
+        ;;
+
     *)
-        echo "Usage: $0 {cpu|memory|battery|clock}"
-        echo "  cpu         - Show CPU usage with bars and percentage"
-        echo "  memory      - Show memory usage with bars and GB used"
-        echo "  battery     - Show battery status with icon and percentage"
-        echo "  clock       - Show time with emoji clock face"
+        [ -n "$1" ] && print -ru2 -- "Unknown argument: $1"
+        usage >&2
         exit 1
         ;;
 esac
