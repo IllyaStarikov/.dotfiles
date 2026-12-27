@@ -434,6 +434,39 @@ function checks.examples()
   end
 end
 
+function checks.replacements()
+  local page = "modern_plugins_guide.md"
+  local plugins = require("lazy.core.config").plugins
+  -- A module of mini.nvim makes a global table when it is set up: mini.ai makes MiniAi.
+  local in_use, mentioned = {}, {}
+  for global in pairs(_G) do
+    local module = global:match("^Mini(%u%l+)$")
+    if module then
+      in_use["mini." .. module:lower()] = true
+    end
+  end
+  for module in table.concat(read(page), "\n"):gmatch("mini%.%l+") do
+    mentioned[module] = module ~= "mini.nvim" or nil
+  end
+  for module in vim.spairs(in_use) do
+    if not mentioned[module] then
+      say(page, "does not mention", module)
+    end
+  end
+  for module in vim.spairs(mentioned) do
+    if not in_use[module] then
+      say(page, "mentions", module .. ", which is not set up")
+    end
+  end
+
+  for _, row in ipairs(rows_of(page, "Old plugin")) do
+    local old, new = unpack(row)
+    if plugins[old] or not (plugins[new] or in_use[new]) then
+      say(page, "is wrong that", new, "took over from", old)
+    end
+  end
+end
+
 function checks.structure()
   local page = "neovim-config.md"
   local listed, exists = {}, {}
@@ -747,6 +780,10 @@ test_keys_do_what_the_pages_say() {
 
 test_editing_examples_give_the_result_they_show() {
   compare_in_neovim examples
+}
+
+test_plugin_page_names_the_plugins_in_use() {
+  compare_in_neovim replacements
 }
 
 test_structure_page_matches_the_configuration() {
