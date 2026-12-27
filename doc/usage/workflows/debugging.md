@@ -28,9 +28,9 @@ tail -f logs/app.log
 npm run logs
 
 # System state
-btop  # CPU/Memory usage
-duf   # Disk space
-ps aux | grep node
+htop      # CPU/Memory usage
+duf       # Disk space
+psg node  # Processes by name
 
 # Network
 netstat -an | grep LISTEN
@@ -58,37 +58,33 @@ git show <bad-commit>
 
 ### 4. Editor Debugging (Neovim)
 
-#### JavaScript/TypeScript
+The debugger works in Python, JavaScript, TypeScript, C, C++ and Rust files. Its windows open with
+the session, and stay open after it to show the output.
 
 ```vim
-" DAP (Debug Adapter Protocol) is managed by lazy.nvim
-:Lazy install nvim-dap
-:Lazy install nvim-dap-ui
-
-" Set breakpoint
+" Breakpoints
 <leader>db  " Toggle breakpoint
 <leader>dB  " Conditional breakpoint
 
-" Start debugging
-<leader>dc  " Continue
+" Session
+<leader>dc  " Start or continue
+<leader>ds  " Step over
 <leader>di  " Step into
-<leader>do  " Step over
-<leader>dr  " Open REPL
+<leader>do  " Step out
+<leader>dr  " Restart
+<leader>dt  " Terminate
+
+" Windows
+<leader>dR  " Open REPL
+<leader>du  " Toggle UI
 ```
 
-#### Python
+The [Neovim keybindings](../keybindings/neovim.md#debug-leaderd) list the other debug keys.
+
+For Python, pdb also runs in a terminal inside Neovim:
 
 ```vim
-" Using pdb
-:!python -m pdb %
-
-" Or insert breakpoint in code
-import pdb; pdb.set_trace()
-
-" Neovim DAP
-<leader>dc  " Start/Continue
-<leader>dn  " Step over
-<leader>ds  " Step into
+:terminal python -m pdb %
 ```
 
 ### 5. Terminal Debugging
@@ -116,9 +112,12 @@ python -m pdb script.py
 # IPython debugger
 pip install ipdb
 python -m ipdb script.py
+```
 
+```python
 # In code
-import ipdb; ipdb.set_trace()
+breakpoint()                   # pdb
+import ipdb; ipdb.set_trace()  # ipdb
 ```
 
 ### 6. Network Debugging
@@ -258,7 +257,7 @@ DEBUG=knex:query npm run dev
 psql -h localhost -U username -d database
 
 # Check connections
-SELECT * FROM pg_stat_activity;
+psql -h localhost -U username -d database -c "SELECT * FROM pg_stat_activity;"
 
 # Network connectivity
 telnet localhost 5432
@@ -286,17 +285,16 @@ console.groupEnd();
 
 ### 14. React DevTools
 
-```bash
-# Install extension
-# Chrome: React Developer Tools
+Install the React Developer Tools extension of Chrome.
 
-# In console
-$r  # Selected component instance
-$r.props
-$r.state
+```javascript
+// In the console: the selected component instance
+$r;
+$r.props;
+$r.state;
 
-# Find components
-document.querySelector('[data-testid="user-profile"]')
+// Find components
+document.querySelector('[data-testid="user-profile"]');
 ```
 
 ## Debugging Strategies
@@ -372,7 +370,7 @@ printenv | sort
 
 # Node version issues
 node --version
-nvm use 18
+fnm use 22
 ```
 
 ### 19. Dependency Issues
@@ -403,7 +401,7 @@ chmod 755 directory
 
 # Process permissions
 sudo lsof -i :80
-ps aux | grep process-name
+psg process-name
 
 # Fix npm permissions
 npm config set prefix ~/.npm-global
@@ -471,17 +469,16 @@ logger.info('Auth attempt', { email, ip: req.ip });
 
 ## Debug Commands Reference
 
-```bash
-# Quick commands
-npm run debug         # Start with debugger
-<leader>db           # Toggle breakpoint (Neovim)
-console.trace()      # Stack trace
-debugger;            # JS breakpoint
-import ipdb; ipdb.set_trace()  # Python breakpoint
-rg ERROR logs/       # Search errors
-git bisect          # Find breaking commit
-EXPLAIN ANALYZE     # SQL query analysis
-```
+| Command           | Purpose                     |
+| ----------------- | --------------------------- |
+| `npm run debug`   | Start with the debugger     |
+| `<leader>db`      | Toggle breakpoint in Neovim |
+| `console.trace()` | Print a JavaScript stack    |
+| `debugger;`       | JavaScript breakpoint       |
+| `breakpoint()`    | Python breakpoint           |
+| `rg ERROR logs/`  | Search errors               |
+| `git bisect`      | Find the breaking commit    |
+| `EXPLAIN ANALYZE` | Analyze an SQL query        |
 
 ---
 

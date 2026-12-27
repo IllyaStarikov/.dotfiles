@@ -1,7 +1,8 @@
 #!/usr/bin/env zsh
 # Unit tests for the quick reference, the tool pages and the workflows in doc/usage: the commands
 # and keys that they list exist and do what the page says, the settings that they show are the
-# ones of this repository, and their recipes keep the files that they promise to keep.
+# ones of this repository, and their recipes keep the files that they promise to keep. The code
+# blocks of all pages in doc end where they should.
 # unit/nvim/usage_pages_test.zsh checks the commands of Neovim, which need its plugins.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
@@ -36,6 +37,28 @@ code_in() {
   awk -v start='```'"$1" '/^```/ { inside = !inside; wanted = $0 == start; next } inside && wanted'
 }
 
+# Print each command of the shell code in standard input in one line: with its continuation lines
+# and the rest of a text in double quotes, without the lines of a here-document.
+whole_commands() {
+  awk '
+    heredoc != "" { if ($0 == heredoc) heredoc = ""; next }
+    {
+      if (line != "") sub(/^[ \t]+/, "")
+      line = line (line != "" && $0 != "" ? " " : "") $0
+      if (sub(/ *\\$/, "", line)) next
+      quotes = line
+      if (gsub(/"/, "", quotes) % 2) next
+      if (match(line, /<< *[^A-Z]?[A-Z]+/)) {
+        heredoc = substr(line, RSTART, RLENGTH)
+        gsub(/[^A-Z]/, "", heredoc)
+      }
+      print line
+      line = ""
+    }
+    END { if (line heredoc != "") print "unfinished: " line heredoc }
+  '
+}
+
 # Print "key<TAB>description" for each row of the tables in standard input that starts with a key.
 # A table writes the key | as \|.
 key_rows() {
@@ -50,14 +73,52 @@ words_of() {
   reply=(${(u)${reply%s}:#(the|and|for|with|new|code|all|?|??)})
 }
 
-# True when two descriptions of a key have a word in common.
-share_a_word() {
+# Set REPLY to the number of words that two descriptions of a key have in common.
+count_common_words() {
   local -a reply first common
   words_of "$1"
   first=($reply)
   words_of "$2"
   common=(${first:*reply})
-  (( $#common ))
+  REPLY=$#common
+}
+
+# True when two descriptions of a key have a word in common.
+share_a_word() {
+  local REPLY
+  count_common_words "$1" "$2"
+  (( REPLY ))
+}
+
+# ---- Code blocks ----
+
+# A fence ends a block when it is at least as long as the one that started it and has no language.
+# Four backticks are for an example that has code blocks itself. Without a language and with a
+# heading inside, they are a fence that was meant to end the example, and hide a part of the page.
+test_code_blocks_end_where_they_should() {
+  local -a pages=("$DOTFILES_DIR"/doc/**/*.md)
+  assert_greater_than $#pages 30 "the pages should be found"
+  assert_empty "$(awk '
+    function check_end() { if (fence) print place " does not end" }
+    FNR == 1 { check_end(); fence = 0 }
+    {
+      size = info = ""
+      if (match($0, /^ *```+/)) {
+        info = substr($0, RSTART + RLENGTH)
+        gsub(/ /, "", info)
+        size = RLENGTH - index($0, "`") + 1
+      }
+    }
+    !fence && size && info !~ /`/ {
+      fence = size
+      language = info
+      place = "the code block at " FILENAME ":" FNR
+      next
+    }
+    fence && size >= fence && info == "" { fence = 0 }
+    fence > 3 && language == "" && /^#+ / { print place " contains the heading " $0 }
+    END { check_end() }
+  ' $pages)"
 }
 
 # ---- Links ----
@@ -81,8 +142,15 @@ test_relative_links_resolve() {
 # Programs that the pages may name. Everything else has to be an alias or a function of the
 # shell, a shell builtin, or a script of this repository.
 typeset -a PROGRAMS=(
-  alacritty bat brew code duf dust eza fd fzf gh git htop journalctl kitten kitty lazygit lsof
-  netstat npm nvim rg sd sudo tail tmux tmuxinator wezterm xargs z
+  alacritty bat brew code dig duf dust eza fd fnm fzf gh git htop journalctl kitten kitty lazygit
+  lsof nc netstat npm nslookup nvim open rg sd sudo tail telnet tmux tmuxinator wezterm xargs z
+)
+
+# Tools that the projects in the examples of the workflows use, whether or not this repository
+# installs them.
+typeset -a PROJECT_TOOLS=(
+  bandit black eslint heroku http kernprof mitmproxy mypy node playwright prettier psql pytest
+  pytest-watch python ruff sphinx-build tsc
 )
 
 # Print the names of the commands in a line of shell code.
@@ -115,7 +183,7 @@ test_commands_exist() {
   new_sandbox commands
   local SANDBOX_PATH="$STUBS:$SYSTEM_PATH"
   local page line program unknown
-  for program in $PROGRAMS; do
+  for program in $PROGRAMS $PROJECT_TOOLS; do
     make_stub "$STUBS/$program" ''
   done
   for program in "$SRC"/scripts/*(N.x); do
@@ -124,7 +192,7 @@ test_commands_exist() {
 
   local -a names cells
   for page in README.md reference.md tools/{README,git,kitty,neovim,tmux,wezterm}.md \
-    workflows/{README,daily}.md; do
+    workflows/{README,daily,debugging,features,review}.md; do
     names=()
     while IFS= read -r line; do
       line="${line%%[[:blank:]]#\#*}"
@@ -133,7 +201,7 @@ test_commands_exist() {
       # Neovim commands and keys are checked elsewhere.
       cells=(${${cells##[[:blank:]]#}:#(:*|\<*|C-*|EOF|)})
       for line in $cells; do names+=($(commands_in "$line")); done
-    done < <(code_in bash <"$USAGE/$page")
+    done < <(code_in bash <"$USAGE/$page" | whole_commands)
     assert_greater_than $#names 2 "$page should have commands"
     unknown="$(unknown_commands ${(u)names})"
     assert_empty "$unknown" "$page names commands that do not exist"
@@ -208,11 +276,12 @@ neovim_keys() {
   ' "$SRC/neovim/keymaps/KEYMAPS.md"
 }
 
-# Check "key<TAB>description" lines from standard input against the keys of Neovim.
+# Check "key<TAB>description" lines from standard input against the keys of Neovim. Of the keys
+# that differ only in the last character, no other may fit the description better.
 # Usage: check_neovim_keys <where>
 check_neovim_keys() {
-  local key text action
-  local -i count=0
+  local key text action other REPLY
+  local -i count=0 common
   local -A actions=()
   while IFS=$TAB read -r key action; do
     actions[$key]+=" $action"
@@ -227,6 +296,14 @@ check_neovim_keys() {
       fail "$1: $key is '${actions[$key]# }', not '$text'"
     elif [[ " $text " == *[^[:alpha:]]AI[^[:alpha:]]* && $key != \<leader\>[am]* ]]; then
       fail "$1: $key has nothing to do with AI: '$text'"
+    else
+      count_common_words "$text" "$actions[$key]"
+      common=$REPLY
+      for other in ${(M)${(k)actions}:#${key%?}?}; do
+        count_common_words "$text" "$actions[$other]"
+        (( REPLY <= common )) \
+          || fail "$1: $key is '${actions[$key]# }', and '$text' is $other"
+      done
     fi
   done
   assert_greater_than $count 0 "$1 should list keys"
@@ -247,20 +324,25 @@ leader_keys() {
   '
 }
 
+# Print "key<TAB>description" for each key without the leader that has a comment in the Vim code of
+# standard input.
+vim_keys() {
+  code_in vim | grep -v '^<leader>' | sed -nE 's/^([^ :"][^ ]*) +" (.*)$/\1'"$TAB"'\2/p'
+}
+
 test_quick_reference_keys_do_what_the_page_says() {
-  check_neovim_keys README.md < <(leader_keys <"$USAGE/README.md")
   check_neovim_keys reference.md < <(section reference.md "Neovim Essentials" \
     | sed -nE 's/^`([^`]+)` +(.*)$/\1'"$TAB"'\2/p')
 }
 
-# Print "key<TAB>description" for the keys in the tables of standard input that this configuration
-# maps. The others are Neovim's own.
+# Print those lines "key<TAB>description" of standard input whose key this configuration maps. The
+# other keys are Neovim's own.
 mapped_keys() {
   local cell key text
   local -a keys
   local -A mapped=()
   while IFS=$TAB read -r key text; do mapped[$key]=1; done < <(neovim_keys)
-  key_rows | while IFS=$TAB read -r cell text; do
+  while IFS=$TAB read -r cell text; do
     cell="${cell/#C-/Ctrl+}"
     keys=("$cell")
     # [d/]d is two keys. KEYMAPS.md has Ctrl+h/j/k/l in one piece too.
@@ -276,7 +358,7 @@ mapped_keys() {
 test_neovim_page_keys_do_what_the_page_says() {
   # The keys of the completion menu are other keys outside it.
   local keys="$(grep -vxFf <(section tools/neovim.md Completion) "$USAGE/tools/neovim.md" \
-    | mapped_keys)"
+    | key_rows | mapped_keys)"
   # One of each kind: a leader key, one without a leader, four in one piece, and one of a pair
   local key
   for key in "<leader>hs" gd "Ctrl+h/j/k/l" "[d"; do
@@ -293,8 +375,20 @@ test_neovim_page_keys_do_what_the_page_says() {
     < <(section workflows/features.md "AI Assistance" | leader_keys | sed 's/$/ (AI)/')
 }
 
-test_daily_workflow_keys_do_what_the_page_says() {
-  check_neovim_keys workflows/daily.md < <(leader_keys <"$USAGE/workflows/daily.md")
+test_keys_in_examples_do_what_the_page_says() {
+  local page name keys
+  local -A checked=()
+  # The page about Neovim and the quick reference have tests of their own.
+  for page in "$USAGE"/README.md "$USAGE"/{tools,workflows}/*.md~*/tools/neovim.md; do
+    name="${page#$USAGE/}"
+    keys="$(leader_keys <"$page"; vim_keys <"$page" | mapped_keys)"
+    [[ -n "$keys" ]] || continue
+    checked[$name]=1
+    check_neovim_keys "$name" <<<"$keys"
+  done
+  for name in README.md workflows/{daily,debugging,features,review}.md; do
+    (( ${+checked[$name]} )) || fail "$name should have keys"
+  done
 }
 
 test_neovim_page_names_existing_files() {

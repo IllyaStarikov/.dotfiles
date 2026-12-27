@@ -104,9 +104,6 @@ http POST localhost:3000/api/auth/login \
 " Navigate changes
 ]c  " Next change
 [c  " Previous change
-
-" Comment on code
-<leader>gc  " GitHub comment (with plugin)
 ```
 
 ### 7. Leaving Review Comments
@@ -135,7 +132,6 @@ gh pr review 123 --comment \
 # More efficient approach
 users = User.objects.filter(active=True).select_related('profile')
 ```
-````
 
 This avoids N+1 queries by using `select_related`.
 
@@ -202,7 +198,7 @@ except RequestException as e:
 - [ ] Complex logic explained
 - [ ] API changes documented
 - [ ] README updated if needed
-````
+```
 
 ## As a PR Author
 

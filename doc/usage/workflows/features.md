@@ -75,9 +75,9 @@ python manage.py runserver
 ```bash
 # In Neovim
 <leader>ff    # Find files
-<leader>fg    # Search project
+<leader>fg    # Grep the project
 <leader>fb    # Browse buffers
-<leader>e     # File explorer
+<leader>oe    # Explorer
 ```
 
 #### Code Intelligence
@@ -87,7 +87,7 @@ python manage.py runserver
 gd            " Go to definition
 gr            " Find references
 gi            " Go to implementation
-K             " Show documentation
+K             " Hover documentation
 
 " Refactoring
 <leader>rn    " Rename symbol
@@ -131,7 +131,7 @@ npm test -- --grep "login"
 # Format code
 black .
 prettier --write .
-<leader>f     # In Neovim
+<leader>cf    # Format the file in Neovim
 
 # Lint
 ruff check .
@@ -154,7 +154,7 @@ gd auth.py
 
 # Visual review
 lazygit       # Interactive UI
-<leader>gg    # In Neovim
+<leader>gg    # Lazygit in Neovim
 ```
 
 ## Testing Phase

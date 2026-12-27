@@ -83,7 +83,7 @@ vi .
 
 " Navigate code
 gd              " Go to definition
-K               " Show documentation
+K               " Hover documentation
 <leader>ca      " Code actions of the language server
 ```
 

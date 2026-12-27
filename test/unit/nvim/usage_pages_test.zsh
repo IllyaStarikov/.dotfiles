@@ -1,9 +1,9 @@
 #!/usr/bin/env zsh
 # Test: the Neovim commands and the keys of its menus on the pages in doc/usage exist and do what
-# the pages say.
+# the pages say, and the table of the leader keys says what each mapping does.
 #
-# This asks the complete configuration, with the installed plugins. The mapped keys are checked
-# without them, in unit/config/docs_usage_tools_test.zsh.
+# This asks the complete configuration, with the installed plugins. The keys on the other pages
+# are compared with the table without them, in unit/config/docs_usage_tools_test.zsh.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -13,7 +13,9 @@ source "$TEST_DIR/lib/nvim_full.zsh"
 USAGE="$DOTFILES_DIR/doc/usage"
 
 # The pages that these tests cover
-pages=(README.md reference.md tools/{README,git,neovim}.md workflows/{README,daily,features}.md)
+pages=(
+  README.md reference.md tools/{README,git,neovim}.md workflows/{README,daily,debugging,features}.md
+)
 
 nvim_full_setup || exit $?
 trap nvim_full_cleanup EXIT
@@ -40,6 +42,9 @@ for page in $pages; do
 done >commands
 section_keys tools/neovim.md Completion >completion_keys
 section_keys tools/neovim.md "File Explorer" >explorer_keys
+# <leader>d is a key and also the prefix of the debug keys, so its rows do not say what it does.
+sed -nE 's/^\| `(<leader>[^`]+)` +\| (.*[^ ]) +\|$/\1	\2/p' "$USAGE/keybindings/neovim.md" \
+  | sed 's/\\|/|/g' | grep -v '^<leader>d	' >leader_keys
 
 # Each fact says what is wrong, and how many keys were checked.
 nvim_full_run example.lua <<'LUA'
@@ -51,6 +56,57 @@ child.lua([[
       words[word:gsub("s$", "") .. ""] = true
     end
     return words
+  end
+
+  -- Not counting short words such as "go" and "to"
+  local function count_common_words(first, second)
+    local count, others = 0, words_of(second)
+    for word in pairs(words_of(first)) do
+      count = count + (#word > 2 and others[word] and 1 or 0)
+    end
+    return count
+  end
+
+  -- Compare the lines "key<TAB>action" in the file "leader_keys" with the descriptions of the
+  -- mappings that a Lua file has. Of the keys that differ only in the last character, no other
+  -- may fit the action better.
+  function _G.compare_leader_keys()
+    -- Descriptions that need other words
+    local clearer = {
+      ["Quickfix Prev"] = "Previous quickfix item",
+      ["Window Delete"] = "Close window",
+      ["Window Only"] = "Close other windows",
+      ["Window Tab Only"] = "Close other tabs",
+    }
+    local rows, wrong = {}, {}
+    for _, line in ipairs(vim.fn.readfile("leader_keys")) do
+      local key, action = line:match("^(.-)\t(.*)$")
+      local descriptions = {}
+      for _, mode in ipairs({ "n", "x" }) do
+        local map = vim.fn.maparg(key, mode, false, true)
+        table.insert(descriptions, clearer[map.desc] or map.desc)
+      end
+      if descriptions[1] then
+        local description = table.concat(descriptions, ", ")
+        table.insert(rows, { key = key, action = action, description = description })
+      end
+    end
+    for _, row in ipairs(rows) do
+      local common = count_common_words(row.action, row.description)
+      if common == 0 then
+        table.insert(wrong, ("%s is %s, not %s"):format(row.key, row.description, row.action))
+      end
+      for _, other in ipairs(rows) do
+        if
+          other.key:sub(1, -2) == row.key:sub(1, -2)
+          and count_common_words(row.action, other.description) > common
+        then
+          local text = "%s is %s, and %s is %s"
+          table.insert(wrong, text:format(row.key, row.description, row.action, other.key))
+        end
+      end
+    end
+    return { table.concat(wrong, "; "), #rows }
   end
 
   -- Compare the lines "key<TAB>description" in a file with the actions of a menu.
@@ -117,6 +173,10 @@ child.lua([[
 child.wait_for("_G.wrong_commands() == ''", 5000)
 child.report("commands", child.lua("return _G.wrong_commands()"))
 
+local leader = child.lua("return _G.compare_leader_keys()")
+child.report("leader", leader[1])
+child.report("leader checked", leader[2])
+
 local completion = child.lua([[
   local actions = {}
   local config = require("blink.cmp.config").keymap
@@ -149,6 +209,11 @@ LUA
 test_commands_exist() {
   assert_greater_than ${#${(f)"$(<commands)"}} 30 "the pages should have commands"
   assert_empty "${fact[commands]-(not reported)}"
+}
+
+test_leader_keys_do_what_the_table_says() {
+  assert_greater_than "${fact[leader checked]:-0}" 150 "the table should list keys"
+  assert_empty "${fact[leader]-(not reported)}"
 }
 
 test_completion_keys_do_what_the_page_says() {
