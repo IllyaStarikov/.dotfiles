@@ -70,6 +70,29 @@ test_login_shell_puts_homebrew_before_system_directories() {
   fi
 }
 
+# Only an interactive shell reads zshrc, which repairs the order in the case above.
+test_scripts_of_a_login_shell_find_our_directories_first() {
+  [[ -d "$BREW_BIN" ]] || { skip "no $BREW_BIN on this machine"; return; }
+  new_sandbox path_login_script
+  mkdir -p "$SANDBOX/bin" "$SANDBOX/.local/bin"
+  local SANDBOX_PATH="$SYSTEM_PATH" directory
+  local script="zsh -c ${(qq):-print -r -- \"RESULT \$PATH\"}"
+  local -a lines entries
+  lines=("${(@f)$(sandbox_zsh -lc "$script; path=(/custom/first \$path); $script")}")
+  lines=("${(@)${(@M)lines:#RESULT *}#RESULT }")
+
+  assert_equals "${#lines}" 2 || return
+  entries=("${(@s.:.)lines[1]}")
+  assert_contains "${lines[1]}" ":/usr/bin:"
+  for directory in "$BREW_BIN" "$SANDBOX/bin" "$SANDBOX/.local/bin"; do
+    assert_contains "${lines[1]}:" "$directory:"
+    assert_less_than "${entries[(ie)$directory]}" "${entries[(ie)/usr/bin]}" \
+      "/usr/bin comes before $directory"
+  done
+  # What the login shell itself puts in front, such as a stand-in for a tool, stays there.
+  assert_equals "${lines[2]}" "/custom/first:${lines[1]}"
+}
+
 test_go_tools_are_found_after_all_others() {
   new_sandbox path_go
   local tool

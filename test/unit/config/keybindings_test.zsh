@@ -106,9 +106,9 @@ else
   temp_file="$TEST_TMP_DIR/edit_test.txt"
   echo "test" >"$temp_file"
 
-  # Try to insert text
+  # Without a "!", which would leave out the mappings
   output=$(nvim --headless "$temp_file" \
-    -c "normal! oNew Line" \
+    -c "normal oNew Line" \
     -c "write" \
     -c "qa!" 2>&1)
 
@@ -150,7 +150,7 @@ else
   echo "test content" >"$temp_file"
 
   nvim --headless "$temp_file" \
-    -c "normal! A modified" \
+    -c "normal A modified" \
     -c "write" \
     -c "quit" 2>&1
 

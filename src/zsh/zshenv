@@ -6,15 +6,25 @@
 # on corporate machines. This allows Homebrew to use its default Cellar location.
 unset HOMEBREW_CELLAR
 
-# Add our directories to PATH, the last one first. This file also runs for every
-# zsh script, so a directory that is already in PATH stays where it is: moving it
+# Add our directories to PATH, in this order. This file also runs for every zsh
+# script, so a directory that is already in PATH stays where it is: moving it
 # would put Homebrew ahead of the pyenv and fnm directories that zshrc adds, and
 # scripts would run other tools than the prompt.
 typeset -U path PATH
-for _dir in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
-    [[ -d "$_dir" ]] && (( ! ${path[(Ie)$_dir]} )) && path=("$_dir" $path)
+_dirs=()
+for _dir in /opt/homebrew/bin /usr/local/bin "$HOME/bin" "$HOME/.local/bin"; do
+    [[ -d "$_dir" ]] && _dirs+=("$_dir")
 done
-unset _dir
+# A script of a login shell is the exception. There, macOS path_helper (/etc/zprofile)
+# has moved the system directories in front of ours, and only an interactive shell
+# reads zshrc, which repairs that. Put ours right before the system ones: what the
+# login shell has added in front of those since then has to stay first.
+if (( ${path[(Ie)/opt/homebrew/bin]} > ${path[(ie)/usr/bin]} )); then
+    _system=${path[(i)/usr/*bin]}
+    path[_system,_system-1]=("${_dirs[@]}")
+fi
+path=(${_dirs:|path} $path)
+unset _dir _dirs _system
 export PATH
 
 # Ubuntu's /etc/zsh/zshrc runs compinit unless this is set here: it runs before

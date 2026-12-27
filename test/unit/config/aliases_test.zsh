@@ -146,8 +146,7 @@ BODY
 make_web_stubs() {
   local tool
   for tool in "$@"; do
-    print -rl -- "#!$ZSH_BIN -f" 'print -r -- "${0:t} $*" >>"$HOME/urls"' >"$STUBS/$tool"
-    chmod +x "$STUBS/$tool"
+    stand_in "$STUBS/$tool" <<<'printf "%s\n" "${0##*/} $*" >>"$HOME/urls"'
   done
 }
 
@@ -225,9 +224,10 @@ test_pandoc_uses_the_highlighting_flag_that_it_knows() {
   local RUN_PATH="$STUBS"
   # A stand-in for pandoc that has the given line in its help text.
   make_pandoc() {
-    print -rl -- "#!$ZSH_BIN -f" "[[ \"\$1\" == --help ]] && { print -r -- '  $1'; exit }" \
-      'printf "<%s>" "$@"' >"$STUBS/pandoc"
-    chmod +x "$STUBS/pandoc"
+    stand_in "$STUBS/pandoc" <<BODY
+[[ "\$1" != --help ]] || { echo '  $1'; exit; }
+printf '<%s>' "\$@"
+BODY
   }
   make_pandoc '--listings[=true|false]'
   assert_equals "$(run_line 'md2pdf "a b.pdf" a.md')" \
@@ -283,9 +283,7 @@ test_clipboard_commands_fit_the_machine() {
 
   RUN_ENV=()
   make_stubs pbpaste
-  print -rl -- "#!$ZSH_BIN -f" 'IFS= read -rd "" text; print -r -- "pbcopy($text)"' \
-    >"$STUBS/pbcopy"
-  chmod +x "$STUBS/pbcopy"
+  stand_in "$STUBS/pbcopy" <<<'IFS= read -rd "" text; printf "pbcopy(%s)\n" "$text"'
   assert_equals "$(run_line 'copyfile "$HOME/a file"')" "pbcopy(text)"
   assert_equals "$(run_line paste)" "pbpaste"
   # With arguments, paste is the tool that joins files.
@@ -326,11 +324,18 @@ test_gfresh_succeeds_without_merged_branches() {
   local -a RUN_ENV
   new_repository gfresh_nothing
   # Like GNU xargs: runs the command once even without input, unless -r is given.
-  print -rl -- "#!$ZSH_BIN -f" 'while [[ "$1" == -* ]]; do' \
-    '  case "$1" in -r) no_run=1; shift ;; -n) shift 2 ;; *) shift ;; esac' 'done' \
-    'items=(${(f)"$(cat)"})' '(( $#items || no_run )) || exec "$@"' \
-    'for item in $items; do "$@" $item; done' >"$STUBS/xargs"
-  chmod +x "$STUBS/xargs"
+  stand_in "$STUBS/xargs" <<'BODY'
+no_run=0 items=0 rc=0
+while [[ "$1" == -* ]]; do
+  case "$1" in -r) no_run=1; shift ;; -n) shift 2 ;; *) shift ;; esac
+done
+while read -r item || [[ -n "$item" ]]; do
+  items=$(( items + 1 ))
+  "$@" "$item" </dev/null || rc=$?
+done
+(( items || no_run )) || exec "$@"
+exit "$rc"
+BODY
   run_line 'cd $HOME/repo && gfresh' >/dev/null
   assert_success $? "$(<"$SANDBOX/stderr")"
 }
@@ -353,10 +358,12 @@ test_gunwip_undoes_only_a_wip_commit() {
 # Run emptytrash with an answer, in a copy that looks for the system directories
 # in the sandbox. The stand-in for sudo refuses to touch anything outside it.
 run_emptytrash() {
-  print -rl -- "#!$ZSH_BIN -f" 'for arg in "$@"; do' \
-    '  [[ "$arg" != /* || "$arg" == "$HOME"/* ]] || { print -r -- "outside: $arg"; exit 1 }' \
-    'done' '"$@"' >"$STUBS/sudo"
-  chmod +x "$STUBS/sudo"
+  stand_in "$STUBS/sudo" <<'BODY'
+for arg in "$@"; do
+  [[ "$arg" != /* || "$arg" == "$HOME"/* ]] || { echo "outside: $arg"; exit 1; }
+done
+"$@"
+BODY
   run_line "answer=$1"'
     body=${functions[emptytrash]//\/private\/var\/log\/asl/$HOME\/asl}
     functions[emptytrash]=${body//\/Volumes/$HOME\/Volumes}
@@ -442,9 +449,12 @@ test_update_aliases_run_the_update_script_only() {
 test_dstop_stops_every_running_container() {
   new_sandbox dstop
   # `docker ps -q` prints the ids; `docker stop` prints what it received.
-  print -rl -- "#!$ZSH_BIN -f" 'case "$1" in' '  ps) print -rn -- "$DOCKER_IDS" ;;' \
-    '  *) printf "<%s>" "$@" ;;' 'esac' >"$STUBS/docker"
-  chmod +x "$STUBS/docker"
+  stand_in "$STUBS/docker" <<'BODY'
+case "$1" in
+  ps) printf '%s' "$DOCKER_IDS" ;;
+  *) printf '<%s>' "$@" ;;
+esac
+BODY
 
   assert_equals "$(run_line 'export DOCKER_IDS=$'\''abc\ndef\n'\''; dstop')" "<stop><abc><def>"
   assert_equals "$(run_line 'export DOCKER_IDS=; dstop')" "" "docker stop ran without a container"
