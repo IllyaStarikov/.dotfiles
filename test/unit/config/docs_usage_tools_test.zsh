@@ -137,19 +137,32 @@ test_relative_links_resolve() {
   assert_greater_than $count 30 "the pages should have links"
 }
 
+test_indexes_link_every_page() {
+  local page name
+  local -i count=0
+  for page in "$USAGE"/*/*.md~*/README.md; do
+    count+=1
+    name="${page#$USAGE/}"
+    grep -qF "](${page:t}" "${page:h}/README.md" || fail "${name:h}/README.md does not link $name"
+    grep -qF "]($name" "$USAGE/README.md" || fail "README.md does not link $name"
+  done
+  assert_greater_than $count 12 "the pages should be found"
+}
+
 # ---- Shell commands ----
 
 # Programs that the pages may name. Everything else has to be an alias or a function of the
 # shell, a shell builtin, or a script of this repository.
 typeset -a PROGRAMS=(
   alacritty bat brew code dig duf dust eza fd fnm fzf gh git htop journalctl kitten kitty lazygit
-  lsof nc netstat npm nslookup nvim open rg sd sudo tail telnet tmux tmuxinator wezterm xargs z
+  lsof nc netstat npm nslookup nvim open procs rg sd sudo tail telnet tmux tmuxinator wezterm
+  xargs z
 )
 
 # Tools that the projects in the examples of the workflows use, whether or not this repository
 # installs them.
 typeset -a PROJECT_TOOLS=(
-  bandit black eslint heroku http kernprof mitmproxy mypy node playwright prettier psql pytest
+  bandit black eslint heroku kernprof mitmproxy mypy node playwright prettier psql pytest
   pytest-watch python ruff sphinx-build tsc
 )
 
@@ -191,7 +204,8 @@ test_commands_exist() {
   done
 
   local -a names cells
-  for page in README.md reference.md tools/{README,git,kitty,neovim,tmux,wezterm}.md \
+  for page in README.md reference.md \
+    tools/{README,alacritty,git,kitty,neovim,tmux,wezterm}.md \
     workflows/{README,daily,debugging,features,review}.md; do
     names=()
     while IFS= read -r line; do
@@ -205,6 +219,63 @@ test_commands_exist() {
     assert_greater_than $#names 2 "$page should have commands"
     unknown="$(unknown_commands ${(u)names})"
     assert_empty "$unknown" "$page names commands that do not exist"
+  done
+}
+
+test_edit_commands_exist() {
+  new_sandbox edit_commands
+  local SANDBOX_PATH="$STUBS:$SYSTEM_PATH"
+  make_stub "$STUBS/nvim" ''
+  local -a commands=(${(f)"$(section README.md "Configuration Files" \
+    | sed -nE 's/^\| [^`]*`[^`]+` +\| `([^` ]+)[^`]*` +\|$/\1/p')"})
+  assert_greater_than $#commands 4 "the page should list commands"
+  assert_empty "$(unknown_commands ${(u)commands})"
+}
+
+# gh prints the help of the group when a command does not exist.
+test_gh_commands_exist() {
+  if ! command -v gh >/dev/null 2>&1; then
+    skip "gh is not installed"
+    return
+  fi
+  local home="${TEST_TMP_DIR:A}/gh" line name word
+  local -a words
+  local -A help=()
+  local -i count=0
+  mkdir -p "$home"
+  code_in bash < <(cat "$USAGE"/*.md "$USAGE"/{tools,workflows}/*.md) | whole_commands \
+    | sed -nE 's/^ *(gh .*)$/\1/p' | while IFS= read -r line; do
+      count+=1
+      words=(${(Z+C+)line})
+      name="${words[1,3]}"
+      if (( ! ${+help[$name]} )); then
+        help[$name]="$(env -i HOME="$home" PATH="$PATH" GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1 \
+          gh ${words[2,3]} --help 2>&1)"
+        [[ "$help[$name]" == *[[:space:]]"$name"[[:space:]]* ]] || fail "gh has no command: $name"
+      fi
+      for word in ${(M)words:#-*}; do
+        [[ "$help[$name]" == *[[:space:]]"${word%%\=*}"[[:space:],\[]* ]] \
+          || fail "$name has no option $word"
+      done
+    done
+  assert_greater_than $count 30 "the pages should use gh"
+}
+
+# As the reader types them: ps is an alias of procs, which does not take the options of ps.
+test_process_lists_run() {
+  if ! command -v procs >/dev/null 2>&1; then
+    skip "procs is not installed"
+    return
+  fi
+  new_sandbox processes
+  local line output
+  local -a lines=(${(fu)"$(code_in bash < <(cat "$USAGE"/*.md "$USAGE"/{tools,workflows}/*.md) \
+    | sed -E 's/ +#.*$//' | grep -E '^(ps|procs)( |$)')"})
+  assert_greater_than $#lines 0 "the pages should list processes"
+  for line in $lines; do
+    output="$(sandbox_zsh -ic "$line")"
+    assert_empty "$(sandbox_errors)" "$line"
+    assert_greater_than ${#${(f)output}} 2 "$line should list processes"
   done
 }
 
@@ -667,38 +738,96 @@ toml_settings() {
 
 test_alacritty_settings_are_those_of_the_config() {
   local shown wrong
-  shown="$(section tools/alacritty.md "Key Settings" | code_in toml | toml_settings)"
+  shown="$(code_in toml <"$USAGE/tools/alacritty.md" | toml_settings)"
   assert_contains "$shown" "font.size = " "the page should show settings"
   wrong="$(grep -vxFf <(toml_settings <"$SRC/alacritty.toml") <<<"$shown")"
   assert_empty "$wrong" "alacritty.toml has other values"
 }
 
-# Alacritty's own tabs are not used: Cmd+T makes a window, and the tab keys drive tmux.
-test_alacritty_tab_keys_are_those_of_the_config() {
-  local key text name mods value
-  local -A bindings=()
-  local -i count=0
+# The keys that Alacritty 0.17 binds itself and the page lists, after alacritty-bindings(5) and,
+# for the URLs, alacritty(5): the mode with a colon, the key in the spelling of the page, and the
+# action.
+typeset -A ALACRITTY_KEYS=(
+  Cmd+W Quit  Cmd+C Copy  Cmd+V Paste  Ctrl+Shift+O OpenUrlHint
+  Shift+PgUp ScrollPageUp  Shift+PgDown ScrollPageDown
+  Shift+Home ScrollToTop  Shift+End ScrollToBottom
+  Search:Enter SearchFocusNext  Search:Shift+Enter SearchFocusPrevious
+  Vi:v ToggleNormalSelection  Vi:V ToggleLineSelection  Vi:Ctrl+V ToggleBlockSelection
+  Vi:y Copy  Vi:/ SearchForward  'Vi:?' SearchBackward  Vi:n SearchNext  Vi:N SearchPrevious
+)
+
+# Print "key<TAB>action" for the keys in alacritty.toml, in the spelling of ALACRITTY_KEYS.
+alacritty_keys() {
+  local key mods mode value name
   awk -v OFS='\t' '
-    /^\[/ { if (key) print key, mods, value; key = mods = value = "" }
-    /^key = / { gsub(/"/, "", $3); key = $3 }
-    /^mods = / { gsub(/"/, "", $3); mods = $3 }
-    /^(action|chars) = / { value = $0 }
-    END { if (key) print key, mods, value }
-  ' "$SRC/alacritty.toml" | while IFS=$TAB read -r key mods value; do
-    bindings[$mods+$key]="$value"
-  done
-  section tools/alacritty.md Tabs | key_rows | while IFS=$TAB read -r key text; do
-    count+=1
-    name="${${key/#Cmd+Shift+/Command|Shift+}/#Cmd+/Command+}"
-    value="${bindings[$name]:-}"
-    case "$value" in
-      *CreateNewWindow*) assert_contains "$text" "window" "$key" ;;
-      *'\u0001n'*) assert_contains "$text" "ext tmux window" "$key" ;;
-      *'\u0001p'*) assert_contains "$text" "revious tmux window" "$key" ;;
-      *) fail "alacritty.toml has no such key: $key ($text)" ;;
+    function flush() { if (key != "") print key, "+" mods, ":" mode, value }
+    /^\[/ { flush(); key = mods = mode = value = "" }
+    /^(key|mods|mode|action|chars) = / {
+      name = $1
+      sub(/^[^"]*"/, "")
+      sub(/".*/, "")
+      if (name == "key") key = $0
+      else if (name == "mods") mods = $0
+      else if (name == "mode") mode = $0
+      else value = $0
+    }
+    END { flush() }
+  ' "$SRC/alacritty.toml" | while IFS=$TAB read -r key mods mode value; do
+    name="${mode#:}"
+    name+="${name:+:}"
+    [[ "$mods" == *Control* ]] && name+=Ctrl+
+    [[ "$mods" == *Command* ]] && name+=Cmd+
+    [[ "$mods" == *Shift* ]] && name+=Shift+
+    case "$key" in
+      Return) key=Enter ;;
+      Key<->) key="${key#Key}" ;;
     esac
+    case "$value" in
+      '\u0001n') value=NextTmuxWindow ;;
+      '\u0001p') value=PreviousTmuxWindow ;;
+      '\u000c') value=ClearScreen ;;
+    esac
+    print -r -- "$name$key$TAB$value"
   done
-  assert_greater_than $count 2 "the page should list keys"
+}
+
+test_alacritty_shortcuts_do_what_the_page_says() {
+  local title mode cell text key action word base
+  local -a keys
+  local -A actions=("${(@kv)ALACRITTY_KEYS}")
+  local -i count=0
+  alacritty_keys | while IFS=$TAB read -r key action; do actions[$key]="$action"; done
+  assert_equals "${actions[Cmd+Enter]:-}" ToggleFullscreen "the keys should be read"
+
+  local -a titles=(${(f)"$(section tools/alacritty.md "Keyboard Shortcuts" \
+    | sed -n 's/^### //p')"})
+  for title in $titles; do
+    mode=""
+    [[ "$title" == (Search|Vi)* ]] && mode="${title%% *}:"
+    section tools/alacritty.md "$title" | key_rows | while IFS=$TAB read -r cell text; do
+      # Cmd+W/Q is two keys, and / is one.
+      keys=("${cell##*+}")
+      base="${cell%$keys[1]}"
+      [[ "$keys[1]" == ?*/?* ]] && keys=(${(s:/:)keys[1]})
+      for key in $base$^keys; do
+        count+=1
+        action="${actions[$mode$key]:-${actions[$key]:-}}"
+        # ScrollPageUp is "scroll page up".
+        action="${${(L)action//(#m)[A-Z]/ $MATCH}# }"
+        if [[ -z "$action" ]]; then
+          fail "Alacritty does not bind $key ($text)"
+          continue
+        fi
+        share_a_word "$text" "$action" || fail "$key is '$action', not '$text'"
+        for word in window tab line half page up down top bottom next previous forward backward \
+          increase decrease; do
+          [[ " $action " != *" $word "* || "${(L)text}" == *$word* ]] \
+            || fail "$key is '$action', not '$text'"
+        done
+      done
+    done
+  done
+  assert_greater_than $count 30 "the page should list shortcuts"
 }
 
 # ---- WezTerm ----

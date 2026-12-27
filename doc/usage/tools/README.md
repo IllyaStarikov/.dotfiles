@@ -35,14 +35,29 @@ Version control:
 - GitHub integration
 - Advanced features
 
-### [Alacritty](alacritty.md)
+### [WezTerm](wezterm.md)
+
+GPU-accelerated terminal, configured in Lua:
+
+- Tabs, panes and shortcuts
+- Theme integration
+- SSH domains
+
+### [kitty](kitty.md)
 
 GPU-accelerated terminal:
 
-- Performance settings
+- Tabs, layouts and shortcuts
+- Images
+- Remote control
+
+### [Alacritty](alacritty.md)
+
+Small GPU-accelerated terminal, for use with tmux:
+
+- Shortcuts and vi mode
 - Theme integration
-- Keyboard shortcuts
-- Mouse configuration
+- What to use instead on a Mac
 
 ## Quick Tool Comparison
 
@@ -57,12 +72,12 @@ GPU-accelerated terminal:
 
 ### Terminal Tools
 
-| Feature         | Alacritty | iTerm2 | Terminal.app |
-| --------------- | --------- | ------ | ------------ |
-| GPU accelerated | ✓         | ✗      | ✗            |
-| Config format   | TOML      | GUI    | GUI          |
-| Cross-platform  | ✓         | ✗      | ✗            |
-| Resource usage  | Low       | High   | Medium       |
+| Feature                   | WezTerm      | kitty       | Alacritty  |
+| ------------------------- | ------------ | ----------- | ---------- |
+| Config format             | Lua          | `key value` | TOML       |
+| Tabs and splits           | ✓            | ✓           | With tmux  |
+| Images                    | ✓            | ✓           | ✗          |
+| Installed by `install.sh` | macOS, Linux | ✗           | Linux only |
 
 ### Multiplexing
 
@@ -106,14 +121,14 @@ follows the light or dark mode of the system.
 1. **Neovim**: Start with `nvim --clean +Tutor`
 2. **tmux**: Try `man tmux`
 3. **Git**: Use `git help tutorial`
-4. **Alacritty**: Check `alacritty --help`
+4. **Terminals**: The shortcuts of [WezTerm](wezterm.md#keyboard-shortcuts),
+   [kitty](kitty.md#keyboard-shortcuts) and [Alacritty](alacritty.md#keyboard-shortcuts)
 
 ### Advanced Usage
 
 - **Neovim**: `:help usr_toc`
 - **tmux**: Prefix + `?` for keybindings
 - **Git**: `git help workflows`
-- **Alacritty**: Configuration examples
 
 ## Tool Selection Philosophy
 
@@ -128,12 +143,14 @@ Our tool choices prioritize:
 
 Each tool can be customized:
 
-| Tool      | Config Location        | Format |
-| --------- | ---------------------- | ------ |
-| Neovim    | `~/.config/nvim/`      | Lua    |
-| tmux      | `~/.tmux.conf`         | Shell  |
-| Git       | `~/.gitconfig`         | INI    |
-| Alacritty | `~/.config/alacritty/` | TOML   |
+| Tool      | Config Location        | Format      |
+| --------- | ---------------------- | ----------- |
+| Neovim    | `~/.config/nvim/`      | Lua         |
+| tmux      | `~/.tmux.conf`         | Shell       |
+| Git       | `~/.gitconfig`         | INI         |
+| WezTerm   | `~/.config/wezterm/`   | Lua         |
+| kitty     | `~/.config/kitty/`     | kitty's own |
+| Alacritty | `~/.config/alacritty/` | TOML        |
 
 ## Quick Commands
 

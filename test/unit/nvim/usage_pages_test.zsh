@@ -14,7 +14,8 @@ USAGE="$DOTFILES_DIR/doc/usage"
 
 # The pages that these tests cover
 pages=(
-  README.md reference.md tools/{README,git,neovim}.md workflows/{README,daily,debugging,features}.md
+  README.md reference.md tools/{README,git,neovim}.md
+  workflows/{README,daily,debugging,features,review}.md
 )
 
 nvim_full_setup || exit $?

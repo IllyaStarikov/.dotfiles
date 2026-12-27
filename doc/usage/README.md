@@ -50,6 +50,7 @@ Quick lookup for all command aliases:
 - **[Git Commands](commands/git.md)** - Version control aliases
 - **[Shell Commands](commands/shell.md)** - Zsh aliases and functions
 - **[Modern CLI](commands/modern-cli.md)** - Tool replacements
+- **[Tools Comparison](commands/tools-comparison.md)** - Where the replacements behave differently
 
 ### [Keybindings](keybindings/)
 
@@ -75,6 +76,8 @@ Individual tool guides:
 - **[Neovim](tools/neovim.md)** - Editor reference
 - **[tmux](tools/tmux.md)** - Multiplexer reference
 - **[Git](tools/git.md)** - Version control reference
+- **[WezTerm](tools/wezterm.md)** - Terminal reference
+- **[kitty](tools/kitty.md)** - Terminal reference
 - **[Alacritty](tools/alacritty.md)** - Terminal reference
 
 ## Common Tasks
@@ -158,13 +161,15 @@ Select text + <leader>ae  # Explain code
 
 ## Configuration Files
 
-| Tool      | Config Location        | Edit Command      |
-| --------- | ---------------------- | ----------------- |
-| Zsh       | `~/.zshrc`             | `zshconfig`       |
-| Neovim    | `~/.config/nvim/`      | `vimconfig`       |
-| tmux      | `~/.tmux.conf`         | `tmuxconfig`      |
-| Git       | `~/.gitconfig`         | `gitconfig`       |
-| Alacritty | `~/.config/alacritty/` | `alacrittyconfig` |
+| Tool      | Config Location        | Edit Command                    |
+| --------- | ---------------------- | ------------------------------- |
+| Zsh       | `~/.zshrc`             | `zshconfig`                     |
+| Neovim    | `~/.config/nvim/`      | `vimconfig`                     |
+| tmux      | `~/.tmux.conf`         | `tmuxconfig`                    |
+| Git       | `~/.gitconfig`         | `gitconfig`                     |
+| WezTerm   | `~/.config/wezterm/`   | `weztermconfig`                 |
+| kitty     | `~/.config/kitty/`     | `vi ~/.config/kitty/kitty.conf` |
+| Alacritty | `~/.config/alacritty/` | `alacrittyconfig`               |
 
 ## Troubleshooting
 

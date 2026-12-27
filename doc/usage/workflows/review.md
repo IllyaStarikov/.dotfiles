@@ -88,10 +88,9 @@ npm run dev
 # 4. Backwards compatibility
 
 # API testing
-http GET localhost:3000/api/users
-http POST localhost:3000/api/auth/login \
-  email=test@example.com \
-  password=test123
+curl localhost:3000/api/users
+curl localhost:3000/api/auth/login \
+  --json '{"email": "test@example.com", "password": "test123"}'
 ```
 
 ### 6. Review in Editor
@@ -295,7 +294,7 @@ gp
 
 ```bash
 # After addressing feedback
-gh pr review 123 --comment \
+gh pr comment 123 \
   --body "Thanks for the review! I've addressed all feedback:
   - Added error handling
   - Optimized queries
@@ -304,7 +303,7 @@ gh pr review 123 --comment \
   Please take another look."
 
 # Re-request review
-gh pr ready 123
+gh pr edit 123 --add-reviewer teamlead
 ```
 
 ## Review Communication
@@ -363,34 +362,13 @@ done
 
 ### 14. Automated Checks
 
-```yaml
-# .github/workflows/pr-check.yml
-name: PR Checks
-on: pull_request
-
-jobs:
-  quality:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+```bash
+# Wait for the checks of a PR
+gh pr checks 123 --watch
 ```
 
-### 15. Review Tools Integration
-
-```vim
-" Neovim plugins for review
-Plug 'pwntester/octo.nvim'  " GitHub integration
-Plug 'sindrets/diffview.nvim'  " Better diffs
-
-" Usage
-:Octo pr list
-:Octo pr checkout 123
-:Octo review start
-```
+For a workflow that checks each PR, see [lint.yml](../../../.github/workflows/lint.yml) of this
+repository.
 
 ## Quick Reference
 

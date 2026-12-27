@@ -178,9 +178,8 @@ open htmlcov/index.html
 
 ```bash
 # API tests
-http POST localhost:8000/api/auth/login \
-  email=test@example.com \
-  password=secret
+curl localhost:8000/api/auth/login \
+  --json '{"email": "test@example.com", "password": "secret"}'
 
 # E2E tests
 npm run test:e2e

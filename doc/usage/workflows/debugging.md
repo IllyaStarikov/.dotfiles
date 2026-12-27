@@ -12,8 +12,7 @@ gco main
 gpl
 
 # Check issue details
-gh issue view 456
-gh issue comments 456
+gh issue view 456 --comments
 
 # Try to reproduce
 npm run dev
@@ -124,14 +123,13 @@ import ipdb; ipdb.set_trace()  # ipdb
 
 ```bash
 # Monitor HTTP traffic
-# Install mitmproxy
+brew install mitmproxy
 mitmproxy -p 8888
 
-# Or use browser tools
-open -a "Chrome" --args --proxy-server="localhost:8888"
+# Send the traffic of Chrome through it. Quit Chrome first: a running one ignores the arguments
+open -a "Google Chrome" --args --proxy-server="localhost:8888"
 
 # API testing
-http --verbose GET api.example.com/users
 curl -v https://api.example.com/users
 
 # DNS issues
@@ -218,9 +216,9 @@ node --inspect app.js
 pip install memory-profiler
 python -m memory_profiler script.py
 
-# System level
-htop
-ps aux --sort=-%mem | head
+# System level: the processes that use the most memory
+htop --sort-key PERCENT_MEM
+procs --sortd mem | head
 ```
 
 ## Database Debugging
@@ -231,10 +229,10 @@ ps aux --sort=-%mem | head
 -- PostgreSQL
 EXPLAIN ANALYZE SELECT * FROM users WHERE email = 'test@example.com';
 
--- Show slow queries
-SELECT query, calls, mean_time
+-- Show slow queries, with the extension pg_stat_statements
+SELECT query, calls, mean_exec_time
 FROM pg_stat_statements
-ORDER BY mean_time DESC
+ORDER BY mean_exec_time DESC
 LIMIT 10;
 ```
 
