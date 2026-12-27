@@ -50,7 +50,7 @@ new_sandbox() {
 
   local tool
   for tool in zsh sh git cat head tail sort grep sed awk find xargs rm mkdir mv ln readlink \
-    dirname basename date uname tr; do
+    dirname basename date uname id tr; do
     ln -s "$(whence -p "$tool")" "$SANDBOX/bin/$tool"
   done
   for tool in du df; do stand_in "$SANDBOX/bin/$tool" <<<'exit 0'; done

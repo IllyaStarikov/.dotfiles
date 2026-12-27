@@ -59,6 +59,11 @@ source "${DOTFILES_DIR}/src/lib/init.zsh"
 # prompt whenever something is outdated, and every later step waits for the answer.
 export HOMEBREW_NO_ASK=1
 
+# A container or a minimal system can be used as root, and may have no sudo then.
+if ! command_exists sudo && [[ "$(id -u)" == 0 ]]; then
+    sudo() { "$@"; }
+fi
+
 detect_package_manager() {
     if command_exists apt-get; then echo "apt"
     elif command_exists dnf; then echo "dnf"

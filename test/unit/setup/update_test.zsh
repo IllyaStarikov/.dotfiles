@@ -30,7 +30,7 @@ new_sandbox() {
 
   local tool
   for tool in zsh sh cat head tail sort grep sed awk find xargs rm mkdir mv dirname basename \
-    date tr jq; do
+    date tr id jq; do
     ln -s "$(whence -p "$tool")" "$SANDBOX/core/$tool"
   done
   # The library reads the platform from OSTYPE, which zsh sets itself.
@@ -228,6 +228,29 @@ test_linux_updates_need_no_answer() {
     run_update "${ONLY_SYSTEM[@]}"
     assert_equals "$RC" 0 "$manager"
     assert_equals "$(grep -E "^(sudo|$manager) " "$SANDBOX/calls")" "$expected" "$manager"
+  done
+}
+
+# A container or a minimal system can be used as root, without a sudo command.
+test_only_root_can_do_without_sudo() {
+  local manager expected
+  for manager expected in \
+    apt-get $'apt-get update\napt-get upgrade -y\napt-get autoremove -y' \
+    dnf $'dnf upgrade -y\ndnf autoremove -y' \
+    pacman 'pacman -Syu --noconfirm'; do
+    new_sandbox linux
+    stub "$manager"
+    stub id 'echo 0'
+    run_update "${ONLY_SYSTEM[@]}"
+    assert_equals "$RC" 0 "$manager"
+    assert_equals "$(grep "^$manager " "$SANDBOX/calls")" "$expected" "$manager"
+
+    : >"$SANDBOX/calls"
+    stub id 'echo 1000'
+    run_update "${ONLY_SYSTEM[@]}"
+    assert_equals "$RC" 1 "$manager"
+    assert_not_contains "$CALLS" "$manager" "$manager was started without its rights"
+    assert_contains "$OUTPUT" "UPDATE COMPLETED WITH WARNINGS" "$manager"
   done
 }
 
