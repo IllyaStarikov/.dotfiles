@@ -13,9 +13,10 @@ Custom productivity tools that automate daily development tasks.
 | **scratchpad**       | Quick temporary file editor              | `scratchpad`          |
 | **extract**          | Universal archive extractor              | `extract file.tar.gz` |
 | **fetch-quotes**     | Inspirational quotes from APIs           | `fetch-quotes`        |
-| **fallback**         | Command fallback handler                 | Internal use          |
+| **fallback**         | Run the first command that is installed  | `fallback nvim vim`   |
 | **install-ruby-lsp** | Ruby LSP installer                       | `install-ruby-lsp`    |
 | **bugreport**        | Comprehensive diagnostic report          | `bugreport`           |
+| **censor-env**       | Environment variables without secrets    | `censor-env`          |
 | **nvim-debug**       | Neovim diagnostic tool                   | `nvim-debug`          |
 | **validate-configs** | Config standards validation              | `validate-configs`    |
 | **cortex**           | Local AI assistant wrapper               | `cortex`              |
@@ -30,7 +31,7 @@ Custom productivity tools that automate daily development tasks.
 ```bash
 fixy file.py              # Auto-detect and format
 fixy --all src/           # Format with normalizations
-fixy --check file.rs      # Check without modifying
+fixy --dry-run file.rs    # Show what would run, change nothing
 ```
 
 - Supports 20+ languages via priority system
@@ -41,22 +42,28 @@ fixy --check file.rs      # Check without modifying
 ### theme - Theme Synchronization
 
 ```bash
-theme              # Auto-detect from macOS
+theme              # Pick from a list with a preview
+theme --auto       # Follow the macOS appearance
 theme dark         # Force dark mode
 theme light        # Force light mode
 ```
+
+Without a terminal or `fzf`, plain `theme` does what `theme --auto` does.
 
 Synchronizes: Neovim, Alacritty, WezTerm, Kitty, tmux, Starship, bat, delta
 
 ### update - System Updater (alias for `src/setup/update.sh`)
 
 ```bash
-update             # Update everything
-update --brew      # Only Homebrew packages
-update --nvim      # Only Neovim plugins
+update                    # Update everything
+update --dry-run          # Show what would be updated
+update --skip-system      # Leave out the App Store and Linux packages
+update --skip-packages    # Leave out Homebrew
+update --skip-languages   # Leave out Node, pipx, Ruby, Rust and Go
+update --skip-tools       # Leave out Neovim, Zsh plugins and other tools
 ```
 
-Updates: Homebrew, Neovim plugins, Zsh plugins, tmux plugins, pip packages, LSPs.
+Updates: Homebrew, Neovim plugins, Zsh plugins, pipx packages, LSPs and more.
 The `update` shell alias resolves to `src/setup/update.sh` — there is no
 script under `src/scripts/` by that name.
 
@@ -69,6 +76,58 @@ tmux-utils memory      # Memory usage
 ```
 
 Smart icons, real-time monitoring, optimized for tmux status bar.
+
+### extract - Archive Extractor
+
+```bash
+extract archive.tar.zst    # Unpack into the current directory
+extract -v archive.zip     # List the files as they are unpacked
+```
+
+Handles tar (plain, gz, bz2, xz, zst), zip, 7z, rar and single gz, bz2, xz, zst and Z files,
+whatever the case of the suffix. It exits non-zero when anything could not be extracted, so
+`extract a.tgz && rm a.tgz` is safe.
+
+### install-ruby-lsp - Ruby Language Server
+
+Installs solargraph, rubocop and rufo with `gem`. It exits non-zero when solargraph cannot be
+run afterwards, and prints the `PATH` line to add when that is the reason.
+
+### nvim-debug - Neovim Diagnostics
+
+```bash
+nvim-debug file.lua    # Edit with verbose logging
+nvim-debug --check     # Is the work configuration found, and which machine is this?
+nvim-debug --test      # Start headless and print the work settings and LSP clients
+nvim-debug --lsp       # List the enabled language servers and the active clients
+nvim-debug --logs      # Show the recent Neovim and LSP logs
+nvim-debug --clean     # Delete Neovim's cache; keeps shada, swap files and plugins
+```
+
+`--test` and `--lsp` exit non-zero when Neovim does not start or finish.
+
+### censor-env - Environment Variables Without Secrets
+
+```bash
+censor-env           # Print them, safe to paste into an issue (alias: envs)
+censor-env --copy    # Also copy them to the clipboard (alias: envsc)
+```
+
+### scratchpad - Temporary File
+
+`scratchpad [EXTENSION]` opens a new file in the temp directory with `$EDITOR`, which may include
+arguments (`code --wait`). It exits with the editor's status.
+
+### validate-configs - Config Standards
+
+Compares the terminal, formatter and Neovim configs with `/config/standards.json`. It needs `jq`
+and exits 1 when a value differs or a setting cannot be found. After moving or renaming a setting
+that it checks, update the check too.
+
+### fetch-quotes - Daily Inspiration
+
+`fetch-quotes [COUNT]` prints COUNT quotes (default 5) from two public APIs. It needs `curl` and
+`jq`. It exits 1 when neither API sent a quote, and 2 when COUNT is not a positive integer.
 
 ### disp - Display Sleep & Wake Control (macOS)
 
@@ -119,7 +178,7 @@ nearest thing that fails. It works without internet, so run it on the broken Wi-
 
 ```bash
 # Daily workflow
-theme                  # Set theme
+theme                  # Pick a theme
 update                 # Update everything
 fixy --all src/        # Format code
 
@@ -153,5 +212,5 @@ extract archive.tar.gz # Extract files
 ./test/runner.zsh unit/scripts/fixy
 ./test/runner.zsh --unit disp_test.zsh
 ./test/runner.zsh --unit wifi_debug_test.zsh
-./test/runner.zsh functional/scripts
+./test/runner.zsh integration/scripts
 ```

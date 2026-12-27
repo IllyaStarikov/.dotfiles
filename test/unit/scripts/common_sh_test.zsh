@@ -1,59 +1,59 @@
 #!/usr/bin/env zsh
-# Test suite for common.sh library
-# Tests cross-platform utility functions to ensure portability
-# Based on Google Shell Style Guide: https://google.github.io/styleguide/shellguide.html
+# Behavioral tests for common.sh: source it and call what it defines.
 
-# Initialize test environment paths
-# Handles both standalone and runner execution contexts
 export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-describe "common.sh library behavioral tests"
-
-setup_test
 COMMON_LIB="$DOTFILES_DIR/src/scripts/common.sh"
+WORK="$(mktemp -d "$TEST_TMP_DIR/common.XXXXXX")"
 
-it "should provide color printing functions" && {
-  # Test that color output utilities are available
-  # These functions provide consistent user feedback across scripts
-  if (source "$COMMON_LIB" && type print_color >/dev/null 2>&1); then
-    pass
-  else
-    fail "Missing print_color function"
-  fi
+# Run code in a new zsh that has sourced common.sh and nothing else.
+# Sets OUT, ERR and RC.
+with_common() {
+  env -i HOME="$WORK" ZDOTDIR="$WORK" TERM=xterm-256color PATH="$PATH" \
+    zsh -c 'source "$1" || exit 99; eval "$2"' zsh "$COMMON_LIB" "$1" \
+    >"$WORK/out" 2>"$WORK/err" </dev/null
+  RC=$?
+  OUT="$(<$WORK/out)"
+  ERR="$(<$WORK/err)"
 }
 
-it "should provide command existence checking" && {
-  # Verify command detection utilities are present
-  # Critical for conditional functionality based on available tools
-  if (source "$COMMON_LIB" && type has_command >/dev/null 2>&1); then
-    pass
-  else
-    fail "Missing has_command function"
-  fi
+test_print_color_prints_the_message() {
+  with_common 'print_color green "all good"'
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$OUT" "all good" "There should be no color codes in a file"
+  assert_empty "$ERR"
 }
 
-it "should correctly check command existence" && {
-  # Test with a command that definitely exists
-  if (source "$COMMON_LIB" && has_command ls); then
-    pass
-  else
-    fail "has_command failed for 'ls'"
-  fi
+test_print_color_requires_a_message() {
+  with_common 'print_color green'
+  assert_failure "$RC"
+  assert_contains "$ERR" "message required"
 }
 
-it "should provide platform-specific command execution" && {
-  if (source "$COMMON_LIB" && type platform_command >/dev/null 2>&1); then
-    pass
-  else
-    fail "Missing platform_command function"
-  fi
+test_has_command() {
+  with_common 'has_command ls'
+  assert_equals "$RC" 0 "ls exists"
+  with_common 'has_command no-such-command-here'
+  assert_failure "$RC" "no-such-command-here does not exist"
 }
 
-cleanup_test
+test_platform_command_picks_the_branch() {
+  local call='platform_command "echo on mac" "echo on linux" "echo elsewhere"'
+  with_common "get_os() { echo macos }; $call"
+  assert_equals "$OUT" "on mac"
+  with_common "get_os() { echo linux }; $call"
+  assert_equals "$OUT" "on linux"
+  with_common "get_os() { echo plan9 }; $call"
+  assert_equals "$OUT" "elsewhere"
+}
 
-# Return success
-exit 0
+test_platform_command_falls_back_when_a_branch_is_empty() {
+  with_common 'get_os() { echo macos }; platform_command "" "echo on linux" "echo elsewhere"'
+  assert_equals "$OUT" "elsewhere"
+}
+
+run_test_functions
+rm -rf "$WORK"
+run_tests

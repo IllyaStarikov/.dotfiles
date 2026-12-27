@@ -15,7 +15,8 @@
 #   scratchpad json     # Create temp JSON file (.json)
 #
 # EDITOR:
-#   Uses $EDITOR if set, otherwise vim
+#   Uses $EDITOR if set, otherwise vim. It may include arguments ("code --wait").
+#   The exit status is the editor's.
 #
 # FILES:
 #   Created in: $TMPDIR or /tmp
@@ -47,7 +48,8 @@ Examples:
 
 Behavior:
   Generates a unique filename in $TMPDIR (or /tmp), then opens it in
-  $EDITOR (vim if unset). Files persist until system cleanup.
+  $EDITOR (vim if unset), which may include arguments. Files persist until
+  system cleanup.
 EOF
 }
 
@@ -56,6 +58,11 @@ case "${1:-}" in
   -h | --help)
     print_help
     exit 0
+    ;;
+  -*)
+    echo "Unknown option: $1" >&2
+    echo "Try 'scratchpad --help'" >&2
+    exit 2
     ;;
 esac
 
@@ -75,18 +82,31 @@ generate_filename() {
   fi
 }
 
-# Create temp file path
+# Create temp file path. macOS sets TMPDIR with a slash at the end.
 TEMP_DIR="${TMPDIR:-${TMP:-/tmp}}"
 FILENAME="$(generate_filename)${EXT}"
-TEMP_FILE="${TEMP_DIR}/${FILENAME}"
+TEMP_FILE="${TEMP_DIR%/}/${FILENAME}"
 
-# Use $EDITOR if set, otherwise default to vim (available on macOS and Linux)
+# Use $EDITOR if set, otherwise default to vim (available on macOS and Linux).
+# It may hold arguments, as in "code --wait", or be a path with a space in it.
 EDITOR="${EDITOR:-vim}"
+if has_command "${EDITOR}"; then
+  editor_cmd=("${EDITOR}")
+else
+  editor_cmd=("${(@Q)${(z)EDITOR}}")
+fi
 
 # Create and open the file
 # The editor will create the file if it doesn't exist
 print_color blue "Opening scratchpad: ${TEMP_FILE}"
-"${EDITOR}" "${TEMP_FILE}"
+rc=0
+"${editor_cmd[@]}" "${TEMP_FILE}" || rc=$?
+
+# The shell uses these two when it cannot run a command
+if (( rc == 126 || rc == 127 )); then
+  echo "Cannot run the editor: ${EDITOR}" >&2
+  exit $rc
+fi
 
 # Check if file has content
 if [[ -f "${TEMP_FILE}" ]] && [[ -s "${TEMP_FILE}" ]]; then
@@ -94,3 +114,4 @@ if [[ -f "${TEMP_FILE}" ]] && [[ -s "${TEMP_FILE}" ]]; then
 else
   print_color yellow "Scratchpad was empty or not saved"
 fi
+exit $rc

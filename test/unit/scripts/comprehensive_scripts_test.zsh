@@ -8,19 +8,39 @@ source "$(dirname "$0")/../../lib/test_helpers.zsh"
 
 readonly SCRIPTS_DIR="${DOTFILES_DIR}/src/scripts"
 
-# Wall-clock cap for any single script invocation. Some scripts (theme,
-# tmux-utils, fetch-quotes) do real work or network/system I/O when called
-# without a fast --help path, and would otherwise time out the whole test on
-# a slow CI box. This test gets a 60s budget from the runner and loops over
-# ~15 scripts, so each invocation must be hard-bounded:
-#   - 3s SIGTERM keeps the cumulative worst case well under 60s.
-#   - --kill-after=1 force-kills (SIGKILL) any script that ignores SIGTERM;
-#     without it `timeout` is not a hard cap.
+# Nothing here may install, download or open anything. These stand-ins come
+# first in PATH, log the call and fail. The private HOME is part of that: the
+# user's ~/.zshenv, which every zsh script reads, would put Homebrew first again.
+readonly SANDBOX="$(mktemp -d "${TEST_TMP_DIR}/scripts.XXXXXX")"
+readonly STUBS="${SANDBOX}/stubs"
+readonly STUB_CALLS="${SANDBOX}/calls"
+mkdir -p "${STUBS}" "${SANDBOX}/home" "${SANDBOX}/tmp"
+for _stub in gem brew npm pip pip3 curl tmux nvim editor pgrep kitty; do
+  print -r -- "#!/bin/sh
+echo \"${_stub} \$*\" >>'${STUB_CALLS}'
+exit 1" >"${STUBS}/${_stub}"
+done
+# A current Ruby, so that install-ruby-lsp would get as far as calling gem
+print -r -- "#!/bin/sh
+echo 'ruby 3.4.0'" >"${STUBS}/ruby"
+chmod +x "${STUBS}"/*
+
+export PYENV_ROOT="${PYENV_ROOT:-${HOME}/.pyenv}"
+export HOME="${SANDBOX}/home"
+export ZDOTDIR="${HOME}"
+export EDITOR="${STUBS}/editor"
+path=("${STUBS}" $path)
+
+# Wall-clock cap for any single script invocation, so that a script that hangs
+# fails its own check instead of using up the time limit of this file.
+# --kill-after=1 force-kills (SIGKILL) a script that ignores SIGTERM; without it
+# `timeout` is not a hard cap.
 # Use gtimeout on macOS if available, otherwise plain (GNU) timeout.
+# The full path keeps working when PATH is cut down to the system directories.
 if command -v gtimeout >/dev/null 2>&1; then
-  readonly _SCRIPT_RUN=(gtimeout --kill-after=1 3)
+  readonly _SCRIPT_RUN=("$(whence -p gtimeout)" --kill-after=1 10)
 elif command -v timeout >/dev/null 2>&1; then
-  readonly _SCRIPT_RUN=(timeout --kill-after=1 3)
+  readonly _SCRIPT_RUN=("$(whence -p timeout)" --kill-after=1 10)
 else
   readonly _SCRIPT_RUN=()
 fi
@@ -46,172 +66,103 @@ _run() {
 describe "Comprehensive Scripts Behavioral Tests"
 
 #######################################
-# Test bugreport script behavior
-#######################################
-test_bugreport() {
-  local script="${SCRIPTS_DIR}/bugreport"
-
-  test_case "bugreport: Generates help information"
-  output=$(_run "${script}" --help || true)
-  if [[ -n "${output}" ]]; then
-    pass "Help displayed"
-  else
-    fail "No help output"
-  fi
-
-  test_case "bugreport: Handles invalid options properly"
-  output=$(_run "${script}" --invalid-option || true)
-  # Should show error or usage
-  if [[ "${output}" == *"Unknown"* ]] || [[ "${output}" == *"Error"* ]] || [[ "${output}" == *"Usage"* ]]; then
-    pass "Invalid option handled"
-  else
-    fail "No error for invalid option"
-  fi
-}
-
-#######################################
-# Test common.sh behavior
-#######################################
-test_common() {
-  test_case "common.sh: Provides reusable functions"
-  # Source and check if we can use its functions
-  (
-    source "${SCRIPTS_DIR}/common.sh" 2>/dev/null
-    # Try to use a function it should provide
-    type log_info &>/dev/null || type info &>/dev/null || type log &>/dev/null
-  ) && pass "Functions available after sourcing" || skip "No common functions found"
-}
-
-#######################################
 # Test fixy formatter behavior
 #######################################
 test_fixy() {
-  local script="${SCRIPTS_DIR}/fixy"
-
+  local temp_file="${SANDBOX}/format_test.py" tool
   test_case "fixy: Formats code files"
-  temp_file="$TEST_TMP_DIR/format_test.py"
+
+  # The formatters that config/fixy.json lists for Python. --version tells a
+  # working one from a pyenv shim without a program behind it.
+  for tool in yapf ruff black autopep8; do
+    "${tool}" --version &>/dev/null && break
+  done || { skip "No Python formatter is installed"; return; }
+
   echo "def hello( ): print('world' )" >"${temp_file}"
-
-  "${_SCRIPT_RUN[@]}" "${script}" "${temp_file}" >/dev/null 2>&1 || true
-
-  # Check if formatting improved
-  content=$(cat "${temp_file}")
-  if [[ "${content}" != *"def hello( ):"* ]]; then
-    pass "File was formatted"
-  else
-    skip "Formatter not available"
-  fi
-  rm -f "${temp_file}"
-}
-
-#######################################
-# Test scratchpad behavior
-#######################################
-test_scratchpad() {
-  local script="${SCRIPTS_DIR}/scratchpad"
-
-  test_case "scratchpad: Creates temporary workspace"
-  # Don't actually run scratchpad as it opens an editor
-  if [[ -x "${script}" ]]; then
-    pass "Scratchpad script exists and is executable"
-  else
-    fail "Scratchpad script not found"
-  fi
-}
-
-#######################################
-# Test cortex behavior
-#######################################
-test_cortex() {
-  local script="${SCRIPTS_DIR}/cortex"
-
-  test_case "cortex: Exists and is executable"
-  # Don't run cortex: it `exec`s `python -m cortex.cli`, which can start or
-  # contact an MLX server subprocess. That child survives the wall-clock cap
-  # and (before this test switched to file-based capture) would hold the
-  # output pipe open and hang the whole suite. A behavioral smoke test should
-  # not launch a server, so only assert it is present and executable.
-  if [[ -x "${script}" ]]; then
-    pass "cortex script exists and is executable"
-  else
-    fail "cortex script not found"
-  fi
+  _run "${SCRIPTS_DIR}/fixy" "${temp_file}" >"${SANDBOX}/out"
+  assert_contains "$(<${temp_file})" "def hello():" "$(<${SANDBOX}/out)" && pass
 }
 
 #######################################
 # Test theme script behavior
 #######################################
 test_theme() {
-  local script="${SCRIPTS_DIR}/theme"
-
-  test_case "theme: Can switch themes"
-  # With no argument this really switches the theme
-  output=$(sandbox_theme; _run "${script}" | head -5 || true)
-
-  # Should either show current theme or switch
-  if [[ "${output}" == *"theme"* ]] || [[ "${output}" == *"Theme"* ]] || [[ "${output}" == *"tokyonight"* ]]; then
-    pass "Theme operation performed"
-  else
-    skip "Theme script not functional"
-  fi
+  test_case "theme: Switches to a named theme"
+  local output
+  output=$(sandbox_theme; _run "${SCRIPTS_DIR}/theme" tokyonight_storm)
+  assert_contains "$(cat "${TEST_TMP_DIR}/theme_home/.config/theme/current-theme.sh" 2>&1)" \
+    "tokyonight_storm" "${output}" && pass
 }
 
 #######################################
 # Test tmux-utils behavior
 #######################################
 test_tmux_utils() {
-  local script="${SCRIPTS_DIR}/tmux-utils"
-
-  test_case "tmux-utils: Provides tmux utilities"
-  output=$(_run "${script}" | head -5 || true)
-
-  # Should show usage or perform an action
-  if [[ "${output}" == *"tmux"* ]] || [[ "${output}" == *"Usage"* ]] || [[ "${output}" == *"battery"* ]]; then
-    pass "Utility functions available"
-  else
-    skip "tmux-utils not functional"
-  fi
+  test_case "tmux-utils: Lists its commands when called without one"
+  assert_contains "$(_run "${SCRIPTS_DIR}/tmux-utils")" "battery" && pass
 }
 
 #######################################
-# Test update-dotfiles behavior
+# --help and unknown options
 #######################################
-test_update_dotfiles() {
-  local script="${SCRIPTS_DIR}/update-dotfiles"
+# Scripts that answer --help and -h. Those in the first list also reject an
+# option they do not know.
+readonly STRICT_SCRIPTS=(
+  bugreport disp extract fallback fetch-quotes install-ruby-lsp nvim-debug scratchpad
+  validate-configs wifi-debug
+)
+readonly HELP_ONLY_SCRIPTS=(censor-env fixy theme)
+# Not checked here:
+#   common.sh              a library, not a command
+#   cortex                 needs its Python packages; see src/cortex/tests
+#   tmux-auto, tmux-utils  have their own tests
+readonly OTHER_SCRIPTS=(common.sh cortex tmux-auto tmux-utils)
 
-  test_case "update-dotfiles: Can check for updates"
-  # Run with --help or --dry-run to avoid actual updates
-  output=$(_run "${script}" --help || _run "${script}" --dry-run || true)
-
-  # Should mention updating or show help
-  if [[ "${output}" == *"update"* ]] || [[ "${output}" == *"Update"* ]] || [[ "${output}" == *"Usage"* ]]; then
-    pass "Update functionality available"
-  else
-    skip "Update script not functional"
-  fi
+# Run a script with nothing from the user's environment.
+# Usage: _run_clean <script name> [argument]...
+# Sets OUT, ERR, RC and CALLS (what the script asked the stand-ins to do).
+_run_clean() {
+  local script="${SCRIPTS_DIR}/$1"
+  shift
+  rm -f "${STUB_CALLS}"
+  env -i HOME="${HOME}" ZDOTDIR="${HOME}" TMPDIR="${SANDBOX}/tmp" EDITOR="${EDITOR}" \
+    PATH="${STUBS}:/usr/bin:/bin" \
+    "${_SCRIPT_RUN[@]}" "${script}" "$@" \
+    >"${SANDBOX}/out" 2>"${SANDBOX}/err" </dev/null
+  RC=$?
+  OUT="$(<${SANDBOX}/out)"
+  ERR="$(<${SANDBOX}/err)"
+  CALLS="$(cat "${STUB_CALLS}" 2>/dev/null)"
 }
 
-#######################################
-# Test generic script behavior
-#######################################
-test_generic_script() {
-  local script="$1"
-  local script_name=$(basename "${script}")
+test_help_option() {
+  local name="$1" flag failed_before=$FAILED
+  test_case "${name}: --help and -h print the usage and do nothing"
+  for flag in --help -h; do
+    _run_clean "${name}" "${flag}"
+    assert_equals "${RC}" 0 "${name} ${flag}: ${ERR}"
+    assert_contains "${OUT:l}" "usage" "${name} ${flag}"
+    assert_empty "${CALLS}" "${name} ${flag} should not run anything"
+  done
+  (( FAILED > failed_before )) || pass
+}
 
-  test_case "${script_name}: Responds to --help"
-  output=$(_run "${script}" --help || true)
+test_unknown_option() {
+  local name="$1" failed_before=$FAILED
+  test_case "${name}: rejects an unknown option"
+  _run_clean "${name}" --no-such-option
+  assert_failure "${RC}" "${name} --no-such-option"
+  assert_contains "${ERR}" "--no-such-option" "The message should be on stderr"
+  assert_empty "${CALLS}" "${name} --no-such-option should not run anything"
+  (( FAILED > failed_before )) || pass
+}
 
-  # Most scripts should provide help
-  if [[ "${output}" == *"${script_name}"* ]] || [[ "${output}" == *"Usage"* ]] || [[ "${output}" == *"usage"* ]]; then
-    pass "Help available"
-  else
-    skip "No help flag"
-  fi
-
-  test_case "${script_name}: Has proper shebang"
-  first_line=$(head -n1 "${script}")
+test_shebang() {
+  test_case "${1:t}: Has proper shebang"
+  local first_line
+  read -r first_line <"$1"
   if [[ "${first_line}" == "#!/"* ]]; then
-    pass "Has shebang"
+    pass
   else
     fail "Missing shebang"
   fi
@@ -220,27 +171,27 @@ test_generic_script() {
 #######################################
 # Main test runner
 #######################################
-# Test each script's behavior
-for script in "${SCRIPTS_DIR}"/*; do
-  [[ -f "${script}" ]] || continue
-  [[ -x "${script}" ]] || continue
-
-  script_name=$(basename "${script}")
-
+for script in "${SCRIPTS_DIR}"/*(-.x); do
+  script_name="${script:t}"
   echo -e "\n${CYAN}Testing: ${script_name}${NC}"
 
+  test_shebang "${script}"
+  if (( ${STRICT_SCRIPTS[(Ie)${script_name}]} )); then
+    test_help_option "${script_name}"
+    test_unknown_option "${script_name}"
+  elif (( ${HELP_ONLY_SCRIPTS[(Ie)${script_name}]} )); then
+    test_help_option "${script_name}"
+  elif (( ! ${OTHER_SCRIPTS[(Ie)${script_name}]} )); then
+    test_case "${script_name}: is listed in this file"
+    fail "Add ${script_name} to STRICT_SCRIPTS, or to OTHER_SCRIPTS with a reason"
+  fi
+
   case "${script_name}" in
-    bugreport) test_bugreport ;;
-    common.sh) test_common ;;
-    cortex) test_cortex ;;
     fixy) test_fixy ;;
-    scratchpad) test_scratchpad ;;
     theme) test_theme ;;
     tmux-utils) test_tmux_utils ;;
-    update-dotfiles) test_update_dotfiles ;;
-    *) test_generic_script "${script}" ;;
   esac
 done
 
-# Return success
-exit 0
+rm -rf "${SANDBOX}"
+run_tests

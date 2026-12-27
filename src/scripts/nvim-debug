@@ -13,7 +13,7 @@
 #   --test    Test Neovim startup with debug output
 #   --lsp     Check LSP configuration and active clients
 #   --logs    Show recent Neovim and LSP logs
-#   --clean   Clean Neovim cache and state directories
+#   --clean   Delete Neovim's cache directory (keeps state and plugins)
 #   --help    Show detailed help
 #
 # Style Guide: https://google.github.io/styleguide/shellguide.html
@@ -45,7 +45,7 @@ ${BOLD}OPTIONS:${NC}
     --test        Test Neovim startup with debug output (headless)
     --lsp         Check LSP configuration
     --logs        Show recent Neovim logs
-    --clean       Clean Neovim cache and retry
+    --clean       Delete Neovim's cache directory (keeps state and plugins)
     -h, --help    Show this help
 
 ${BOLD}DESCRIPTION:${NC}
@@ -82,9 +82,9 @@ launch_debug_nvim() {
 
     # Launch nvim with verbose logging
     # Pass any remaining arguments (files to edit) to nvim
-    nvim -V9"$log_file" "$@"
-
-    local exit_code=$?
+    # The summary below matters most when nvim fails, so do not let set -e stop here
+    local exit_code=0
+    nvim -V9"$log_file" "$@" || exit_code=$?
 
     echo
     echo "${BOLD}=== Debug Session Ended ===${NC}"
@@ -118,33 +118,33 @@ check_environment() {
     if [[ -d "$private_dir" ]]; then
         echo "${GREEN}✓${NC} Private directory exists: $private_dir"
         
-        # Check for check-machine.sh
-        if [[ -x "$private_dir/check-machine.sh" ]]; then
+        # Check for bin/check-machine
+        if [[ -x "$private_dir/bin/check-machine" ]]; then
             echo "${GREEN}✓${NC} Machine detection script found"
             
             # Run detection
-            local machine_type=$("$private_dir/check-machine.sh" 2>/dev/null || echo "error")
+            local machine_type=$("$private_dir/bin/check-machine" 2>/dev/null || echo "error")
             echo "${BLUE}Detected machine type:${NC} ${BOLD}$machine_type${NC}"
         else
             echo "${RED}✗${NC} Machine detection script not found or not executable"
         fi
         
-        # Check for machine-detection.lua
-        if [[ -f "$private_dir/machine-detection.lua" ]]; then
+        # Check for lib/machine-detection.lua
+        if [[ -f "$private_dir/lib/machine-detection.lua" ]]; then
             echo "${GREEN}✓${NC} Machine detection Lua module found"
         else
             echo "${YELLOW}⚠${NC} Machine detection Lua module not found"
         fi
         
-        # Check for lsp-override.lua
-        if [[ -f "$private_dir/lsp-override.lua" ]]; then
+        # Check for lib/lsp-override.lua
+        if [[ -f "$private_dir/lib/lsp-override.lua" ]]; then
             echo "${GREEN}✓${NC} LSP override module found"
         else
             echo "${YELLOW}⚠${NC} LSP override module not found"
         fi
         
-        # Check for init.lua
-        if [[ -f "$private_dir/init.lua" ]]; then
+        # Check for neovim/init.lua
+        if [[ -f "$private_dir/neovim/init.lua" ]]; then
             echo "${GREEN}✓${NC} Private init.lua found"
         else
             echo "${YELLOW}⚠${NC} Private init.lua not found"
@@ -157,37 +157,73 @@ check_environment() {
 }
 
 #######################################
+# Run Lua from stdin in a headless Neovim that has loaded this config
+# Prints what the Lua prints. Returns non-zero when Neovim or the Lua fails.
+#######################################
+run_in_nvim() {
+    local limit=20 rc=0 work_dir
+    local -a limit_cmd=()
+    if command_exists timeout; then
+        limit_cmd=(timeout "$limit")
+    elif command_exists gtimeout; then
+        limit_cmd=(gtimeout "$limit")
+    fi
+
+    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/nvim-debug.XXXXXX")"
+    # zsh runs this after the function has returned, when work_dir is gone
+    trap "rm -rf ${(q)work_dir}" EXIT
+
+    # The name has to end in .lua: Neovim sources any other file as Vimscript.
+    # The delay lets LSP clients start. pcall makes sure that Neovim quits after
+    # an error too, because there may be no timeout command to stop it.
+    {
+        print -r -- 'vim.defer_fn(function() local ok, err = pcall(function()'
+        cat
+        print -r -- 'end)
+if ok then vim.cmd("qa!") end
+print("\nError: " .. tostring(err))
+vim.cmd("cquit") end, 1000)'
+    } > "$work_dir/check.lua"
+
+    "${limit_cmd[@]}" nvim --headless -u "$DOTFILES_DIR/src/neovim/init.lua" \
+        -S "$work_dir/check.lua" 2>&1 < /dev/null || rc=$?
+
+    echo
+    if (( rc == 124 )); then
+        echo "${RED}Neovim did not finish within $limit seconds${NC}" >&2
+    elif (( rc != 0 )); then
+        echo "${RED}Neovim exited with status $rc${NC}" >&2
+    fi
+    return $rc
+}
+
+#######################################
 # Test Neovim startup
 #######################################
 test_startup() {
     echo "${BOLD}=== Testing Neovim Startup ===${NC}"
     echo
-    
+
     # Set debug environment variables
     export NVIM_DEBUG_WORK=1
     export NVIM_DEBUG=1
-    
-    # Create test script
-    local test_script=$(mktemp)
-    cat > "$test_script" << 'EOF'
--- Debug script to check work configuration
-vim.notify("=== Neovim Work Configuration Debug ===", vim.log.levels.INFO)
 
--- Check global variables
-local vars = {
-    work_machine_type = vim.g.work_machine_type,
-    work_profile = vim.g.work_profile,
-    work_lsp_override = vim.g.work_lsp_override,
-    google_lsp_active = vim.g.google_lsp_active,
-    disable_standard_lsp = vim.g.disable_standard_lsp,
-}
-
+    echo "${BLUE}Starting Neovim with debug mode...${NC}"
+    run_in_nvim << 'EOF'
 print("Global variables:")
-for k, v in pairs(vars) do
-    print(string.format("  %s: %s", k, tostring(v)))
+-- A list of names, because a table drops the variables that are not set
+for _, name in ipairs({
+    "work_machine_type",
+    "work_profile",
+    "work_lsp_override",
+    "google_lsp_active",
+    "disable_standard_lsp",
+}) do
+    print(string.format("  %s: %s", name, tostring(vim.g[name])))
 end
 
 -- Check if machine detection module loads
+package.path = package.path .. ";" .. vim.env.HOME .. "/.dotfiles/.dotfiles.private/lib/?.lua"
 local ok, detection = pcall(require, "machine-detection")
 if ok then
     print("\nMachine detection module loaded successfully")
@@ -198,23 +234,12 @@ else
 end
 
 -- Check LSP clients
-vim.defer_fn(function()
-    local clients = vim.lsp.get_clients()
-    print("\nActive LSP clients: " .. #clients)
-    for _, client in ipairs(clients) do
-        print("  - " .. client.name)
-    end
-    
-    -- Exit after checking
-    vim.cmd("qa!")
-end, 1000)
+local clients = vim.lsp.get_clients()
+print("\nActive LSP clients: " .. #clients)
+for _, client in ipairs(clients) do
+    print("  - " .. client.name)
+end
 EOF
-    
-    echo "${BLUE}Starting Neovim with debug mode...${NC}"
-    timeout 5 nvim --headless -u "$DOTFILES_DIR/src/neovim/init.lua" -S "$test_script" 2>&1 || true
-    
-    rm -f "$test_script"
-    echo
 }
 
 #######################################
@@ -223,46 +248,58 @@ EOF
 check_lsp() {
     echo "${BOLD}=== LSP Configuration Check ===${NC}"
     echo
-    
-    # Create LSP check script
-    local lsp_script=$(mktemp)
-    cat > "$lsp_script" << 'EOF'
--- Check LSP configuration
-vim.notify("Checking LSP configuration...", vim.log.levels.INFO)
 
+    run_in_nvim << 'EOF'
 -- Try to run CheckLSP command if it exists
 if vim.fn.exists(":CheckLSP") > 0 then
     vim.cmd("CheckLSP")
 end
 
--- List all available LSP servers
-vim.defer_fn(function()
-    local lspconfig = require("lspconfig")
-    local configs = require("lspconfig.configs")
-    
-    print("\nAvailable LSP servers:")
-    for name, _ in pairs(configs) do
+print("\nEnabled LSP servers:")
+if vim.lsp.get_configs then
+    local names = vim.tbl_map(function(config)
+        return config.name
+    end, vim.lsp.get_configs({ enabled = true }))
+    table.sort(names)
+    for _, name in ipairs(names) do
         print("  - " .. name)
     end
-    
-    -- Check active clients
-    local clients = vim.lsp.get_clients()
-    print("\nActive LSP clients:")
-    if #clients == 0 then
+    if #names == 0 then
         print("  None")
-    else
-        for _, client in ipairs(clients) do
-            print(string.format("  - %s (id: %d)", client.name, client.id))
-        end
     end
-    
-    vim.cmd("qa!")
-end, 1000)
+else
+    print("  Cannot be listed: this needs Neovim 0.12 or later")
+end
+
+-- Check active clients
+local clients = vim.lsp.get_clients()
+print("\nActive LSP clients:")
+if #clients == 0 then
+    print("  None")
+else
+    for _, client in ipairs(clients) do
+        print(string.format("  - %s (id: %d)", client.name, client.id))
+    end
+end
 EOF
-    
-    timeout 5 nvim --headless -u "$DOTFILES_DIR/src/neovim/init.lua" -S "$lsp_script" 2>&1 || true
-    
-    rm -f "$lsp_script"
+}
+
+#######################################
+# Show the end of the first log file that exists
+# Usage: show_log <name> <file>...
+#######################################
+show_log() {
+    local name="$1" file
+    shift
+
+    for file in "$@"; do
+        [[ -f "$file" ]] || continue
+        echo "${BLUE}Last 50 lines of $name log:${NC} $file"
+        tail -n 50 "$file"
+        echo
+        return
+    done
+    echo "${YELLOW}No $name log found at: $1${NC}"
     echo
 }
 
@@ -272,28 +309,13 @@ EOF
 show_logs() {
     echo "${BOLD}=== Recent Neovim Logs ===${NC}"
     echo
-    
-    # Check for Neovim log
-    local nvim_log="$HOME/.local/state/nvim/log"
-    if [[ -f "$nvim_log" ]]; then
-        echo "${BLUE}Last 50 lines of Neovim log:${NC}"
-        tail -50 "$nvim_log"
-    else
-        echo "${YELLOW}No Neovim log found at: $nvim_log${NC}"
-    fi
-    
-    echo
-    
-    # Check for LSP log
-    local lsp_log="$HOME/.local/state/nvim/lsp.log"
-    if [[ -f "$lsp_log" ]]; then
-        echo "${BLUE}Last 50 lines of LSP log:${NC}"
-        tail -50 "$lsp_log"
-    else
-        echo "${YELLOW}No LSP log found at: $lsp_log${NC}"
-    fi
-    
-    echo
+
+    # Neovim 0.13 writes to logs/, and older versions one level up, where stale
+    # files remain after an upgrade. Neovim is not asked for the paths, so that
+    # this also works when it cannot start.
+    local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/nvim"
+    show_log Neovim "$state_dir/logs/nvim.log" "$state_dir/log"
+    show_log LSP "$state_dir/logs/lsp.log" "$state_dir/lsp.log"
 }
 
 #######################################
@@ -303,22 +325,17 @@ clean_cache() {
     echo "${BOLD}=== Cleaning Neovim Cache ===${NC}"
     echo
     
-    local dirs_to_clean=(
-        "$HOME/.cache/nvim"
-        "$HOME/.local/share/nvim/lazy"
-        "$HOME/.local/state/nvim/shada"
-        "$HOME/.local/state/nvim/swap"
-    )
-    
-    for dir in "${dirs_to_clean[@]}"; do
-        if [[ -d "$dir" ]]; then
-            echo "${YELLOW}Removing:${NC} $dir"
-            rm -rf "$dir"
-        fi
-    done
-    
-    echo
-    echo "${GREEN}Cache cleaned. Neovim will rebuild on next start.${NC}"
+    # Only the cache can be rebuilt. The state directory holds marks, registers,
+    # history and swap files, and the data directory holds plugins and undo files.
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/nvim"
+    if [[ -d "$cache_dir" ]]; then
+        echo "${YELLOW}Removing:${NC} $cache_dir"
+        rm -rf "$cache_dir"
+        echo
+        echo "${GREEN}Cache removed. Neovim rebuilds it on the next start.${NC}"
+    else
+        echo "Nothing to remove: $cache_dir does not exist"
+    fi
     echo
 }
 
@@ -329,6 +346,7 @@ main() {
     # Collect files to pass to nvim (non-option arguments)
     local -a files=()
     local run_debug=true
+    local rc=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -338,12 +356,12 @@ main() {
                 shift
                 ;;
             --test)
-                test_startup
+                test_startup || rc=$?
                 run_debug=false
                 shift
                 ;;
             --lsp)
-                check_lsp
+                check_lsp || rc=$?
                 run_debug=false
                 shift
                 ;;
@@ -362,7 +380,7 @@ main() {
                 exit 0
                 ;;
             -*)
-                echo "${RED}Unknown option: $1${NC}"
+                echo "${RED}Unknown option: $1${NC}" >&2
                 usage
                 exit 1
                 ;;
@@ -378,6 +396,7 @@ main() {
     if [[ "$run_debug" == "true" ]]; then
         launch_debug_nvim "${files[@]}"
     fi
+    return $rc
 }
 
 main "$@"

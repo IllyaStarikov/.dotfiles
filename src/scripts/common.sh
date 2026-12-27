@@ -22,9 +22,6 @@
 #   # Colored output
 #   print_color green "Success"
 #   print_color red "Failed"
-#
-#   # Platform-specific commands
-#   platform_command "brew install git" "apt install git"
 
 # Note: Strict mode (set -euo pipefail) should be set in individual scripts,
 # not here, as this file is sourced and would affect the calling script's behavior
@@ -74,14 +71,12 @@ print_color() {
 # Execute platform-specific commands with automatic OS detection.
 # Usage: platform_command "macos_command" "linux_command" [fallback_command]
 #
-# WARNING: Each argument is passed to `eval`, so caller-controlled input
-# would be a command-injection sink. Only call with literal command
-# strings hard-coded into your script. For new code, prefer the explicit
-# pattern:
-#     if is_macos; then macos_cmd; else linux_cmd; fi
+# WARNING: Each argument is passed to `eval`. A file name or any other value
+# that is not a literal in your script would run as shell code, and quoting it
+# inside the string does not prevent that. Do not use this in new code; write
+#     if is_macos; then macos_cmd "$file"; else linux_cmd "$file"; fi
 #
-# This function is retained for two existing callers (fixy, fetch-quotes)
-# that pass static literals. New scripts should not use it.
+# Its only caller is fixy.
 platform_command() {
   local macos_cmd="${1:-}"
   local linux_cmd="${2:-}"

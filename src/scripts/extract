@@ -4,6 +4,7 @@
 # DESCRIPTION:
 #   Automatically detects and extracts various archive formats.
 #   Eliminates need to remember different extraction commands.
+#   Exits non-zero when anything could not be extracted.
 #
 # USAGE:
 #   extract [-v|--verbose] <archive>
@@ -11,132 +12,156 @@
 # OPTIONS:
 #   -v, --verbose   Show files being extracted
 #
-# SUPPORTED FORMATS:
-#   tar.bz2, tar.gz, tar.xz, bz2, rar, gz, tar, tbz2, tgz, zip, Z, 7z, xz
+# SUPPORTED FORMATS (in upper or lower case):
+#   tar, tar.gz, tgz, tar.bz2, tbz2, tar.xz, txz, tar.zst, tzst, zip, 7z, rar,
+#   and single files: gz, bz2, xz, zst, Z
 #
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
 # Shared shell library (command_exists, colors, logging)
 source "${0:A:h}/../lib/init.zsh"
 
+# Report a failure of tar even though its output goes through sed.
+setopt pipefail
+
 VERBOSE=false
+
+usage() {
+  echo "Usage: extract [-v|--verbose] <archive>"
+  echo "Supported formats: tar, tar.gz, tgz, tar.bz2, tbz2, tar.xz, txz, tar.zst, tzst," \
+    "zip, 7z, rar, gz, bz2, xz, zst, Z"
+}
 
 # Parse options
 while [[ "$1" == -* ]]; do
-    case "$1" in
-        -v|--verbose) VERBOSE=true; shift ;;
-        -h|--help)
-            echo "Usage: extract [-v|--verbose] <archive>"
-            echo "Supported formats: tar.bz2, tar.gz, tar.xz, bz2, rar, gz, tar, tbz2, tgz, zip, Z, 7z, xz"
-            exit 0 ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
-    esac
+  case "$1" in
+    -v|--verbose) VERBOSE=true; shift ;;
+    -h|--help)
+      usage
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
 done
 
 # Validate arguments
 if [[ -z "$1" ]]; then
-    echo "Usage: extract [-v|--verbose] <archive>"
-    echo "Supported formats: tar.bz2, tar.gz, tar.xz, bz2, rar, gz, tar, tbz2, tgz, zip, Z, 7z, xz"
-    exit 1
+  usage
+  exit 1
 fi
 
 # Check if file exists and is readable
 if [[ ! -f "$1" ]]; then
-    echo "Error: '$1' is not a valid file"
-    exit 1
+  echo "Error: '$1' is not a valid file" >&2
+  exit 1
 fi
 
-# Set verbose flag for commands.
-# TAR_VERBOSE is concatenated into the option string (e.g. tar xvjf vs xjf),
-# so an empty value collapses cleanly. UNZIP_VERBOSE is an array because
-# zsh splits an empty positional unquoted parameter into a literal empty
-# argument, which `unzip` then rejects as a malformed flag.
-TAR_VERBOSE=""
-UNZIP_VERBOSE=(-q)
-if [[ "$VERBOSE" == true ]]; then
-    TAR_VERBOSE="v"
-    UNZIP_VERBOSE=()
-fi
+# Exit unless a command is installed.
+# Usage: need <command> <package>
+need() {
+  command_exists "$1" && return
+  echo "Error: $1 not installed. Install the $2 package." >&2
+  exit 1
+}
 
-# Helper to format tar verbose output (replace 'x ' with '→ ')
-format_tar_output() {
-    if [[ "$VERBOSE" == true ]]; then
-        sed 's/^x /→ /'
-    else
-        cat
-    fi
+# Both bsdtar and GNU tar detect the compression of a file themselves.
+extract_tar() {
+  if [[ "$VERBOSE" == true ]]; then
+    # bsdtar lists files on stderr as "x name", GNU tar on stdout as "name".
+    tar xvf "$1" 2>&1 | sed 's/^x /→ /'
+  else
+    tar xf "$1"
+  fi
+}
+
+extract_zip() {
+  need unzip unzip
+  if [[ "$VERBOSE" == true ]]; then
+    unzip "$1"
+  else
+    unzip -q "$1"
+  fi
+}
+
+extract_7z() {
+  if command_exists 7z; then
+    7z x "$1"
+  elif command_exists 7zz; then
+    7zz x "$1"
+  else
+    echo "Error: 7z not installed" >&2
+    echo "Install with:" >&2
+    echo "  macOS:  brew install sevenzip" >&2
+    echo "  Linux:  apt install p7zip-full" >&2
+    return 1
+  fi
+}
+
+# Homebrew has no unrar. The bsdtar that comes with macOS reads most RAR files.
+extract_rar() {
+  local rc=1
+  if command_exists unrar; then
+    unrar x "$1"
+    return
+  elif command_exists unar; then
+    unar "$1"
+    return
+  elif command_exists bsdtar; then
+    bsdtar -xf "$1" && return
+    rc=$?
+  fi
+  echo "This archive needs unar. Install with:" >&2
+  echo "  macOS:  brew install unar" >&2
+  echo "  Linux:  apt install unar" >&2
+  return $rc
+}
+
+# Replace a compressed file with its content.
+# Usage: decompress <file> <command> [option]...
+decompress() {
+  local file="$1" target="${1:r}" rc
+  shift
+
+  if [[ "${file:e}" == "${(L)file:e}" ]]; then
+    "$@" "$file"
+    return
+  fi
+
+  # The tools refuse an upper-case suffix, so name the output here.
+  if [[ -e "$target" ]]; then
+    echo "Error: '$target' already exists" >&2
+    return 1
+  fi
+  "$@" -c <"$file" >"$target"
+  rc=$?
+  if (( rc == 0 )); then
+    rm -f -- "$file"
+  else
+    rm -f -- "$target"
+  fi
+  return $rc
 }
 
 # Extract based on file extension
-# Uses most common extraction flags for each format
-case "$1" in
-    *.tar.bz2) tar x${TAR_VERBOSE}jf "$1" 2>&1 | format_tar_output ;;  # Bzip2 compressed tar
-    *.tar.gz)  tar x${TAR_VERBOSE}zf "$1" 2>&1 | format_tar_output ;;  # Gzip compressed tar
-    *.tar.xz)  tar x${TAR_VERBOSE}Jf "$1" 2>&1 | format_tar_output ;;  # XZ compressed tar
-    *.bz2)
-        if command_exists bunzip2; then
-            bunzip2 "$1"
-        else
-            echo "Error: bunzip2 not installed. Install bzip2 package."
-            exit 1
-        fi ;;                        # Bzip2 single file
-    *.rar)
-        if command_exists unrar; then
-            unrar x "$1"
-        else
-            echo "Error: unrar not installed"
-            echo "Install with:"
-            echo "  macOS:  brew install unrar"
-            echo "  Linux:  apt install unrar"
-            exit 1
-        fi ;;
-    *.gz)
-        if command_exists gunzip; then
-            gunzip "$1"
-        else
-            echo "Error: gunzip not installed. Install gzip package."
-            exit 1
-        fi ;;                        # Gzip single file
-    *.tar)     tar x${TAR_VERBOSE}f "$1" 2>&1 | format_tar_output ;;   # Uncompressed tar
-    *.tbz2)    tar x${TAR_VERBOSE}jf "$1" 2>&1 | format_tar_output ;;  # Alternative bzip2 tar extension
-    *.tgz)     tar x${TAR_VERBOSE}zf "$1" 2>&1 | format_tar_output ;;  # Alternative gzip tar extension
-    *.zip)
-        if command_exists unzip; then
-            unzip "${UNZIP_VERBOSE[@]}" "$1"
-        else
-            echo "Error: unzip not installed. Install unzip package."
-            exit 1
-        fi ;;                        # ZIP archive
-    *.Z)
-        if command_exists uncompress; then
-            uncompress "$1"
-        else
-            echo "Error: uncompress not installed. Install ncompress package."
-            exit 1
-        fi ;;                        # Unix compress format
-    *.7z)
-        if command_exists 7z; then
-            7z x "$1"
-        else
-            echo "Error: 7z not installed"
-            echo "Install with:"
-            echo "  macOS:  brew install p7zip"
-            echo "  Linux:  apt install p7zip-full"
-            exit 1
-        fi ;;
-    *.xz)
-        if command_exists xz; then
-            xz -d "$1"
-        else
-            echo "Error: xz not installed. Install xz-utils package."
-            exit 1
-        fi ;;                        # XZ single file
-    *)
-        echo "Error: '$1' cannot be extracted via extract"
-        echo "Unknown archive format"
-        exit 1
-        ;;
+case "${1:l}" in
+  *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst|*.tzst) extract_tar "$1" ;;
+  *.zip) extract_zip "$1" ;;
+  *.7z)  extract_7z "$1" ;;
+  *.rar) extract_rar "$1" ;;
+  *.gz)  need gzip gzip && decompress "$1" gzip -d ;;
+  *.bz2) need bzip2 bzip2 && decompress "$1" bzip2 -d ;;
+  *.xz)  need xz xz-utils && decompress "$1" xz -d ;;
+  *.zst) need zstd zstd && decompress "$1" zstd -d --rm ;;
+  *.z)   need uncompress ncompress && uncompress "$1" ;;
+  *)
+    echo "Error: '$1' cannot be extracted via extract" >&2
+    echo "Unknown archive format" >&2
+    exit 1
+    ;;
 esac
+rc=$?
 
-# Report success
+if (( rc != 0 )); then
+  echo "Error: could not extract '$1'" >&2
+  exit $rc
+fi
 echo "✓ Extracted: $1"

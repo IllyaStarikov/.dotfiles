@@ -1,83 +1,195 @@
 #!/usr/bin/env zsh
-# Test suite for fetch-quotes script
-# Tests quote fetching behavior and API handling
+# Behavioral tests for fetch-quotes: run it with a stand-in for curl, so that
+# nothing here uses the network.
 
-# Set up test environment
 export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-describe "fetch-quotes script behavioral tests"
-
-setup_test
 FETCH_QUOTES="$DOTFILES_DIR/src/scripts/fetch-quotes"
+WORK="$(mktemp -d "$TEST_TMP_DIR/quotes.XXXXXX")"
+CALLS="$WORK/calls"
+mkdir -p "$WORK/home" "$WORK/bin"
 
-it "should check for required tools" && {
-  # Test that it verifies curl and jq are available
-  if command -v curl >/dev/null && command -v jq >/dev/null; then
-    output=$("$FETCH_QUOTES" 1 2>&1 | head -5)
-    # Should not show error about missing tools
-    if echo "$output" | grep -q "Error:.*required"; then
-      fail "Shows error despite tools being available"
-    else
-      pass
-    fi
-  else
-    skip "curl or jq not installed"
-  fi
+command -v jq >/dev/null || skip_file "jq is not installed"
+
+# Usage: fetch [argument]...
+# Sets OUT, ERR and RC. The private HOME keeps the user's ~/.zshenv from putting
+# the real curl before the stand-in.
+fetch() {
+  rm -f "$CALLS"
+  HOME="$WORK/home" ZDOTDIR="$WORK/home" PATH="$WORK/bin:${FETCH_PATH:-$PATH}" \
+    "$FETCH_QUOTES" "$@" >"$WORK/out" 2>"$WORK/err" </dev/null
+  RC=$?
+  OUT="$(<$WORK/out)"
+  ERR="$(<$WORK/err)"
 }
 
-it "should accept count parameter" && {
-  # The script accepts a count parameter for number of quotes
-  # Since this requires network access, we'll just check it handles the parameter
-  if [[ -x "$FETCH_QUOTES" ]]; then
-    # Check script has parameter handling
-    if grep -q 'QUOTES_COUNT=${1:-5}' "$FETCH_QUOTES"; then
-      pass
-    else
-      fail "Doesn't handle count parameter"
-    fi
-  else
-    fail "Script not executable"
-  fi
+# Usage: stub <name> <shell code>
+stub() {
+  print -r -- "#!/bin/sh
+$2" >"$WORK/bin/$1"
+  chmod +x "$WORK/bin/$1"
 }
 
-it "should have timeout configuration" && {
-  # Verify timeout handling is configured. The wrapper is now a
-  # `local -a timeout_cmd` ARRAY (a "timeout 3" string wrapper was looked
-  # up as a single command name in zsh and hung the script forever).
-  if grep -q "TIMEOUT_DURATION" "$FETCH_QUOTES" \
-    && grep -q "timeout_cmd" "$FETCH_QUOTES"; then
-    pass
-  else
-    fail "Missing timeout configuration"
-  fi
+# Every request is recorded. The answer depends on the API.
+use_working_apis() {
+  stub curl "echo \"\$*\" >>'$CALLS'
+case \"\$*\" in
+  *zenquotes*) echo '[{\"q\": \"Stay curious.\", \"a\": \"A. Person\"}]' ;;
+  *adviceslip*) echo '{\"slip\": {\"advice\": \"Drink water.\"}}' ;;
+esac"
 }
 
-it "should handle missing dependencies gracefully" && {
-  # Test error messages for missing tools
-  if grep -q "check_requirements" "$FETCH_QUOTES" \
-    && grep -q "curl is required" "$FETCH_QUOTES" \
-    && grep -q "jq is required" "$FETCH_QUOTES"; then
-    pass
-  else
-    fail "Doesn't check for required dependencies"
-  fi
+use_failing_apis() {
+  stub curl "echo \"\$*\" >>'$CALLS'
+exit 6"
 }
 
-it "should provide installation instructions for missing tools" && {
-  # Check that it provides helpful install commands
-  if grep -q "brew install jq" "$FETCH_QUOTES" \
-    && grep -q "apt install jq" "$FETCH_QUOTES"; then
-    pass
-  else
-    fail "Missing installation instructions"
-  fi
+stub sleep "exit 0"
+
+# The lines between the banners
+quotes() {
+  print -r -- "$OUT" | grep -v -e '═══' -e 'Daily Inspiration' -e '^$'
 }
 
-cleanup_test
+ZEN_QUOTE='💭 "Stay curious."
+   — A. Person'
+ADVICE='💡 Drink water.'
 
-# Return success
-exit 0
+test_prints_as_many_quotes_as_asked_for() {
+  use_working_apis
+  fetch 1
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes)" "$ZEN_QUOTE"
+
+  fetch 2
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes)" "$ZEN_QUOTE
+$ADVICE"
+  assert_empty "$ERR"
+}
+
+test_prints_five_quotes_by_default() {
+  use_working_apis
+  fetch
+  assert_equals "$(quotes | grep -c -e '💭' -e '💡')" 5
+}
+
+test_uses_one_api_when_the_other_fails() {
+  stub curl "case \"\$*\" in
+  *adviceslip*) echo '{\"slip\": {\"advice\": \"Drink water.\"}}' ;;
+  *) exit 6 ;;
+esac"
+  fetch 2
+  assert_equals "$(quotes)" "$ADVICE
+$ADVICE"
+}
+
+test_gives_up_when_every_request_fails() {
+  use_failing_apis
+  fetch 5
+  assert_failure "$RC"
+  assert_empty "$OUT" "There should be no banner without a quote"
+  assert_contains "$ERR" "No quotes"
+  assert_equals "$(grep -c zenquotes "$CALLS")" 2 "Should try twice, whatever the count"
+  assert_equals "$(grep -c adviceslip "$CALLS")" 2 "Should try twice, whatever the count"
+}
+
+test_retries_after_one_failed_round() {
+  # The first two requests fail, which is one round.
+  stub curl "echo \"\$*\" >>'$CALLS'
+[ \"\$(grep -c . '$CALLS')\" -gt 2 ] || exit 6
+case \"\$*\" in
+  *zenquotes*) echo '[{\"q\": \"Stay curious.\", \"a\": \"A. Person\"}]' ;;
+esac"
+  fetch 1
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes)" "$ZEN_QUOTE"
+}
+
+test_says_when_it_printed_fewer_quotes() {
+  # Only the first request succeeds.
+  stub curl "echo \"\$*\" >>'$CALLS'
+[ \"\$(grep -c . '$CALLS')\" -eq 1 ] || exit 6
+echo '[{\"q\": \"Stay curious.\", \"a\": \"A. Person\"}]'"
+  fetch 3
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes)" "$ZEN_QUOTE"
+  assert_contains "$ERR" "1 of 3"
+}
+
+test_error_replies_are_not_quotes() {
+  # ZenQuotes sends its rate limit message in the shape of a quote.
+  stub curl "echo \"\$*\" >>'$CALLS'
+case \"\$*\" in
+  *zenquotes*) echo '[{\"q\": \"Too many requests.\", \"a\": \"zenquotes.io\"}]' ;;
+  *adviceslip*) echo '{\"slip\": {\"advice\": \"Drink water.\"}}' ;;
+esac"
+  fetch 3
+  assert_equals "$RC" 0 "$ERR"
+  assert_equals "$(quotes)" "$ADVICE
+$ADVICE
+$ADVICE"
+  assert_equals "$(grep -c zenquotes "$CALLS")" 1 "Should not ask again after a rate limit"
+
+  stub curl "case \"\$*\" in
+  *zenquotes*) echo '[]' ;;
+  *adviceslip*) echo '{\"message\": {\"type\": \"error\", \"text\": \"Not found\"}}' ;;
+esac"
+  fetch 1
+  assert_failure "$RC"
+  assert_empty "$OUT"
+}
+
+test_limits_the_time_of_a_request() {
+  use_working_apis
+  fetch 1
+  assert_match "$(<$CALLS)" '--max-time [0-9.]+ '
+}
+
+test_help_makes_no_request() {
+  local flag
+  use_working_apis
+  for flag in --help -h; do
+    fetch "$flag"
+    assert_equals "$RC" 0 "$flag"
+    assert_contains "$OUT" "Usage: fetch-quotes" "$flag"
+    [[ ! -e "$CALLS" ]] || fail "$flag called curl"
+  done
+}
+
+test_rejects_a_count_that_is_not_a_positive_integer() {
+  local count
+  use_working_apis
+  for count in abc 0 -1 1.5 5x "a[0]"; do
+    fetch "$count"
+    assert_equals "$RC" 2 "fetch-quotes '$count'"
+    assert_not_empty "$ERR" "fetch-quotes '$count' should explain itself on stderr"
+    assert_empty "$OUT" "fetch-quotes '$count'"
+    [[ ! -e "$CALLS" ]] || fail "fetch-quotes '$count' called curl"
+  done
+}
+
+test_names_a_missing_tool() {
+  local tools="$WORK/tools" tool
+  mkdir -p "$tools"
+  ln -sf /usr/bin/* /bin/* "$tools/" 2>/dev/null
+  ln -sf "$(whence -p zsh)" "$tools/zsh"
+  rm -f "$tools"/{curl,jq} "$WORK/bin/curl"
+
+  local FETCH_PATH="$tools"
+  fetch 1
+  assert_failure "$RC"
+  assert_contains "$OUT$ERR" "curl is required"
+
+  use_working_apis
+  fetch 1
+  assert_failure "$RC"
+  assert_contains "$OUT$ERR" "jq is required"
+  assert_contains "$OUT$ERR" "install jq"
+}
+
+run_test_functions
+rm -rf "$WORK"
+run_tests

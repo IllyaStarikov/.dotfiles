@@ -15,7 +15,10 @@
 #   - rufo: Alternative Ruby formatter
 #
 # USAGE:
-#   ./install-ruby-lsp
+#   install-ruby-lsp [-h|--help]
+#
+# EXIT STATUS:
+#   0 when solargraph can be run afterwards, 1 when it cannot, 2 on a bad argument
 #
 # Documentation: https://solargraph.org/
 # Style Guide: https://google.github.io/styleguide/shellguide.html
@@ -25,6 +28,35 @@ set -euo pipefail
 # Source common library for colors and utilities
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: install-ruby-lsp [-h|--help]
+
+Install the Ruby gems that Neovim uses: solargraph (language server) and,
+optionally, rubocop (linter) and rufo (formatter).
+EOF
+}
+
+case "${1:-}" in
+  "") ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+for tool in ruby gem; do
+  if ! command_exists "$tool"; then
+    echo "Error: $tool is not installed. Install Ruby 3.0 or newer first." >&2
+    exit 1
+  fi
+done
 
 echo "Installing Ruby LSP tools..."
 
@@ -51,8 +83,8 @@ echo "Installing solargraph..."
 if gem install solargraph; then
     echo -e "${GREEN}✓ solargraph installed successfully${NC}"
 else
-    echo -e "${RED}✗ Failed to install solargraph${NC}"
-    echo "Try: gem install solargraph --user-install"
+    echo -e "${RED}✗ Failed to install solargraph${NC}" >&2
+    echo "Try: gem install solargraph --user-install" >&2
 fi
 
 # Install rubocop (optional but recommended)
@@ -74,17 +106,25 @@ fi
 # Verify installation
 echo ""
 echo "Verification:"
-if command -v solargraph &> /dev/null; then
-    echo -e "${GREEN}✓ solargraph is available: $(which solargraph)${NC}"
-else
-    echo -e "${RED}✗ solargraph not found in PATH${NC}"
-fi
-
-if command -v rubocop &> /dev/null; then
-    echo -e "${GREEN}✓ rubocop is available: $(which rubocop)${NC}"
+if command_exists rubocop; then
+    echo -e "${GREEN}✓ rubocop is available: $(whence -p rubocop)${NC}"
 else
     echo -e "${YELLOW}⚠ rubocop not found in PATH (optional)${NC}"
 fi
+
+if ! command_exists solargraph; then
+    echo -e "${RED}✗ solargraph not found in PATH${NC}" >&2
+    # RubyGems may install commands into a directory that is not in PATH.
+    for gem_bin in "$(ruby -e 'print Gem.bindir')" "$(ruby -e 'print Gem.user_dir')/bin"; do
+        if [[ -x "$gem_bin/solargraph" ]]; then
+            echo "It is installed in $gem_bin. Add this line to your shell config:" >&2
+            echo "  export PATH=\"$gem_bin:\$PATH\"" >&2
+            break
+        fi
+    done
+    exit 1
+fi
+echo -e "${GREEN}✓ solargraph is available: $(whence -p solargraph)${NC}"
 
 echo ""
 echo "Ruby LSP setup complete!"

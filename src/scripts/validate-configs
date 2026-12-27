@@ -2,8 +2,34 @@
 # Configuration standards validation script
 # Validates that config files match centralized values in config/standards.json
 # Based on Google Shell Style Guide: https://google.github.io/styleguide/shellguide.html
+#
+# USAGE:
+#   validate-configs [-h|--help]
 
 set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: validate-configs [-h|--help]
+
+Compare the font, line length, indent and limits set in the terminal, formatter
+and Neovim configs with config/standards.json. Exits 1 when one differs or a
+setting cannot be found.
+EOF
+}
+
+case "${1:-}" in
+  "") ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
 
 # Source library (provides colors, utils, logging, die by default;
 # we also need the `config` module for get_config).
@@ -12,23 +38,56 @@ DOTFILES_DIR="${SCRIPT_DIR}/../.."
 source "${DOTFILES_DIR}/src/lib/init.zsh"
 lib_load config
 
+if ! command_exists jq; then
+  echo "Error: jq is required to read config/standards.json" >&2
+  exit 1
+fi
+
 # Counters for summary
 TOTAL_CHECKS=0
-PASSED=0
 FAILED=0
-WARNINGS=0
+
+# Print a value from config/standards.json, or stop: an empty value would make
+# the checks below meaningless.
+standard() {
+  local value
+  value=$(get_config "standards.json" "$1")
+  if [[ -z "$value" ]]; then
+    echo "Error: $1 is missing from ${CONFIG_DIR:A}/standards.json" >&2
+    return 1
+  fi
+  print -r -- "$value"
+}
 
 # Load standards from config/standards.json
-FONT_PRIMARY=$(get_config "standards.json" ".fonts.primary")
-FONT_FALLBACK=$(get_config "standards.json" ".fonts.fallback")
-FONT_SIZE=$(get_config "standards.json" ".fonts.size")
-LINE_LENGTH=$(get_config "standards.json" ".formatting.line_length")
-INDENT_WIDTH=$(get_config "standards.json" ".formatting.indent_width")
-SCROLLBACK=$(get_config "standards.json" ".limits.scrollback_lines")
-UNDO_LEVELS=$(get_config "standards.json" ".limits.undo_levels")
-MAX_MEM_PATTERN=$(get_config "standards.json" ".limits.max_mem_pattern")
+FONT_PRIMARY=$(standard ".fonts.primary")
+FONT_FALLBACK=$(standard ".fonts.fallback")
+FONT_SIZE=$(standard ".fonts.size")
+LINE_LENGTH=$(standard ".formatting.line_length")
+INDENT_WIDTH=$(standard ".formatting.indent_width")
+SCROLLBACK=$(standard ".limits.scrollback_lines")
+UNDO_LEVELS=$(standard ".limits.undo_levels")
+MAX_MEM_PATTERN=$(standard ".limits.max_mem_pattern")
 
-# Helper to check a value in a file
+# Record the result of one check
+report_pass() {
+  TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
+  echo -e "  ${GREEN}✓${NC}  $1"
+}
+
+# Usage: report_failure "description" ["expected" "actual"]
+report_failure() {
+  TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
+  FAILED=$((FAILED + 1))
+  echo -e "  ${RED}✗${NC}  $1"
+  if [[ $# -gt 1 ]]; then
+    echo -e "      Expected: $2"
+    echo -e "      Found:    $3"
+  fi
+}
+
+# Helper to check a value in a file. A missing file or setting is a failure,
+# because then this script checks something that no longer exists.
 # Usage: check_value "file" "pattern" "expected" "description"
 check_value() {
   local file="$1"
@@ -36,11 +95,8 @@ check_value() {
   local expected="$3"
   local description="$4"
 
-  TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
-
   if [[ ! -f "$file" ]]; then
-    echo -e "  ${YELLOW}⚠${NC}  $description: file not found"
-    WARNINGS=$((WARNINGS + 1))
+    report_failure "$description: file not found"
     return
   fi
 
@@ -48,16 +104,11 @@ check_value() {
   actual=$(grep -oE "$pattern" "$file" 2>/dev/null | head -1 || true)
 
   if [[ -z "$actual" ]]; then
-    echo -e "  ${YELLOW}⚠${NC}  $description: pattern not found"
-    WARNINGS=$((WARNINGS + 1))
+    report_failure "$description: pattern not found"
   elif [[ "$actual" == *"$expected"* ]]; then
-    echo -e "  ${GREEN}✓${NC}  $description"
-    PASSED=$((PASSED + 1))
+    report_pass "$description"
   else
-    echo -e "  ${RED}✗${NC}  $description"
-    echo -e "      Expected: $expected"
-    echo -e "      Found:    $actual"
-    FAILED=$((FAILED + 1))
+    report_failure "$description" "$expected" "$actual"
   fi
 }
 
@@ -69,11 +120,8 @@ check_numeric() {
   local expected="$3"
   local description="$4"
 
-  TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
-
   if [[ ! -f "$file" ]]; then
-    echo -e "  ${YELLOW}⚠${NC}  $description: file not found"
-    WARNINGS=$((WARNINGS + 1))
+    report_failure "$description: file not found"
     return
   fi
 
@@ -81,8 +129,7 @@ check_numeric() {
   line=$(grep -E "$pattern" "$file" 2>/dev/null | head -1 || true)
 
   if [[ -z "$line" ]]; then
-    echo -e "  ${YELLOW}⚠${NC}  $description: setting not found"
-    WARNINGS=$((WARNINGS + 1))
+    report_failure "$description: setting not found"
     return
   fi
 
@@ -93,13 +140,9 @@ check_numeric() {
   local actual_int="${actual%%.*}"
 
   if [[ "$actual_int" == "$expected" ]]; then
-    echo -e "  ${GREEN}✓${NC}  $description = $expected"
-    PASSED=$((PASSED + 1))
+    report_pass "$description = $expected"
   else
-    echo -e "  ${RED}✗${NC}  $description"
-    echo -e "      Expected: $expected"
-    echo -e "      Found:    $actual"
-    FAILED=$((FAILED + 1))
+    report_failure "$description" "$expected" "$actual"
   fi
 }
 
@@ -171,37 +214,33 @@ echo ""
 echo "Clang-format (src/language/.clang-format):"
 CLANG="${DOTFILES_DIR}/src/language/.clang-format"
 check_numeric "$CLANG" 'ColumnLimit: [0-9]+' "$LINE_LENGTH" "Column limit"
-check_numeric "$CLANG" 'IndentWidth: [0-9]+' "$INDENT_WIDTH" "Indent width"
+if [[ "$INDENT_WIDTH" == 2 ]] && ! grep -q '^IndentWidth:' "$CLANG" 2>/dev/null \
+  && grep -qE '^BasedOnStyle: *Google' "$CLANG" 2>/dev/null; then
+  report_pass "Indent width = 2 (from the Google style)"
+else
+  check_numeric "$CLANG" '^IndentWidth: [0-9]+' "$INDENT_WIDTH" "Indent width"
+fi
 echo ""
 
 # markdownlint (uses jq for JSON parsing)
 echo "Markdownlint (src/language/markdownlint.json):"
 MDLINT="${DOTFILES_DIR}/src/language/markdownlint.json"
-TOTAL_CHECKS=$((TOTAL_CHECKS + 1))
-if [[ -f "$MDLINT" ]] && command -v jq &>/dev/null; then
-  # MD013 is either an object with `.line_length`, or `false` to disable
-  # the line-length check entirely. We accept both as passing — the
-  # project chose to disable line-length lint on markdown because tables
-  # and long URLs legitimately exceed the C/Lua/Python 100-char rule.
-  MDLINT_MD013=$(jq -r '.MD013' "$MDLINT" 2>/dev/null)
-  if [[ "$MDLINT_MD013" == "false" ]]; then
-    echo -e "  ${GREEN}✓${NC}  Line length: lint disabled (MD013=false)"
-    PASSED=$((PASSED + 1))
-  else
-    MDLINT_LINE_LEN=$(jq -r '.MD013.line_length // empty' "$MDLINT" 2>/dev/null || echo "")
-    if [[ "$MDLINT_LINE_LEN" == "$LINE_LENGTH" ]]; then
-      echo -e "  ${GREEN}✓${NC}  Line length = $LINE_LENGTH"
-      PASSED=$((PASSED + 1))
-    else
-      echo -e "  ${RED}✗${NC}  Line length"
-      echo -e "      Expected: $LINE_LENGTH"
-      echo -e "      Found:    $MDLINT_LINE_LEN"
-      FAILED=$((FAILED + 1))
-    fi
-  fi
+# MD013 is the line-length rule. It may be off, because tables and long URLs in
+# markdown exceed any limit: either MD013 is false, or "default" turns off every
+# rule that is not listed. If it is on, its limit has to match.
+if [[ -f "$MDLINT" ]]; then
+  MDLINT_LINE_LEN=$(jq -r '
+    (if has("MD013") then .MD013 else .default end) as $rule
+    | if $rule == false then "off"
+      else ($rule | objects | .line_length) // "the markdownlint default" end
+  ' "$MDLINT" 2>/dev/null || echo "invalid JSON")
+  case "$MDLINT_LINE_LEN" in
+    off) report_pass "Line length: rule is off" ;;
+    "$LINE_LENGTH") report_pass "Line length = $LINE_LENGTH" ;;
+    *) report_failure "Line length" "$LINE_LENGTH" "$MDLINT_LINE_LEN" ;;
+  esac
 else
-  echo -e "  ${YELLOW}⚠${NC}  Line length: file not found or jq unavailable"
-  WARNINGS=$((WARNINGS + 1))
+  report_failure "Line length: file not found"
 fi
 echo ""
 
@@ -213,8 +252,12 @@ echo "------"
 
 echo "UI (src/neovim/ui.lua):"
 NVIM_UI="${DOTFILES_DIR}/src/neovim/ui.lua"
-check_value "$NVIM_UI" 'colorcolumn = "[0-9]+"' "$LINE_LENGTH" "Color column"
 check_value "$NVIM_UI" 'JetBrainsMono Nerd Font:h[0-9]+' "h$FONT_SIZE" "GUI font"
+echo ""
+
+echo "Plugins (src/neovim/plugins.lua):"
+NVIM_PLUGINS="${DOTFILES_DIR}/src/neovim/plugins.lua"
+check_numeric "$NVIM_PLUGINS" 'virtcolumn = "[0-9]+"' "$LINE_LENGTH" "Virtual column"
 echo ""
 
 echo "Performance (src/neovim/core/performance.lua):"
@@ -233,16 +276,11 @@ echo ""
 echo "================================================="
 echo "Summary:"
 echo -e "  Total checks:  $TOTAL_CHECKS"
-echo -e "  ${GREEN}Passed:${NC}        $PASSED"
+echo -e "  ${GREEN}Passed:${NC}        $((TOTAL_CHECKS - FAILED))"
 if [[ $FAILED -gt 0 ]]; then
   echo -e "  ${RED}Failed:${NC}        $FAILED"
 else
   echo -e "  Failed:        0"
-fi
-if [[ $WARNINGS -gt 0 ]]; then
-  echo -e "  ${YELLOW}Warnings:${NC}      $WARNINGS"
-else
-  echo -e "  Warnings:      0"
 fi
 echo ""
 

@@ -14,53 +14,52 @@ describe "fallback script behavioral tests"
 setup_test
 FALLBACK="$DOTFILES_DIR/src/scripts/fallback"
 
-it "should show usage with --help" && {
+test_show_usage_with_help() {
+  local output
   output=$("$FALLBACK" --help 2>&1)
   assert_contains "$output" "Usage:"
   assert_contains "$output" "fallback"
-  pass
 }
 
-it "should error when no commands provided" && {
+test_error_when_no_commands_provided() {
+  local output
   output=$("$FALLBACK" 2>&1 || true)
   assert_contains "$output" "No commands provided"
-  pass
 }
 
-it "should execute first available command" && {
+test_execute_first_available_command() {
+  local output
   # Use commands we know exist
   output=$("$FALLBACK" echo printf -- "test" 2>&1)
   assert_equals "test" "$output"
-  pass
 }
 
-it "should fall back to second command if first not found" && {
+test_fall_back_to_second_command_if_first_not_found() {
+  local output
   # Use a non-existent command followed by echo
   output=$("$FALLBACK" nonexistentcmd123 echo -- "fallback worked" 2>&1)
   assert_equals "fallback worked" "$output"
-  pass
 }
 
-it "should handle verbose mode" && {
+test_handle_verbose_mode() {
+  local output
   output=$("$FALLBACK" -v nonexistentcmd123 echo -- "test" 2>&1)
   assert_contains "$output" "Checking if"
   assert_contains "$output" "not found"
-  pass
 }
 
-it "should error when no commands are found" && {
+test_error_when_no_commands_are_found() {
+  local output
   output=$("$FALLBACK" nonexistent1 nonexistent2 2>&1 || true)
   assert_contains "$output" "None of the following commands were found"
-  pass
 }
 
-it "should pass multiple arguments correctly" && {
+test_pass_multiple_arguments_correctly() {
+  local output
   output=$("$FALLBACK" echo -- "arg1" "arg2" "arg3" 2>&1)
   assert_equals "arg1 arg2 arg3" "$output"
-  pass
 }
 
+run_test_functions
 cleanup_test
-
-# Return success
-exit 0
+run_tests
