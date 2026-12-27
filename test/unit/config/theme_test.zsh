@@ -23,10 +23,8 @@ readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly README="$DOTFILES_DIR/src/theme/README.md"
 readonly STUBS="$TEST_TMP_DIR/stubs"
 
-# No kitty is running, fzf is not started by accident, and the OS appearance is
-# whatever APPEARANCE says.
+# fzf is not started by accident, and the OS appearance is whatever APPEARANCE says.
 mkdir -p "$STUBS"
-print -r -- $'#!/bin/sh\nexit 1' >"$STUBS/pgrep"
 print -r -- $'#!/bin/sh\nexit 2' >"$STUBS/fzf"
 print -r -- $'#!/bin/sh\n[ "$APPEARANCE" = dark ] && echo Dark' >"$STUBS/defaults"
 print -r -- $'#!/bin/sh\necho "prefer-$APPEARANCE"' >"$STUBS/gsettings"
@@ -502,6 +500,19 @@ test_cancelled_picker_restores_the_theme() {
   done
 }
 
+# Without a saved theme, the terminal had the colors of its own configuration. The preview has
+# changed all of them: the palette, the foreground, the background and the cursor.
+test_cancelled_picker_without_a_saved_theme_resets_the_terminal() {
+  local -x THEME_TTY="$TEST_TMP_DIR/colors"
+  rm -f "$XDG_CONFIG_HOME/theme/current-theme.sh"
+  : >"$THEME_TTY"
+  pick 130
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_equals "$REPLY" "Cancelled"
+  assert_equals "${(V)$(<"$THEME_TTY")}" '^[]104^G^[]110^G^[]111^G^[]112^G'
+  [[ ! -e "$XDG_CONFIG_HOME/theme/current-theme.sh" ]] || fail "It saved a theme"
+}
+
 test_failed_picker_is_an_error() {
   switch_theme tokyonight_day
   local before="$(config_state)"
@@ -586,6 +597,25 @@ test_validator_accepts_the_committed_themes() {
   output="$("$DOTFILES_DIR/src/theme/validate-themes.sh" 2>&1)" || rc=$?
   assert_equals "$rc" 0 "$output"
   assert_contains "$output" "No orphaned directories"
+}
+
+# A setting that nothing reads looks as if changing it had an effect, and a misspelled one is
+# ignored without a word. The url alone is for people: it says where the palette comes from.
+test_theme_list_has_only_known_settings() {
+  assert_equals "$(jq -r '[
+      (keys[] | "file: " + .),
+      (.families[] | keys[] | "family: " + .),
+      (.families[].variants[] | keys[] | "variant: " + .)
+    ] | unique[]' "$DOTFILES_DIR/config/themes.json")" 'family: name
+family: url
+family: variants
+file: $schema
+file: aliases
+file: defaults
+file: families
+variant: bat_theme
+variant: mode
+variant: neovim_colorscheme'
 }
 
 # tmux only accepts lowercase hex colors in every place the theme uses them.

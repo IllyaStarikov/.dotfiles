@@ -28,11 +28,6 @@ unset THEME_TTY # the picker has to reach its own pane
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 WORK="$(mktemp -d "$TEST_TMP_DIR/theme_picker.XXXXXX")" || exit 1
 
-# No kitty is running as far as the switcher can tell.
-mkdir "$WORK/bin"
-print -r -- $'#!/bin/sh\nexit 1' >"$WORK/bin/pgrep"
-chmod +x "$WORK/bin/pgrep"
-
 # Runs in the pane. Writes the replies to the color queries into $1. Every
 # terminal answers the final device attributes request, so there is always
 # something to read until, whether or not the colors were answered.
@@ -66,7 +61,7 @@ start_pane() {
   rm -f "$WORK"/{reply,picked}
   sandbox_tmux -f /dev/null new-session -d -s picker -x 120 -y 40 \
     "exec 9>${(q)TMUX_SANDBOX}/alive
-    exec env PATH=${(q)WORK}/bin:${(q)PATH} SHELL=${(q)commands[zsh]} PS1='ready> ' zsh -f"
+    exec env PATH=${(q)PATH} SHELL=${(q)commands[zsh]} PS1='ready> ' zsh -f"
   sandbox_tmux set-option -g allow-passthrough on
   wait_until pane_shows "ready>" || fail "The shell in the pane did not start"
   INITIAL_STATUS_STYLE="$(sandbox_tmux show-options -gv status-style)"

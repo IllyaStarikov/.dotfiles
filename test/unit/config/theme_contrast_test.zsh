@@ -21,19 +21,17 @@ sandbox_theme
 WORK="$(mktemp -d "$TEST_TMP_DIR/theme_contrast.XXXXXX")" || exit 1
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 
-# No kitty is running as far as the switcher can tell.
-mkdir "$WORK/bin"
-print -r -- $'#!/bin/sh\nexit 1' >"$WORK/bin/pgrep"
-chmod +x "$WORK/bin/pgrep"
-path=("$WORK/bin" $path)
-
-# Copy the theme tree with three of the themes and set THEME_COPY to it.
+# Copy the theme tree with three of the themes and set THEME_COPY to it. Every call puts the
+# themes and templates back as they were. The scripts are copied only once, because macOS checks
+# every new executable when it is first started, which takes long on a busy machine.
 copy_theme_tree() {
   local root="$WORK/repo" theme
-  rm -rf "$root"
+  rm -rf "$root/config" "$root"/src/theme/*(N/)
   mkdir -p "$root/config" "$root/src/theme"
-  cp -R "$DOTFILES_DIR/src/lib" "$root/src/"
-  cp "$DOTFILES_DIR"/src/theme/*.(sh|lua) "$root/src/theme/"
+  if [[ ! -e "$root/src/theme/generate-theme.sh" ]]; then
+    cp -R "$DOTFILES_DIR/src/lib" "$root/src/"
+    cp "$DOTFILES_DIR"/src/theme/*.(sh|lua) "$root/src/theme/"
+  fi
   cp -R "$DOTFILES_DIR/src/theme/templates" "$root/src/theme/"
   for theme in tokyonight/moon tokyonight/night ayu/light; do
     mkdir -p "$root/src/theme/${theme:h}"

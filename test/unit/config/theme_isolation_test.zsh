@@ -19,11 +19,27 @@ setup_test
 
 readonly SUITES=(
   unit/config/theme_test
+  unit/config/theme_bat_test
   unit/config/theme_contrast_test
+  unit/config/docs_commands_test
+  unit/config/docs_guides_test
+  unit/config/docs_setup_test
   unit/setup/theme_switcher_test
   unit/scripts/comprehensive_scripts_test
+  unit/scripts/scripts_readme_test
   integration/theme_switching_test
   integration/theme_picker_test
+  smoke/key_functionality_test
+  stress/resilience_test
+)
+
+# Test files that call sandbox_theme and are not run here
+readonly NOT_RUN=(
+  performance/performance_test      # measures times, so it needs the machine for itself
+  unit/config/docs_usage_tools_test # only reads --help
+  unit/config/theme_completion_test # only reads --help, and completes command lines
+  unit/config/theme_prompt_test     # starts starship and no switcher
+  unit/framework/helpers_test       # tests sandbox_theme itself
 )
 
 typeset -A LIVE_TMUX # suite -> value of $TMUX inside its server
@@ -70,7 +86,7 @@ start_live() {
   done
 
   # The switcher reloads every kitty on the machine once pgrep has found one.
-  # A suite has to put a pgrep of its own in front of this one.
+  # sandbox_theme puts another pgrep in front of this one.
   print -r -- "#!/bin/sh
 echo \"pgrep \$*\" >>${(q)home}/kitty.log
 exit 1" >"$home/bin/pgrep"
@@ -121,6 +137,15 @@ wait_for_suites() {
   done
 }
 
+# A test that switches themes calls sandbox_theme, so its calls show which files belong here.
+test_case "Every test file that calls sandbox_theme is in one of the lists"
+callers=(${(f)"$(cd "$TEST_DIR" && grep -lE '^[^#]*sandbox_theme' */**/*.zsh)"})
+callers=(${${callers%.zsh}:#(lib/*|unit/config/theme_isolation_test)})
+listed=($SUITES $NOT_RUN)
+missing=(${callers:|listed}) outdated=(${listed:|callers})
+assert_empty "$missing" "Add these to SUITES, or to NOT_RUN with a reason" \
+  && assert_empty "$outdated" "These are listed but do not call it" && pass
+
 typeset -A before
 for suite in "${SUITES[@]}"; do
   start_live "$suite"
@@ -164,7 +189,8 @@ done
 # A suite that generates themes has to do it in a copy, even when the result
 # would be the same: the files are read by every shell and terminal.
 test_case "No suite writes into src/theme"
-assert_empty "$(find "$DOTFILES_DIR/src/theme" -newer "$TEST_TMP_DIR/started")" && pass
+assert_empty "$(find "$DOTFILES_DIR/src/theme" -newer "$TEST_TMP_DIR/started")" \
+  "Changed while the suites ran. An edit by somebody else does this too: run the test again" && pass
 
 cleanup_live
 run_tests

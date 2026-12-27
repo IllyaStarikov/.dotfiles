@@ -19,10 +19,9 @@ unset THEME_LIGHT THEME_DARK
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly STUBS="$TEST_TMP_DIR/stubs"
 
-# No kitty is running, and the desktop is what SYSTEM and APPEARANCE say. As on
-# a real system, only the settings command of that system is of any use.
+# The desktop is what SYSTEM and APPEARANCE say. As on a real system, only the
+# settings command of that system is of any use.
 mkdir -p "$STUBS"
-print -r -- $'#!/bin/sh\nexit 1' >"$STUBS/pgrep"
 print -r -- $'#!/bin/sh\necho "$SYSTEM"' >"$STUBS/uname"
 print -r -- '#!/bin/sh
 [ "$SYSTEM $*" = "Darwin read -g AppleInterfaceStyle" ] || exit 1
@@ -72,7 +71,7 @@ test_without_a_desktop_it_is_dark() {
   for tool in zsh env basename mkdir chmod cat cp rm touch jq; do
     ln -sf "$(whence -p "$tool")" "$bin/$tool"
   done
-  ln -sf "$STUBS"/{uname,pgrep} "$bin/"
+  ln -sf "$STUBS/uname" "$(whence -p pgrep)" "$bin/" # the pgrep of sandbox_theme
   for argument in --auto ""; do
     PATH="$bin" first_switch $argument
     assert_equals "$STATUS" 0 "'$argument': $REPLY"

@@ -459,6 +459,9 @@ interactive_picker() {
         tmux source-file "$tmux_file" 2>/dev/null || true
         tmux refresh-client -S 2>/dev/null || true
       fi
+    else
+      # The terminal had the colors of its own configuration
+      reset_colors "$tty_target"
     fi
     # Escape and Ctrl-C end fzf with 130, Enter with no match with 1.
     if (( fzf_status > 1 && fzf_status != 130 )); then
@@ -512,7 +515,7 @@ detect_os_theme() {
 print_shell_exports() {
   # Note: STARSHIP_CONFIG is intentionally *not* exported. Pointing it at the
   # dotfiles source path means Starship breaks if the repo moves; the rendered
-  # copy at ~/.config/starship.toml (written by update_app_themes) is what
+  # copy at ~/.config/starship.toml (written by install_files) is what
   # Starship picks up via its default lookup.
   local bat_theme=$(get_bat_theme "$THEME" "$VARIANT")
   local fzf_color=$(get_fzf_color "$VARIANT")
@@ -531,11 +534,15 @@ EOF
 # kept by tmux as overrides of that pane. A theme switch changes the terminal
 # around tmux, so it would not show in a pane that still has them.
 clear_pane_colors() {
-  local tty_target="$1"
   [[ -n "${TMUX:-}" ]] || return 0
-  # Reset the palette, foreground, background and cursor
-  { printf '\033]104\007\033]110\007\033]111\007\033]112\007' > "$tty_target"; } \
-    2>/dev/null || true
+  reset_colors "$1"
+}
+
+# Give a terminal, or a tmux pane, its configured colors back: the palette, the foreground,
+# the background and the cursor.
+# Usage: reset_colors <terminal>
+reset_colors() {
+  { printf '\033]104\007\033]110\007\033]111\007\033]112\007' > "$1"; } 2>/dev/null || true
 }
 
 # Set REPLY to the terminal to color: stdout if that is one, or else the terminal that

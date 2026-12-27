@@ -152,7 +152,8 @@ Unknown and misplaced options are errors (exit status 2), so `theme day --dry-ru
 1. Create `family/variant/` directory with `colors.json`
 2. Register the variant in `config/themes.json` with its `mode` (`light` or `dark`) and a
    `bat_theme`. `theme` knows only the themes in that file, and the mode decides the colors of
-   fzf, bat and the prompt
+   fzf, bat and the prompt. A new family also needs a `name`. Its `url` is the source of the
+   palette, for people to look up; nothing reads it
 3. Run `./generate-theme.sh family variant` to generate configs
 4. Validate: `./validate-themes.sh`
 5. Apply: `theme family_variant`

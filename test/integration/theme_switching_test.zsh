@@ -22,10 +22,8 @@ sandbox_theme
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 
-# No kitty is running as far as the switcher can tell.
+# For programs that a test replaces
 mkdir -p "$TEST_TMP_DIR/stubs"
-print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stubs/pgrep"
-chmod +x "$TEST_TMP_DIR/stubs/pgrep"
 path=("$TEST_TMP_DIR/stubs" $path)
 
 # Run the switcher. Sets REPLY to its output and STATUS to its exit code.
