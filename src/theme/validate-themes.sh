@@ -54,10 +54,9 @@ get_color_names() {
 # a theme without a mode for a dark one, so none of them says that it is missing.
 # Usage: find_entry_problems <theme name>
 find_entry_problems() {
-  jq -r --arg family "${1%%_*}" --arg variant "${1#*_}" \
-    '.families[$family].variants[$variant].mode? // null
-    | select(. != "light" and . != "dark")
-    | "themes.json: mode is \(if . == null then "missing" else tojson end)"' "$THEMES_JSON"
+  local mode="${THEME_MODES[$1]:-null}"
+  [[ "$mode" == ('"light"'|'"dark"') ]] && return
+  print -r -- "themes.json: mode is ${mode/#%null/missing}"
 }
 
 # Print what is wrong with the files of a theme, one problem per line
@@ -124,6 +123,11 @@ names="$(jq -r '.families | to_entries[] | .key as $family | .value.variants | k
   | "\($family)_\(.)"' "$THEMES_JSON")" || stop "cannot read $THEMES_JSON"
 [[ -n "$names" ]] || stop "no themes in $THEMES_JSON"
 EXPECTED_THEMES=("${(f)names}")
+# The mode of each theme as JSON, null where it has none
+modes="$(jq -r '.families | to_entries[] | .key as $family | .value.variants | to_entries[]
+  | "\($family)_\(.key)", (.value.mode? // null | tojson)' "$THEMES_JSON")" \
+  || stop "cannot read $THEMES_JSON"
+typeset -A THEME_MODES=("${(f)modes}")
 names="$(get_color_names)" || stop "no colors in $SCRIPT_DIR/templates"
 COLOR_NAMES=("${(f)names}")
 
