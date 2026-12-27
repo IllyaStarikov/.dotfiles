@@ -86,8 +86,8 @@ NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
 ```
 
 **Neovim plugins.** Tests that need them skip when they are not installed. With
-`REQUIRE_NVIM_PLUGINS=1` they fail instead. The CI job that installs the plugins sets it,
-so that it cannot pass without testing anything.
+`REQUIRE_NVIM_PLUGINS=1` they fail instead. The CI jobs that install the plugins set it,
+so that they cannot pass without testing anything.
 
 ### What a Test Can Rely On
 
@@ -203,7 +203,7 @@ test/
 ├── runner.zsh          # Main test runner (Zsh)
 ├── security_test.zsh   # Security vulnerability scanning
 ├── e2e/                # End-to-end tests; e2e/runner.zsh runs those in Docker
-├── fixtures/           # Sample files in several languages
+├── fixtures/           # Sample files for the language server tests
 ├── functional/         # Tests of Neovim, git, tmux and zsh as they are used
 ├── integration/        # Tests of several components together
 ├── lib/                # Test framework and helpers, see lib/README.md
@@ -261,8 +261,9 @@ the links were made reads the linked `~/.zshenv`.
 Before running `theme` or `switch-theme.sh`, call `sandbox_theme` (in
 `lib/test_helpers.zsh`). Sandboxing `HOME` is not enough for these: they also
 reload the running tmux server and every kitty, and recolor the terminal the tests run in.
-`unit/config/theme_isolation_test.zsh` checks that nothing leaks; add any new
-test file that switches themes to its list.
+`unit/config/theme_isolation_test.zsh` runs the test files that do this and checks that
+nothing leaks. It fails for a file that calls `sandbox_theme` and is in neither of its two
+lists: `SUITES`, or `NOT_RUN` with a reason.
 
 ## Adding New Tests
 

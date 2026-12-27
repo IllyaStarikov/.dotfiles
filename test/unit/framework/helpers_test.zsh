@@ -371,6 +371,29 @@ for problem in "mkdir gone; cd gone; rmdir ../gone" \
     eval '(( PROBE_RC == 1 )) && says "stand-in ./gadget" && ! says "still running"'
 done
 
+describe "system_tools_without"
+
+# Leave the commands out, and print which of four programs are found in the directory.
+# Usage: probe_tools <command>...
+probe_tools() {
+  probe test_helpers "system_tools_without ${(q)WORK}/tools $*" "path=(${(q)WORK}/tools)" \
+    'found=(); for name in cat ls tmux zsh; do whence -p $name >/dev/null && found+=($name); done' \
+    'print -r -- "found: $found"'
+}
+# On Linux, tmux can be one of the system's programs. Here it is on every system.
+mkdir -p "$WORK/tools"
+ln -s ../runnable "$WORK/tools/tmux"
+
+probe_tools ls
+check "links the programs of the system and zsh, but not the named one and tmux" \
+  test "$PROBE_OUT" = "found: cat zsh"
+probe_tools cat zsh
+check "leaves out several, also in a directory that it has filled before" \
+  test "$PROBE_OUT" = "found: ls"
+probe test_helpers 'ln() { print linked; }' 'system_tools_without "" ls'
+check "links nothing into / when the name of the directory is empty" \
+  eval '(( PROBE_RC == 1 )) && ! says linked'
+
 describe "sandbox_theme"
 
 # The switcher makes every kitty on the machine read its configuration once pgrep has found one.

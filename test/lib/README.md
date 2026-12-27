@@ -129,14 +129,15 @@ failure, as skipped when it calls `skip` or returns 77, and otherwise as failed.
 setup_test                           # Empty TEST_TMP_DIR
 cleanup_test                         # The same, at the end
 stand_in "$dir/git" <<<'echo "$*"'   # Make a program that runs these shell commands
+system_tools_without "$dir" jq       # Fill $dir, a PATH with the system's tools but jq and tmux
 sandbox_theme                        # Call before running `theme` or switch-theme.sh
 nvim_plugins_synced                  # True when the Neovim plugins are installed
 ```
 
 A file that starts the whole Neovim configuration calls `skip_file` when
 `nvim_plugins_synced` is false, because CI does not install the plugins in every job. In
-a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` fail the file when
-they are missing.
+a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` and
+`nvim_embed_setup` fail the file when they are missing.
 
 A helper that no test calls is dead code: `unit/framework/helpers_test.zsh` fails for it.
 

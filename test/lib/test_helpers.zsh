@@ -207,6 +207,19 @@ stand_in() {
   exit 1
 }
 
+# Fill a directory with links to the programs of the system and to zsh, but not to the named
+# commands. With this directory as PATH, code runs as if those were not installed. tmux is always
+# left out: on Linux it is one of the system's programs, and a link to it would bypass the guard.
+# Usage: system_tools_without <directory> <command>...
+system_tools_without() {
+  local bin="$1" name
+  mkdir -p "$bin" || return
+  # GNU ln complains about names that are in both directories, which can be the same one.
+  ln -sf /usr/bin/* /bin/* "$bin/" 2>/dev/null
+  ln -sf "$(whence -p zsh)" "$bin/zsh"
+  for name in tmux "${@:2}"; do rm -f "$bin/$name"; done
+}
+
 # Keep theme switches away from the user's live setup. Call this before running
 # `theme` or switch-theme.sh. A temporary XDG_CONFIG_HOME alone is not enough:
 # the switcher also reloads the running tmux server, recolors the terminal, and
