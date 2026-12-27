@@ -16,8 +16,7 @@ export SERVER_UP="$TEST_TMP_DIR/server-up"
 export REQUESTS="$TEST_TMP_DIR/requests"
 export ANTHROPIC_API_KEY="test-key"
 mkdir -p "$TEST_TMP_DIR/bin"
-cat >"$TEST_TMP_DIR/bin/curl" <<'SH'
-#!/bin/sh
+stand_in "$TEST_TMP_DIR/bin/curl" <<'SH'
 case "$*" in
   *11434/api/version*) ;;
   *11434*) echo ollama >>"$REQUESTS" ;;
@@ -25,7 +24,6 @@ case "$*" in
 esac
 [ -e "$SERVER_UP" ] || exit 7
 SH
-chmod +x "$TEST_TMP_DIR/bin/curl"
 export PATH="$TEST_TMP_DIR/bin:$PATH"
 
 # Usage: run_with_server <up|down>, with the Lua to run on stdin.

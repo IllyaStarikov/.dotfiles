@@ -14,14 +14,12 @@ nvim_embed_setup codecompanion.nvim plenary.nvim nvim-treesitter || exit 77
 # exits with the status in the file exit once that exists.
 export MLX_DIR="$TEST_TMP_DIR/mlx"
 mkdir -p "$MLX_DIR/curl" "$MLX_DIR/server"
-cat >"$MLX_DIR/curl/curl" <<'SH'
-#!/bin/sh
+stand_in "$MLX_DIR/curl/curl" <<'SH'
 case "$*" in *localhost:8080/health*) ;; *) exit 3 ;; esac
 [ -e "$MLX_DIR/up" ] || exit 7
 echo '{"status": "ok"}'
 SH
-cat >"$MLX_DIR/server/mlx_lm.server" <<'SH'
-#!/bin/sh
+stand_in "$MLX_DIR/server/mlx_lm.server" <<'SH'
 echo "$*" >>"$MLX_DIR/starts"
 polls=0
 while [ ! -s "$MLX_DIR/exit" ] && [ "$polls" -lt 1000 ]; do
@@ -30,7 +28,6 @@ while [ ! -s "$MLX_DIR/exit" ] && [ "$polls" -lt 1000 ]; do
 done
 exit "$(cat "$MLX_DIR/exit")"
 SH
-chmod +x "$MLX_DIR/curl/curl" "$MLX_DIR/server/mlx_lm.server"
 export PATH="$MLX_DIR/curl:$MLX_DIR/server:$PATH"
 
 # Usage: run_on <mac|linux>. Runs the Lua on stdin with the config loaded as on

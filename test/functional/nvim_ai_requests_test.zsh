@@ -16,8 +16,7 @@ export ANTHROPIC_API_KEY="test-key"
 mkdir -p "$TEST_TMP_DIR/bin"
 # Logs "sent" (or "leaked", when the text of a secret file is in the request), then "killed" or
 # "done". It takes long enough for a second request to find the first one still running.
-cat >"$TEST_TMP_DIR/bin/curl" <<'SH'
-#!/bin/sh
+stand_in "$TEST_TMP_DIR/bin/curl" <<'SH'
 case "$*" in *api/version*) exit 0 ;; esac
 trap 'echo killed >>"$REQUESTS"; exit 1' TERM INT HUP
 event=sent
@@ -32,7 +31,6 @@ sleep "${REQUEST_SECONDS:-0}" &
 wait
 echo done >>"$REQUESTS"
 SH
-chmod +x "$TEST_TMP_DIR/bin/curl"
 export PATH="$TEST_TMP_DIR/bin:$PATH"
 
 # Usage: run, with Lua on stdin. The child has the menu and the ghost text set up.

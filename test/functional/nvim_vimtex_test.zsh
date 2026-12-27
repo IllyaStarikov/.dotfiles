@@ -13,11 +13,8 @@ nvim_embed_setup vimtex || exit 77
 # Stand-ins for macOS's `open` and for latexmk that record their arguments.
 export OPEN_LOG="$TEST_TMP_DIR/open.log" LATEXMK_LOG="$TEST_TMP_DIR/latexmk.log"
 mkdir -p "$TEST_TMP_DIR/bin"
-print -r -- '#!/bin/sh
-printf "[%s]" "$@" >"$OPEN_LOG"' >"$TEST_TMP_DIR/bin/open"
-print -r -- '#!/bin/sh
-printf "[%s]" "$@" >"$LATEXMK_LOG"' >"$TEST_TMP_DIR/bin/latexmk"
-chmod +x "$TEST_TMP_DIR/bin/open" "$TEST_TMP_DIR/bin/latexmk"
+stand_in "$TEST_TMP_DIR/bin/open" <<<'printf "[%s]" "$@" >"$OPEN_LOG"'
+stand_in "$TEST_TMP_DIR/bin/latexmk" <<<'printf "[%s]" "$@" >"$LATEXMK_LOG"'
 export PATH="$TEST_TMP_DIR/bin:$PATH"
 
 print -r -- '\documentclass{article}
@@ -74,8 +71,7 @@ test_zathura_accepts_its_command_line_on_linux() {
   export ZATHURA_LOG="$TEST_TMP_DIR/zathura.log"
   rm -f "$ZATHURA_LOG"
   # Like zathura, this stand-in opens nothing when it is given an option it does not have.
-  cat >"$TEST_TMP_DIR/bin/zathura" <<'SH'
-#!/bin/sh
+  stand_in "$TEST_TMP_DIR/bin/zathura" <<'SH'
 while [ $# -gt 0 ]; do
   case "$1" in
     -[cdpwPflxb] | --synctex-forward | --synctex-pid | --mode) shift 2 ;;
@@ -85,7 +81,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 SH
-  chmod +x "$TEST_TMP_DIR/bin/zathura"
 
   local out="$(nvim_embed_run <<'LUA'
 local child = embed.start({ "vimtex" })
