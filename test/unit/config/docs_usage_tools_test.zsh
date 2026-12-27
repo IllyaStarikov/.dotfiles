@@ -160,7 +160,7 @@ typeset -a PROGRAMS=(
 )
 
 # More of them, without a stand-in: the shell may need the real ones to start.
-typeset -a SYSTEM_PROGRAMS=(chmod cp diff env grep head mkdir printenv rm sort)
+typeset -a SYSTEM_PROGRAMS=(chmod cp diff env grep head mkdir printenv rm sed sort whoami)
 
 # Tools that the projects in the examples of the workflows use, whether or not this repository
 # installs them.
@@ -169,11 +169,20 @@ typeset -a PROJECT_TOOLS=(
   pytest-watch python ruff sphinx-build tsc
 )
 
+# The options of zsh-z, which the shell loads as z
+typeset -a Z_OPTIONS=(--add --help -c -e -h -l -r -t -x -xR)
+
 # Print the names of the commands in a line of shell code.
 commands_in() {
-  local word
+  local word part
+  local -a parts
   local -i first=1
   for word in ${(Z+C+)1}; do
+    # Also those in each $( ) of the word. The text before the first one is not a command.
+    parts=("${(@s:$(:)word}")
+    for part in ${parts[2,-1]}; do
+      commands_in "${part%\)*}"
+    done
     if [[ "$word" == ('|'|'||'|'&&'|';') ]]; then
       first=1
     elif (( first )) && [[ "$word" != [[:alnum:]_]##=* ]]; then
@@ -198,6 +207,12 @@ unknown_commands() {
       whence -w -- "$name" >/dev/null || print -r -- "UNKNOWN $name"
     done
   ' shell ${@:|SYSTEM_PROGRAMS} | sed -n 's/^UNKNOWN //p'
+}
+
+test_commands_in_substitutions_are_found() {
+  local -a names
+  names=($(commands_in 'one "$(two -x | three)" && four --a="$(five) $(six $(seven) | eight)"'))
+  assert_equals "$names" "one two three four five six seven eight"
 }
 
 # Otherwise a page is correct on this machine and wrong on the next.
@@ -249,6 +264,63 @@ test_edit_commands_exist() {
     | sed -nE 's/^\| [^`]*`[^`]+` +\| `([^` ]+)[^`]*` +\|$/\1/p')"})
   assert_greater_than $#commands 4 "the page should list commands"
   assert_empty "$(unknown_commands ${(u)commands})"
+}
+
+# zsh-z prints its usage for any other option, also for a dash alone, and stays in the directory.
+test_z_options_exist() {
+  local line word
+  local -a pages=("$USAGE"/**/*.md)
+  local -i count=0
+  {
+    # The quick references put several commands in one line.
+    code_in bash < <(cat $pages) | awk '{ for (i = split($0, cell, /  +/); i; i--) print cell[i] }'
+    grep -hoE '`z [^`]+`' $pages | tr -d '`'
+  } | grep '^z ' | while IFS= read -r line; do
+    count+=1
+    for word in ${(M)${(Z+C+)line}:#-*}; do
+      (( ${Z_OPTIONS[(Ie)$word]} )) || fail "z has no option $word, as in: $line"
+    done
+  done
+  assert_greater_than $count 5 "the pages should use z"
+}
+
+# The other project has a stash too: the recipe must not apply that one.
+test_switching_projects_restores_the_work() {
+  local plugin="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/plugins/agkozak---zsh-z"
+  if [[ ! -f "$plugin/zsh-z.plugin.zsh" ]]; then
+    skip "zsh-z is not installed"
+    return
+  fi
+  new_sandbox projects
+  local name recipe leave
+  sandbox_env git config --global user.name "Test User"
+  sandbox_env git config --global user.email test@example.com
+  for name in myproject other-project; do
+    mkdir -p "$SANDBOX/$name/src"
+    print old >"$SANDBOX/$name/src/file"
+    sandbox_env git -C "$SANDBOX/$name" init -q
+    sandbox_env git -C "$SANDBOX/$name" add .
+    sandbox_env git -C "$SANDBOX/$name" commit -qm "Add a file"
+    print new >"$SANDBOX/$name/src/file"
+  done
+  sandbox_env git -C "$SANDBOX/other-project" stash -q
+
+  recipe="$(section workflows/daily.md "Between Projects" | code_in bash)"
+  leave="${recipe%%\# Later*}"
+  assert_contains "${recipe#"$leave"}" gstp "the recipe should have a part for later"
+  sandbox_zsh -f -c 'export DOTFILES="$HOME/.dotfiles"
+    source "$DOTFILES/src/zsh/aliases.zsh"
+    source "$1/zsh-z.plugin.zsh"
+    for name in other-project myproject; do
+      cd "$HOME/$name"
+      zshz --add "$PWD"
+    done
+    eval "$2"
+    # The work in the other project
+    cd src
+    eval "$3"' zsh "$plugin" "$leave" "${recipe#"$leave"}" >/dev/null
+  assert_equals "$(<"$SANDBOX/myproject/src/file")" new "the work should be back"
+  assert_equals "$(<"$SANDBOX/other-project/src/file")" old "the other project should be as it was"
 }
 
 # gh prints the help of the group when a command does not exist.

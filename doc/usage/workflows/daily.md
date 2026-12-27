@@ -153,7 +153,7 @@ gst push -m "WIP: feature"
 z other-project
 
 # Later, return and restore
-z -
+z myproject
 gstp
 ```
 
