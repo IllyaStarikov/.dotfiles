@@ -1,121 +1,108 @@
 # Modern Neovim Plugins Guide
 
-This guide covers the modern Neovim plugin replacements and their usage.
+The Lua plugins that took over from older Vim plugins, and the keys that come with them.
 
-## Plugin Migration
+| Old plugin     | Now            | For                                     |
+| -------------- | -------------- | --------------------------------------- |
+| vim-airline    | lualine.nvim   | Statusline                              |
+| tagbar         | aerial.nvim    | Outline of the symbols in a file        |
+| vim-commentary | Comment.nvim   | Commenting code                         |
+| vim-surround   | mini.surround  | Quotes, brackets and tags around text   |
+| vim-easy-align | mini.align     | Lining up text in columns               |
+| targets.vim    | mini.ai        | More text objects                       |
+| vim-gitgutter  | gitsigns.nvim  | Changed lines, and staging them by hunk |
+| vim-grepper    | telescope.nvim | Searching the project                   |
 
-### Replaced Plugins
+Their settings are in `src/neovim/plugins.lua`, or in a file of their own next to it. The keys of
+Telescope and Gitsigns are in [KEYMAPS.md](../../../src/neovim/keymaps/KEYMAPS.md).
 
-| Old Plugin     | New Plugin      | Reason                                     |
-| -------------- | --------------- | ------------------------------------------ |
-| vim-airline    | mini.statusline | Lua-based, faster, lighter                 |
-| tagbar         | aerial.nvim     | LSP/TreeSitter support, better integration |
-| vim-commentary | Comment.nvim    | Smart context-aware commenting             |
-| vim-surround   | mini.surround   | Part of mini.nvim ecosystem                |
-| vim-easy-align | mini.align      | Simpler, more efficient                    |
-| targets.vim    | mini.ai         | Better TreeSitter integration              |
-| vim-gitgutter  | gitsigns.nvim   | Already installed, more features           |
-| vim-grepper    | Telescope grep  | Built-in, more powerful                    |
+## mini.nvim
 
-## Mini.nvim Suite
-
-Mini.nvim provides a collection of independent Lua modules for Neovim.
-
-### mini.statusline
-
-A minimal and fast statusline.
-
-- Automatically configured
-- Shows mode, file info, cursor position
-- Git branch integration
-- LSP status
+A collection of independent modules. Four are in use: the three below, and mini.pairs, which closes
+brackets and quotes as you type.
 
 ### mini.surround
 
-| Key                | Action             | Description                   |
-| ------------------ | ------------------ | ----------------------------- |
-| `ys{motion}{char}` | Add surrounding    | Add surrounding characters    |
-| `ds{char}`         | Delete surrounding | Delete surrounding characters |
-| `cs{old}{new}`     | Change surrounding | Change surrounding characters |
+| Key                | Action                                         |
+| ------------------ | ---------------------------------------------- |
+| `ys{motion}{char}` | Add a pair around the text of a motion         |
+| `yss{char}`        | Add a pair around the line                     |
+| `S{char}`          | Add a pair around the selection in Visual mode |
+| `ds{char}`         | Delete the pair                                |
+| `cs{old}{new}`     | Replace the pair                               |
 
-Examples:
+| You type | Before      | After         |
+| -------- | ----------- | ------------- |
+| `ysiw"`  | `word`      | `"word"`      |
+| `yss)`   | `two words` | `(two words)` |
+| `viwS]`  | `word`      | `[word]`      |
+| `ds'`    | `'word'`    | `word`        |
+| `cs"'`   | `"word"`    | `'word'`      |
 
-- `ysiw"` - Surround word with quotes
-- `ds'` - Delete surrounding single quotes
-- `cs"'` - Change double quotes to single quotes
+An opening bracket also puts spaces inside the pair. `t` is an HTML tag and `f` a function call:
+Neovim asks for the name when you add one.
 
 ### mini.align
 
-| Key  | Action             | Description                  |
-| ---- | ------------------ | ---------------------------- |
-| `ga` | Align              | Start interactive alignment  |
-| `gA` | Align with preview | Start alignment with preview |
+| Key  | Action                      |
+| ---- | --------------------------- |
+| `ga` | Align a motion or selection |
+| `gA` | Align with a preview        |
 
-Usage:
-
-1. Select text in visual mode
-2. Press `ga`
-3. Enter delimiter (e.g., `=`, `:`, `|`)
+After the motion, press the character to align at: `gaip=` lines up the equal signs of a paragraph.
 
 ### mini.ai
 
-Enhanced text objects with TreeSitter support.
+More text objects, for use after `i` (inside) or `a` (around). When the cursor is not on one, the
+next one is taken.
 
-| Text Object | Description                           |
-| ----------- | ------------------------------------- |
-| `if`/`af`   | Function (inner/around)               |
-| `ic`/`ac`   | Class (inner/around)                  |
-| `io`/`ao`   | Block/conditional/loop (inner/around) |
+| You type      | Before        | After          | Text object       |
+| ------------- | ------------- | -------------- | ----------------- |
+| `diq`         | `x = "word"`  | `x = ""`       | `q`: any quote    |
+| `dib`         | `x = [1, 2]`  | `x = []`       | `b`: any bracket  |
+| `cianew<Esc>` | `call(a, b)`  | `call(new, b)` | `a`: argument     |
+| `dinq`        | `"one" "two"` | `"one" ""`     | `n`: the next one |
 
-Plus all standard text objects with improvements.
+The objects for a function (`if`, `af`), a class (`ic`, `ac`) and a block, condition or loop (`io`,
+`ao`) end in an error. They need Treesitter queries named `textobjects`, which no installed plugin
+has.
 
 ## Aerial.nvim
 
-Modern code outline window using LSP and TreeSitter.
+The outline of the symbols in a file, from Treesitter or the language server.
 
-| Key          | Action            | Description              |
-| ------------ | ----------------- | ------------------------ |
-| `<leader>T`  | Toggle Aerial     | Open/close code outline  |
-| `<leader>at` | Toggle Aerial     | Alternative binding      |
-| `<leader>an` | Aerial navigation | Toggle navigation window |
+| Key          | Action                                   |
+| ------------ | ---------------------------------------- |
+| `<leader>oa` | Open or close the outline (Aerial)       |
+| `<leader>oA` | Open or close the navigator, in a window |
 
-Inside Aerial window:
+| In the outline   | Action                                           |
+| ---------------- | ------------------------------------------------ |
+| `<CR>`           | Jump to the symbol                               |
+| `p`              | Scroll to the symbol and stay in the outline     |
+| `<C-j>`, `<C-k>` | Go down or up one line and scroll to that symbol |
+| `{`, `}`         | Jump to the previous or next symbol              |
+| `o`              | Toggle the symbol open or closed                 |
+| `O`              | Toggle it recursively, with everything inside    |
+| `q`              | Close the outline                                |
+| `?`              | Show the other keys                              |
 
-- `<CR>` - Jump to symbol
-- `p` - Preview (scroll to symbol without jumping)
-- `q` - Close
-- `o`/`O` - Toggle fold / Toggle all folds
-- `{`/`}` - Previous/next symbol
+The keys to jump between symbols without the outline are in the Code section of KEYMAPS.md.
 
 ## Comment.nvim
 
-Smart commenting with context awareness.
+| Key          | Action                                         |
+| ------------ | ---------------------------------------------- |
+| `gcc`        | Toggle the comment on the current line         |
+| `gbc`        | Toggle a block comment around the current line |
+| `gc{motion}` | Toggle linewise comments, also in Visual mode  |
+| `gb{motion}` | Toggle block comments, also in Visual mode     |
+| `gco`, `gcO` | Insert a comment below or above                |
+| `gcA`        | Insert a comment at the end of the line        |
 
-| Mode   | Key          | Action                             |
-| ------ | ------------ | ---------------------------------- |
-| Normal | `gcc`        | Toggle line comment                |
-| Normal | `gbc`        | Toggle block comment               |
-| Normal | `gc{motion}` | Toggle comment over motion         |
-| Visual | `gc`         | Toggle comment for selection       |
-| Visual | `gb`         | Toggle block comment for selection |
+| You type      | Before    | After            |
+| ------------- | --------- | ---------------- |
+| `gcc`         | `local x` | `-- local x`     |
+| `gcAwhy<Esc>` | `local x` | `local x -- why` |
 
-Examples:
-
-- `gcc` - Comment current line
-- `gc3j` - Comment current line and 3 lines below
-- `gcip` - Comment inside paragraph
-
-## Tips
-
-1. **Statusline**: mini.statusline is automatically themed based on your colorscheme
-2. **Text Objects**: mini.ai provides smarter text objects that understand code structure
-3. **Aerial**: Use `<C-j>`/`<C-k>` for quick navigation in the outline
-4. **Comments**: Comment.nvim detects filetype and uses appropriate comment style
-
-## Performance Benefits
-
-- All plugins are written in Lua (faster startup)
-- Better integration with Neovim's built-in features
-- Reduced memory footprint
-- Modern async operations
-- TreeSitter and LSP aware
+`gc3j` comments the current line and the three below it, and `gcip` the paragraph.

@@ -16,7 +16,7 @@ setopt extended_glob
 
 export GUIDES="$DOTFILES_DIR/doc/guides/editor"
 # The pages that these tests cover
-pages=(blink.md codecompanion.md cortex.md)
+pages=(blink.md codecompanion.md cortex.md modern_plugins_guide.md neovim-config.md snacks.md)
 
 plugin_data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
 # The shims of pyenv look for their installation in HOME.
@@ -87,13 +87,15 @@ vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
 vim.loader.enable = nothing
 for name, module in pairs({
-  ["mason"] = { setup = nothing },
+  -- The real commands, such as :Mason, which only look for packages when they are used
+  ["mason"] = { setup = function() require("mason.api.command") end },
   ["mason-lspconfig"] = { setup = nothing },
   ["mason-registry"] = {
     refresh = nothing,
     on = nothing,
     sources = { append = nothing },
     get_installed_package_names = function() return {} end,
+    get_all_package_names = function() return {} end,
     has_package = function() return false end,
   },
 }) do
@@ -119,25 +121,73 @@ local function read(page)
   return vim.fn.readfile(vim.env.GUIDES .. "/" .. page)
 end
 
--- The body of the table whose first column has this title: a list of rows, and the text of their
+-- The body of the tables whose first column has this title: a list of rows, and the text of their
 -- cells without backquotes
 local function rows_of(page, title)
-  local rows
+  local rows, wanted = {}, false
   for _, line in ipairs(read(page)) do
     local cells = line:gsub("`", ""):match("^|(.*)|$")
     local row = cells and vim.tbl_map(vim.trim, vim.split(cells, "|"))
-    if row and row[1] == title then
-      rows = {}
-    elseif rows and not row then
-      break
-    elseif rows and not row[1]:match("^%-+$") then
+    if not row then
+      wanted = false
+    elseif row[1] == title then
+      wanted = true
+    elseif wanted and not row[1]:match("^%-+$") then
       table.insert(rows, row)
     end
   end
-  if not rows then
+  if #rows == 0 then
     say(page, "has no table that starts with", title)
   end
-  return rows or {}
+  return rows
+end
+
+-- One spelling for each key: "<leader>e" and " e" are "<Space>e"
+local function name_of(key)
+  key = vim.api.nvim_replace_termcodes(key:gsub("<leader>", "<Space>"), true, true, true)
+  return vim.fn.keytrans(key)
+end
+
+-- The words of a text as a set, in lower case and without a plural s
+local function words_of(text)
+  local words = {}
+  for word in text:lower():gmatch("%a+") do
+    words[word:gsub("s$", "") .. ""] = true
+  end
+  return words
+end
+
+-- Check that each key in the tables with this title exists, and that the text next to it is about
+-- that key: it has words in common with the key's description, and not more with the one of another
+-- key in these tables. descriptions: name of a key -> what it does
+local function compare_meanings(page, title, descriptions)
+  local documented = {}
+  for _, row in ipairs(rows_of(page, title)) do
+    for key in vim.gsplit(row[1], ", ", { plain = true }) do
+      -- What {motion} and the like stand for is typed after the key.
+      key = name_of((key:gsub("{%a.*", "")))
+      if descriptions[key] then
+        documented[key] = words_of(row[2])
+      else
+        say(page, "lists", key .. ", which does not exist")
+      end
+    end
+  end
+  local function common(words, key)
+    return vim.iter(pairs(words_of(descriptions[key]))):fold(0, function(count, word)
+      return count + (words[word] and 1 or 0)
+    end)
+  end
+  for key, words in vim.spairs(documented) do
+    local best = key
+    for other in vim.spairs(documented) do
+      best = common(words, other) > common(words, best) and other or best
+    end
+    if best ~= key or common(words, key) == 0 then
+      say(page, "is wrong about", key .. ", which is:", descriptions[key])
+    end
+  end
+  return documented
 end
 
 local checks = {}
@@ -151,8 +201,7 @@ function checks.typed(pages)
     end
   end
   local function is_mapped(key)
-    key = vim.api.nvim_replace_termcodes(key:gsub("<leader>", "<Space>"), true, true, true)
-    key = vim.fn.keytrans(key)
+    key = name_of(key)
     for lhs in pairs(live) do
       if vim.startswith(lhs, key) then
         return true
@@ -167,12 +216,20 @@ function checks.typed(pages)
       local codes = { line:match("^:.*") }
       vim.list_extend(codes, vim.iter(line:gmatch("`([^`]+)`")):totable())
       for _, code in ipairs(codes) do
-        local command, key = code:match("^:(%a+)"), code:match("^<leader>%S+")
+        local command, argument = code:match("^:(%a+)%s*([%w._-]*)")
+        local key = code:match("^<leader>%S+")
         checked = checked + ((command or key) and 1 or 0)
         -- Commands and keys that only macOS has say so on the same line.
         if mac or not line:find("macOS", 1, true) then
           if command and vim.fn.exists(":" .. command) ~= 2 then
             say(page, "mentions :" .. command .. ", which does not exist")
+          elseif command and argument ~= "" and command ~= "checkhealth" then
+            -- :checkhealth completes only plugins that are loaded.
+            local any = vim.fn.getcompletion(command .. " ", "cmdline")
+            local same = vim.fn.getcompletion(command .. " " .. argument, "cmdline")
+            if #any > 0 and not vim.list_contains(same, argument) then
+              say(page, "mentions", code .. ", but", argument, "is not an argument of it")
+            end
           end
           if key and not is_mapped(key) then
             say(page, "mentions", key .. ", which is not mapped")
@@ -269,6 +326,130 @@ function checks.assistant()
   end
 end
 
+function checks.meanings()
+  -- Snacks maps some of its keys only when there is a screen.
+  vim.api.nvim_exec_autocmds("UIEnter", {})
+  local mapped = {}
+  for _, mode in ipairs({ "n", "x" }) do
+    for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
+      local key = vim.fn.keytrans(map.lhsraw)
+      mapped[key] = (mapped[key] or "") .. " " .. (map.desc or "")
+    end
+  end
+  compare_meanings("snacks.md", "Key", mapped)
+  compare_meanings("modern_plugins_guide.md", "Key", mapped)
+
+  -- The names of the actions say what they do, apart from these.
+  local clearer = { confirm = "open", explorer_del = "delete", tcd = "change the directory" }
+  local in_explorer = {}
+  for key, action in pairs(Snacks.picker.config.get({ source = "explorer" }).win.list.keys) do
+    action = type(action) == "table" and action[1] or action
+    if type(action) == "string" then
+      action = (clearer[action] or action):gsub("prev$", "previous"):gsub("_", " ")
+      in_explorer[name_of(key)] = action
+    end
+  end
+  compare_meanings("snacks.md", "In the explorer", in_explorer)
+
+  local on_dashboard = {}
+  for _, item in ipairs(Snacks.config.dashboard.preset.keys) do
+    on_dashboard[item.key] = item.desc
+  end
+  local documented = compare_meanings("snacks.md", "On the dashboard", on_dashboard)
+  for key, description in vim.spairs(on_dashboard) do
+    if not documented[key] then
+      say("snacks.md does not list", key, "of the dashboard:", description)
+    end
+  end
+
+  require("aerial").sync_load()
+  local in_outline = {}
+  for key, action in pairs(require("aerial.config").keymaps) do
+    in_outline[name_of(key)] = require("aerial.actions")[action:match("%.(.*)")].desc
+  end
+  compare_meanings("modern_plugins_guide.md", "In the outline", in_outline)
+end
+
+-- Types the examples and compares the result
+function checks.examples()
+  local page = "modern_plugins_guide.md"
+  vim.cmd("edit example.lua")
+  for _, row in ipairs(rows_of(page, "You type")) do
+    local keys, before, after = unpack(row)
+    vim.api.nvim_buf_set_lines(0, 0, -1, true, { before })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_feedkeys(vim.keycode(keys), "mx", false)
+    local result = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, true), "\n")
+    if result ~= after then
+      say(page, "says that", keys, "turns", before, "into", after .. ", not", result)
+    end
+  end
+
+  -- The page says that these need queries which are not installed.
+  local text = table.concat(read(page), "\n")
+  vim.api.nvim_buf_set_lines(0, 0, -1, true, { "local function f()", "  return 1", "end" })
+  for _, object in ipairs({ "if", "af", "ic", "ac", "io", "ao" }) do
+    local works = pcall(MiniAi.find_textobject, object:sub(1, 1), object:sub(2))
+    local listed = text:find("`" .. object .. "`", 1, true) ~= nil
+    if works == listed then
+      say(page, works and "says that" or "does not say that", object, "does not work")
+    end
+  end
+end
+
+function checks.structure()
+  local page = "neovim-config.md"
+  local listed, exists = {}, {}
+  for _, line in ipairs(read(page)) do
+    local name = line:match("^%S+── (%S+)")
+    if name then
+      listed[name:gsub("/$", "") .. ""] = true
+    end
+  end
+  for name in vim.fs.dir(vim.fn.stdpath("config")) do
+    exists[name] = true
+    if not listed[name] then
+      say(page, "does not list", name)
+    end
+  end
+  for name in vim.spairs(listed) do
+    if not exists[name] then
+      say(page, "lists", name .. ", which does not exist")
+    end
+  end
+
+  for _, row in ipairs(rows_of(page, "Option")) do
+    local option, value, file = unpack(row)
+    local state = vim.fn.execute("verbose set " .. option .. "?")
+    local actual = vim.api.nvim_get_option_value(option, {})
+    if type(actual) == "boolean" then
+      actual = actual and "on" or "off"
+    end
+    if value ~= tostring(actual) then
+      say(page, "says that", option, "is", value .. ", not", tostring(actual))
+    end
+    if not state:find("/" .. file .. " line", 1, true) then
+      say(page, "says that", file, "sets", option .. ":", vim.trim(state))
+    end
+  end
+
+  local commands = {}
+  for name, command in pairs(vim.api.nvim_get_commands({})) do
+    -- Neovim 0.12 has the description of a Lua command in "definition".
+    commands[":" .. name] = command.desc or command.definition
+  end
+  compare_meanings(page, "Command", commands)
+
+  local plugins = require("lazy.core.config").plugins
+  for _, row in ipairs(rows_of(page, "For")) do
+    for name in vim.gsplit(row[2], ", ", { plain = true }) do
+      if not plugins[name] then
+        say(page, "lists the plugin", name .. ", which is not in plugins.lua")
+      end
+    end
+  end
+end
+
 local ok, err = xpcall(function()
   vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
   checks[vim.env.CHECK](vim.env.PAGES)
@@ -305,13 +486,14 @@ compare_in_neovim() {
   mkdir -p "$sandbox/$1/dotfiles"
   ln -s "$DOTFILES_DIR/src" "$sandbox/$1/dotfiles/src"
 
+  # With -V1, :verbose set names the Lua file that set an option.
   output="$(
     cd "$sandbox/files" || exit 1
     unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON MACHINE_TYPE HOSTNAME
     export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache"
     export XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state"
     DOTFILES="$sandbox/$1/dotfiles" CI=true CHECK="$1" PAGES="$pages" REPORT="$sandbox/$1/report" \
-      timeout 90 nvim --headless -i NONE --cmd "luafile $sandbox/before.lua" \
+      timeout 90 nvim -V1 --headless -i NONE --cmd "luafile $sandbox/before.lua" \
       -c "luafile $sandbox/compare.lua" 2>&1 </dev/null
   )"
   [[ -f "$sandbox/$1/report" ]] || { fail "the comparison did not finish: $output"; return 1; }
@@ -320,6 +502,18 @@ compare_in_neovim() {
 
 test_commands_and_keys_exist() {
   compare_in_neovim typed
+}
+
+test_keys_do_what_the_pages_say() {
+  compare_in_neovim meanings
+}
+
+test_editing_examples_give_the_result_they_show() {
+  compare_in_neovim examples
+}
+
+test_structure_page_matches_the_configuration() {
+  compare_in_neovim structure
 }
 
 test_completion_page_matches_the_configuration() {
