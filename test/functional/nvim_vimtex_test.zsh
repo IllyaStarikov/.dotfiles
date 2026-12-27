@@ -70,6 +70,44 @@ LUA
   assert_equals "$out" "" && assert_equals "$(<"$OPEN_LOG")" "[-a][Preview][/x/a b.pdf]"
 }
 
+test_zathura_accepts_its_command_line_on_linux() {
+  export ZATHURA_LOG="$TEST_TMP_DIR/zathura.log"
+  rm -f "$ZATHURA_LOG"
+  # Like zathura, this stand-in opens nothing when it is given an option it does not have.
+  cat >"$TEST_TMP_DIR/bin/zathura" <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -[cdpwPflxb] | --synctex-forward | --synctex-pid | --mode) shift 2 ;;
+    --fork) shift ;;
+    -*) echo "unknown option $1" >"$ZATHURA_LOG"; exit 1 ;;
+    *) echo "opened $1" >"$ZATHURA_LOG"; exit ;;
+  esac
+done
+SH
+  chmod +x "$TEST_TMP_DIR/bin/zathura"
+
+  local out="$(nvim_embed_run <<'LUA'
+local child = embed.start({ "vimtex" })
+child.lua([[
+  local has = vim.fn.has
+  vim.fn.has = function(feature)
+    return feature == "mac" and 0 or has(feature)
+  end
+  require("plugins.vimtex").setup()
+  vim.cmd.edit(...)
+]], os.getenv("TEST_TMP_DIR") .. "/one.tex")
+child.report("viewer", "vim.g.vimtex_view_method", "zathura")
+-- VimTeX passes the path relative to the current directory.
+child.lua([[vim.cmd("call b:vimtex.viewer._start(getcwd() .. '/a b.pdf')")]])
+child.wait_for([[vim.fn.getfsize(vim.env.ZATHURA_LOG) > 0]])
+LUA
+)"
+  rm "$TEST_TMP_DIR/bin/zathura"
+  assert_equals "$out" "viewer=zathura" &&
+    assert_equals "$(<"$ZATHURA_LOG")" "opened a b.pdf"
+}
+
 test_every_buffer_gets_vimtex_syntax_and_conceal() {
   local out="$({
     mac_with "{}"

@@ -74,7 +74,6 @@ function M.setup()
     elseif vim.fn.has("unix") == 1 then
       if vim.fn.executable("zathura") == 1 then
         vim.g.vimtex_view_method = "zathura"
-        vim.g.vimtex_view_zathura_options = "-reuse-instance"
       elseif vim.fn.executable("evince") == 1 then
         vim.g.vimtex_view_method = "general"
         vim.g.vimtex_view_general_viewer = "evince"
