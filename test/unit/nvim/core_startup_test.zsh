@@ -297,8 +297,13 @@ test_an_empty_colorscheme_is_generated_again() {
   add_madeup_theme || return $?
   : >"$colors_dir/madeup_one.lua" # newer than the files it is made from
   nvim_sandbox_config <<'LUA'
+local said = {}
+vim.notify = function(message)
+  table.insert(said, message)
+end
 vim.cmd("Theme madeup_one")
 assert(vim.g.colors_name == "madeup_one", "loaded: " .. tostring(vim.g.colors_name))
+assert(vim.deep_equal(said, { "Theme: madeup_one" }), vim.inspect(said))
 LUA
 }
 
@@ -316,7 +321,55 @@ assert(vim.g.colors_name == "madeup_one", "loaded: " .. tostring(vim.g.colors_na
 LUA
 }
 
+# At startup and for :ReloadTheme, which take the theme from the theme file.
+test_a_theme_that_cannot_be_generated_is_reported_with_the_reason() {
+  add_madeup_theme || return $?
+  # What the generator needs to start, and no jq, as on a machine that has just been set up.
+  local bin="$NVIM_SANDBOX/no-jq" tool
+  mkdir -p "$bin"
+  for tool in zsh basename; do
+    ln -sf "$(whence -p "$tool")" "$bin/$tool"
+  done
+  nvim_sandbox_config <<'LUA'
+local said = {}
+vim.notify = function(message, level)
+  table.insert(said, { message, level })
+end
+vim.env.PATH = vim.env.NVIM_SANDBOX .. "/no-jq"
+local ui = require("ui")
+vim.fn.writefile({ 'export MACOS_THEME="madeup_one"' }, ui.theme_file)
+ui.setup_theme()
+assert(#said == 1, vim.inspect(said))
+local message, level = unpack(said[1])
+assert(message:find("madeup_one: [^\n]*jq is required"), message)
+assert(level == vim.log.levels.WARN, "level " .. tostring(level))
+assert(vim.g.colors_name == "tokyonight_moon", "loaded: " .. tostring(vim.g.colors_name))
+LUA
+}
+
+test_broken_colors_are_reported_and_the_last_good_colorscheme_stays() {
+  add_madeup_theme || return $?
+  local colorscheme="$colors_dir/madeup_one.lua"
+  print "vim.cmd('highlight clear'); vim.g.colors_name = 'madeup_one'" >"$colorscheme"
+  touch -t 202001010000 "$colorscheme"
+  print '{ not json' >"$NVIM_SANDBOX/dotfiles/src/theme/madeup/one/colors.json"
+  nvim_sandbox_config <<'LUA'
+local said = {}
+vim.notify = function(message, level)
+  table.insert(said, { message, level })
+end
+vim.cmd("Theme madeup_one")
+assert(#said == 2 and said[2][1] == "Theme: madeup_one", vim.inspect(said))
+local message, level = unpack(said[1])
+assert(message:find("madeup/one/colors.json", 1, true), "it does not name the file: " .. message)
+assert(message:find("parse error", 1, true), "it does not say what is wrong: " .. message)
+assert(level == vim.log.levels.WARN, "level " .. tostring(level))
+assert(vim.g.colors_name == "madeup_one", "loaded: " .. tostring(vim.g.colors_name))
+LUA
+}
+
 test_an_empty_colorscheme_that_cannot_be_generated_is_not_used() {
+  add_madeup_theme || return $? # for the generator, which fails for a theme it does not know
   : >"$colors_dir/nosuchfamily_one.lua"
   nvim_sandbox_config <<'LUA'
 local said = {}

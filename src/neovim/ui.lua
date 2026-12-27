@@ -222,7 +222,8 @@ local function local_colorscheme_stale(name)
 end
 
 --- Ensure a colorscheme exists in the cache, generating it on demand if
---- missing or stale. Returns true if the file is available after this call.
+--- missing or stale. Returns true if the file is available after this call,
+--- which can be the stale one: a warning says why there is no new one.
 --- @param name string Colorscheme name (family_variant format)
 --- @return boolean
 local function ensure_colorscheme(name)
@@ -234,11 +235,20 @@ local function ensure_colorscheme(name)
   if not family then
     return false
   end
-  local script = vim.g.dotfiles .. "/src/theme/generate-theme.sh"
+  local theme_root = vim.g.dotfiles .. "/src/theme"
+  local script = theme_root .. "/generate-theme.sh"
   if vim.fn.executable(script) == 0 then
     return false
   end
-  vim.fn.system({ script, family, variant, "neovim" })
+  local output = vim.fn.system({ script, family, variant, "neovim" })
+  -- Without colors.json there is no theme of this name, which is for the caller to report.
+  local colors = theme_root .. "/" .. family .. "/" .. variant .. "/colors.json"
+  if vim.v.shell_error ~= 0 and vim.fn.filereadable(colors) == 1 then
+    vim.notify(
+      "Could not generate the colorscheme " .. name .. ": " .. vim.trim(output),
+      vim.log.levels.WARN
+    )
+  end
   return M.local_colorscheme_exists(name)
 end
 

@@ -167,7 +167,8 @@ Silent, robust formatting integrated with the repo-wide `fixy` formatter:
 **Completion not working**: Check `:lua =vim.lsp.get_clients()`
 
 **Theme issues**: `:ReloadTheme` applies the theme that the `theme` command wrote to
-`~/.config/theme/current-theme.sh`; running instances follow that file by themselves
+`~/.config/theme/current-theme.sh`; running instances follow that file by themselves. A warning
+says why a colorscheme could not be generated, such as a missing `jq` or a broken `colors.json`
 
 **Treesitter issues**: `:checkhealth nvim-treesitter`; `:TSReset` resets the
 current buffer; `:TSLog` shows installer logs
