@@ -1,5 +1,5 @@
 --
--- JavaScript/TypeScript snippets - Modern, concise templates
+-- JavaScript snippets, also offered in JSX, TypeScript and TSX
 --
 
 local ls = require("luasnip")
@@ -455,27 +455,6 @@ return {
     t("}"),
     i(3),
     t("`"),
-  }),
-
-  -- TypeScript interface
-  s("int", {
-    t("interface "),
-    i(1, "Name"),
-    t(" {"),
-    t({ "", "" }),
-    t({ "  " }),
-    i(2, "property: type"),
-    t({ "", "" }),
-    t({ "}" }),
-    i(0),
-  }),
-
-  -- TypeScript type
-  s("type", {
-    t("type "),
-    i(1, "Name"),
-    t(" = "),
-    i(2, "string"),
   }),
 
   -- Custom hook

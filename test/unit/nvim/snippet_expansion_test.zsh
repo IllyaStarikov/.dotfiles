@@ -226,6 +226,67 @@ LUA
 }
 
 # ============================================================================
+# TypeScript
+# ============================================================================
+
+test_typescript_declarations_expand() {
+  run_case <<'LUA'
+local H = ...
+for _, ft in ipairs({ "typescript", "typescriptreact" }) do
+  local interface = { "interface Name {", "  property: type", "}" }
+  H.eq(H.expand(ft, "", "int"), interface, ft .. " int")
+  H.eq(H.expand(ft, "", "type"), { "type Name = string" }, ft .. " type")
+end
+LUA
+}
+
+test_typescript_declarations_are_offered_only_in_typescript() {
+  mkdir -p "$XDG_CONFIG_HOME"
+  ln -sfn "${SNIPPETS_DIR:h}" "$XDG_CONFIG_HOME/nvim"
+  run_case <<'LUA'
+local H = ...
+-- Load the snippets again the way the configuration does, with its related filetypes. LuaSnip's
+-- plugin file loads them when a buffer gets its filetype.
+H.ls.cleanup()
+vim.cmd.runtime("plugin/luasnip.lua")
+package.path = package.path .. ";" .. vim.fs.dirname(H.dir) .. "/?.lua"
+require("plugins.snippets").setup()
+for ft, expected in vim.spairs({
+  javascript = { fn = 1 },
+  javascriptreact = { fn = 1 },
+  typescript = { fn = 1, int = 1, type = 1 },
+  typescriptreact = { fn = 1, int = 1, type = 1 },
+}) do
+  H.type(ft, "", "")
+  local count = {}
+  for _, source in ipairs(H.ls.get_snippet_filetypes()) do
+    for _, snip in ipairs(H.ls.get_snippets(source)) do
+      if vim.list_contains({ "fn", "int", "type" }, snip.trigger) then
+        count[snip.trigger] = (count[snip.trigger] or 0) + 1
+      end
+    end
+  end
+  H.eq(count, expected, ft)
+end
+LUA
+}
+
+test_saving_the_typescript_file_updates_tsx() {
+  cp -R "$SNIPPETS_DIR" "$SANDBOX/edited_snippets"
+  run_case <<'LUA'
+local H = ...
+local dir = vim.fs.dirname(vim.env.HOME) .. "/edited_snippets"
+H.ls.cleanup()
+require("luasnip.loaders.from_lua").load({ paths = { dir } })
+H.eq(H.expand("typescriptreact", "", "type"), { "type Name = string" }, "before")
+vim.cmd.edit(dir .. "/typescript.lua")
+vim.cmd([[%s/"string"/"unknown"/]])
+vim.cmd.write()
+H.eq(H.expand("typescriptreact", "", "type"), { "type Name = unknown" }, "after")
+LUA
+}
+
+# ============================================================================
 # C and C++
 # ============================================================================
 
