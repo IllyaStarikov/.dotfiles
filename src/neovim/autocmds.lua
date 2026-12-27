@@ -477,20 +477,19 @@ autocmd("FileType", {
       vim.cmd("setlocal guifont=JetBrainsMono\\ Nerd\\ Font:h14")
     end
 
-    -- Improved navigation for wrapped lines. j/k stay count-aware so that
-    -- 5j under relativenumber still moves 5 file lines, not display lines.
-    local buf_opts = { buffer = true, noremap = true, silent = true }
-    local expr_opts = { buffer = true, noremap = true, silent = true, expr = true }
+    -- Move by screen lines in Visual mode too, under the same conditions as the
+    -- Normal mode maps in keymaps/core.lua: not with a count, so that 5j under
+    -- relativenumber moves 5 file lines, and 0 and $ only while 'wrap' is on.
     -- "x", not "v": "v" includes Select mode, where typed text must replace a
     -- snippet placeholder instead of moving the cursor.
-    vim.keymap.set({ "n", "x" }, "j", "v:count == 0 ? 'gj' : 'j'", expr_opts)
-    vim.keymap.set({ "n", "x" }, "k", "v:count == 0 ? 'gk' : 'k'", expr_opts)
-    vim.keymap.set("n", "0", "g0", buf_opts)
-    vim.keymap.set("n", "$", "g$", buf_opts)
+    local expr_opts = { buffer = true, silent = true, expr = true }
+    vim.keymap.set("x", "j", "v:count == 0 ? 'gj' : 'j'", expr_opts)
+    vim.keymap.set("x", "k", "v:count == 0 ? 'gk' : 'k'", expr_opts)
     -- A block needs the real line ends: only $ makes <C-v>...$A append to each
     -- line, g$ stops at one screen column and pads shorter lines.
-    vim.keymap.set("x", "0", "mode() ==# \"\\<C-v>\" ? '0' : 'g0'", expr_opts)
-    vim.keymap.set("x", "$", "mode() ==# \"\\<C-v>\" ? '$' : 'g$'", expr_opts)
+    local by_row = '&wrap && mode() !=# "\\<C-v>"'
+    vim.keymap.set("x", "0", by_row .. " ? 'g0' : '0'", expr_opts)
+    vim.keymap.set("x", "$", "v:count == 0 && " .. by_row .. " ? 'g$' : '$'", expr_opts)
 
     -- Undo breakpoints at sentence punctuation, so u after a long paragraph
     -- doesn't nuke the whole thing.
@@ -590,7 +589,6 @@ autocmd("FileChangedShellPost", {
     end
 
     local should_notify = vim.bo[buf].buftype == "" -- Only notify for normal file buffers
-      and not vim.g._fixy_formatting
       and not vim.b[buf]._fixy_formatting
       and not vim.startswith(vim.bo[buf].filetype, "snacks_")
 

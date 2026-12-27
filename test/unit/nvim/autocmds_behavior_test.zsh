@@ -1,9 +1,9 @@
 #!/usr/bin/env zsh
 # Behavior of the autocommands in src/neovim/autocmds.lua.
 #
-# Each case starts Neovim with only core/ and autocmds.lua loaded (no plugins, no
-# user config), triggers real events on files in a temp dir and compares the state
-# that results. It needs no network, no synced plugins and no real HOME.
+# Each case starts Neovim with only core/, keymaps/core.lua and autocmds.lua loaded (no
+# plugins, no user config), triggers real events on files in a temp dir and compares the
+# state that results. It needs no network, no synced plugins and no real HOME.
 
 export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
@@ -36,6 +36,7 @@ vim.notify = function(msg)
 end
 
 require("core")
+require("keymaps.core")
 dofile(src .. "/autocmds.lua")
 
 function write(name, lines)
@@ -157,6 +158,18 @@ vim.cmd("silent! checktime")
 return text(one) .. " notices=" .. #notices
 LUA
   assert_equals "$REPLY" "formatted on disk notices=0"
+}
+
+test_reload_notice_is_silenced_only_by_the_flag_of_that_buffer() {
+  probe <<'LUA'
+split_files()
+vim.b._fixy_formatting = true -- two.txt, the current buffer
+vim.g._fixy_formatting = true
+write("one.txt", "changed on disk")
+vim.cmd("silent! checktime")
+return table.concat(notices, "+")
+LUA
+  assert_equals "$REPLY" "Reloaded one.txt"
 }
 
 # --- Settings that must stay in their buffer ----------------------------------
@@ -673,6 +686,38 @@ end
 return table.concat(seen, " ")
 LUA
   assert_equals "$REPLY" "row row row start start next"
+}
+
+test_markdown_line_keys_reach_the_real_line_ends_without_wrap() {
+  probe <<'LUA'
+vim.o.columns = 60
+edit("a.md", { ("x"):rep(200), ("y"):rep(200) })
+vim.wo.wrap = false
+local seen = {}
+-- $0 scrolls the window sideways first, so the first visible column is not the first one.
+for _, keys in ipairs({ "$", "$0", "v$<Esc>", "$v0<Esc>" }) do
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  feed(keys)
+  table.insert(seen, vim.fn.col("."))
+end
+return table.concat(seen, " ")
+LUA
+  assert_equals "$REPLY" "200 1 200 1"
+}
+
+test_markdown_line_end_key_with_a_count_moves_by_file_lines() {
+  probe <<'LUA'
+vim.o.columns = 60
+edit("a.md", { ("x"):rep(200), ("y"):rep(200) })
+local seen = {}
+for _, keys in ipairs({ "2$", "v2$<Esc>" }) do
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  feed(keys)
+  table.insert(seen, vim.fn.line(".") .. ":" .. vim.fn.col("."))
+end
+return table.concat(seen, " ")
+LUA
+  assert_equals "$REPLY" "2:200 2:200"
 }
 
 # --- Quickfix and location list windows ---------------------------------------
