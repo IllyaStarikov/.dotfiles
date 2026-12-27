@@ -6,6 +6,9 @@
 local map = vim.keymap.set
 local opts = { noremap = true, silent = true }
 
+-- Visual maps use mode "x", not "v": "v" also covers Select mode, where typed text has to
+-- replace a snippet placeholder.
+
 -- Ensure VIMRUNTIME is properly set for health checks
 if not vim.env.VIMRUNTIME or vim.env.VIMRUNTIME == "" then
   local runtime_path = vim.fn.fnamemodify(vim.v.progpath, ":h:h") .. "/share/nvim/runtime"
@@ -14,15 +17,21 @@ if not vim.env.VIMRUNTIME or vim.env.VIMRUNTIME == "" then
   end
 end
 
--- Commands for common typos
-vim.api.nvim_create_user_command("W", "w", {})
-vim.api.nvim_create_user_command("Q", "q", {})
-vim.api.nvim_create_user_command("Wq", "wq", {})
+-- Commands typed with Shift held too long. They take the same ! and file name as the real ones.
+for _, name in ipairs({ "W", "Wq" }) do
+  vim.api.nvim_create_user_command(
+    name,
+    name:lower() .. "<bang> <args>",
+    { bang = true, bar = true, nargs = "?", complete = "file" }
+  )
+end
+for _, name in ipairs({ "Q", "Qa", "Wa", "Wqa" }) do
+  vim.api.nvim_create_user_command(name, name:lower() .. "<bang>", { bang = true, bar = true })
+end
 
 -- Quick save
-map("n", "<C-s>", ":w<CR>", opts)
-map("i", "<C-s>", "<Esc>:w<CR>a", opts)
-map("v", "<C-s>", "<Esc>:w<CR>", opts)
+map({ "n", "i" }, "<C-s>", "<Cmd>write<CR>", opts)
+map("x", "<C-s>", "<Cmd>write<CR><Esc>", opts)
 
 -- Select all
 map("n", "<C-a>", "ggVG", opts)
@@ -32,44 +41,39 @@ map("n", "<Esc>", ":noh<CR>", opts)
 
 -- Delete without yanking
 map("n", "<leader>d", '"_d', opts)
-map("v", "<leader>d", '"_d', opts)
+map("x", "<leader>d", '"_d', opts)
+-- The same operator off the debug prefix: <leader>di, dt, db and others are debug keys, so
+-- motions that start with those letters need this one.
+map({ "n", "x" }, "<leader>D", '"_d', { desc = "Delete without yanking" })
 
 -- System clipboard - next greatest remap ever : asbjornHaland
 map("n", "<leader>y", [["+y]], { desc = "Yank to clipboard" })
-map("v", "<leader>y", [["+y]], { desc = "Yank to clipboard" })
+map("x", "<leader>y", [["+y]], { desc = "Yank to clipboard" })
 map("n", "<leader>Y", [["+Y]], { desc = "Yank line to clipboard" })
 
 -- Greatest remap ever - paste without losing register
-map("x", "<leader>p", [["_dP]], { desc = "Paste without yanking" })
+map("x", "<leader>p", "P", { desc = "Paste without yanking" })
 
--- Fix visual mode yank to be instant (no waiting for additional keys)
--- This must be set to override any plugin mappings
-vim.api.nvim_create_autocmd("VimEnter", {
-  callback = function()
-    vim.defer_fn(function()
-      -- Ensure visual mode 'y' is a direct yank
-      vim.keymap.set({ "v", "x" }, "y", "y", {
-        noremap = true,
-        silent = true,
-        desc = "Yank selection (instant)",
-      })
-    end, 100)
-  end,
-  desc = "Ensure visual yank is instant",
-})
+-- Join lines and leave the cursor where it is
+map("n", "J", function()
+  local view = vim.fn.winsaveview()
+  local joined, err = pcall(vim.cmd, "normal! " .. vim.v.count1 .. "J")
+  vim.fn.winrestview(view)
+  if not joined then
+    -- Only the message, without the Lua traceback
+    vim.api.nvim_echo({ { err:gsub("^.*Vim%(normal%):", "") } }, true, { err = true })
+  end
+end, { desc = "Join lines" })
 
--- Better line joins
-map("n", "J", "mzJ`z", opts)
-
--- Wrapped line navigation
+-- Wrapped line navigation. Without 'wrap', g0 and g$ would stop at the edge of the window.
 map("n", "k", "v:count == 0 ? 'gk' : 'k'", { expr = true, silent = true })
 map("n", "j", "v:count == 0 ? 'gj' : 'j'", { expr = true, silent = true })
-map("n", "0", "g0", opts)
-map("n", "$", "g$", opts)
+map("n", "0", "&wrap ? 'g0' : '0'", { expr = true, silent = true })
+map("n", "$", "v:count == 0 && &wrap ? 'g$' : '$'", { expr = true, silent = true })
 
 -- Quick macro playback
 map("n", "Q", "@q", { desc = "Play macro q" })
-map("v", "Q", ":norm @q<CR>", { desc = "Play macro q on selection" })
+map("x", "Q", ":norm @q<CR>", { desc = "Play macro q on selection" })
 
 -- Terminal escape
 map("t", "<Esc>", "<C-\\><C-n>", opts)

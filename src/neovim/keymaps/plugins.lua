@@ -52,33 +52,54 @@ end
 
 -- Chat and interaction
 map("n", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat" })
-map("v", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat with selection" })
+map("x", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat with selection" })
 map("n", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
-map("v", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
-map("n", "<leader>ai", "<cmd>CodeCompanionInline<cr>", { desc = "AI Inline" })
-map("v", "<leader>ai", "<cmd>CodeCompanionInline<cr>", { desc = "AI Inline with selection" })
+map("x", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
+map("n", "<leader>ai", "<cmd>CodeCompanion<cr>", { desc = "AI Inline" })
+map("x", "<leader>ai", ":CodeCompanion<cr>", { silent = true, desc = "AI Inline with selection" })
 
--- Quick code actions
-local function codecompanion_action(action_text)
-  return function()
-    vim.cmd("CodeCompanionActions")
-    vim.defer_fn(function()
-      vim.api.nvim_feedkeys(action_text, "n", false)
-    end, 100)
-  end
+-- Quick code actions. ":" puts the selection's range in front of the command.
+local function selection_action(lhs, command, desc)
+  map("x", lhs, ":" .. command .. "<cr>", { silent = true, desc = desc })
 end
 
-map("v", "<leader>ae", codecompanion_action("Explain Code"), { desc = "AI Explain" })
-map("v", "<leader>ar", codecompanion_action("Code Review"), { desc = "AI Review" })
-map("v", "<leader>ao", codecompanion_action("Optimize Code"), { desc = "AI Optimize" })
-map("v", "<leader>af", codecompanion_action("Fix Bug"), { desc = "AI Fix" })
-map("v", "<leader>at", codecompanion_action("Generate Tests"), { desc = "AI Tests" })
-map("v", "<leader>am", codecompanion_action("Add Comments"), { desc = "AI Comments" })
+-- Prompts that ship with CodeCompanion
+selection_action("<leader>ae", "CodeCompanion /explain", "AI Explain")
+selection_action("<leader>af", "CodeCompanion /fix", "AI Fix")
+
+-- A chat that is sent with the selection attached. The words add, changes, toggle and
+-- refreshcache are subcommands wherever they stand, so a prompt cannot contain them.
+selection_action(
+  "<leader>ar",
+  "CodeCompanionChat Review this code for bugs, unclear naming and missed edge cases.",
+  "AI Review"
+)
+selection_action(
+  "<leader>ao",
+  "CodeCompanionChat Optimize this code and explain what each optimization gains.",
+  "AI Optimize"
+)
+selection_action(
+  "<leader>at",
+  "CodeCompanionChat Write unit tests for this code, including its edge cases.",
+  "AI Tests"
+)
+selection_action(
+  "<leader>am",
+  "CodeCompanionChat Write comments for this code that explain why it is the way it is.",
+  "AI Comments"
+)
 
 -- Chat management
-map("n", "<leader>an", "<cmd>CodeCompanionChat New<cr>", { desc = "AI New Chat" })
+map("n", "<leader>an", "<cmd>CodeCompanionChat<cr>", { desc = "AI New Chat" })
 map("n", "<leader>al", "<cmd>CodeCompanionChat Toggle<cr>", { desc = "AI Toggle Chat" })
-map("n", "<leader>as", "<cmd>CodeCompanionChat Stop<cr>", { desc = "AI Stop" })
+map("n", "<leader>as", function()
+  local loaded, codecompanion = pcall(require, "codecompanion")
+  local chat = loaded and codecompanion.last_chat()
+  if chat then
+    chat:stop()
+  end
+end, { desc = "AI Stop" })
 
 -- Model switching
 map("n", "<leader>a1", function()
@@ -133,9 +154,16 @@ end, { desc = "Buffer Delete Others (Snacks)" })
 
 map("n", "<leader>bb", telescope_builtin("buffers"), { desc = "Buffer List" })
 
--- Quick buffer switching (1-9)
+-- Buffers by their place in the tab line, counting the ones that do not fit on the screen
 for i = 1, 9 do
-  map("n", "<leader>b" .. i, "<cmd>buffer " .. i .. "<cr>", { desc = "Buffer " .. i })
+  map("n", "<leader>b" .. i, function()
+    local bufferline = require("bufferline")
+    if bufferline.get_elements().elements[i] then
+      bufferline.go_to(i, true)
+    else -- go_to would take the last buffer
+      vim.notify("No buffer " .. i .. " in the tab line", vim.log.levels.WARN)
+    end
+  end, { desc = "Buffer " .. i .. " in the Tab Line" })
 end
 
 -- ============================================================================
@@ -147,12 +175,31 @@ end
 map("n", "<leader>cm", "<cmd>MakePicker<cr>", { desc = "Code Make (pick target)" })
 map("n", "<leader>cM", "<cmd>Make<cr>", { desc = "Code Make (default)" })
 
--- Symbol navigation (Aerial)
-map("n", "<leader>cn", "<cmd>AerialNext<CR>", { desc = "Code Next Symbol" })
-map("n", "<leader>cp", "<cmd>AerialPrev<CR>", { desc = "Code Prev Symbol" })
-map("n", "<leader>cN", "<cmd>AerialNextUp<CR>", { desc = "Code Next Symbol (up)" })
-map("n", "<leader>cP", "<cmd>AerialPrevUp<CR>", { desc = "Code Prev Symbol (up)" })
-map("n", "<leader>cg", "<cmd>AerialGo<CR>", { desc = "Code Go to Symbol" })
+-- Symbol navigation (Aerial). All keys take a count. In a large file Aerial still reads the
+-- symbols in the background when the first jump comes, and drops it: wait for them here.
+local function symbol_jump(lhs, action, desc)
+  map("n", lhs, function()
+    local count = vim.v.count1
+    local aerial = require("aerial")
+    aerial.sync_load()
+    local backends = require("aerial.backends")
+    local backend = backends.get(0)
+    if not backend then
+      backends.log_support_err()
+      return
+    end
+    if aerial.num_symbols(0) == 0 then
+      backend.fetch_symbols_sync(0, { timeout = 1000 })
+    end
+    aerial[action](action == "select" and { index = count } or count)
+  end, { desc = desc })
+end
+
+symbol_jump("<leader>cn", "next", "Code Next Symbol")
+symbol_jump("<leader>cp", "prev", "Code Prev Symbol")
+symbol_jump("<leader>cN", "next_up", "Code Next Symbol (up)")
+symbol_jump("<leader>cP", "prev_up", "Code Prev Symbol (up)")
+symbol_jump("<leader>cg", "select", "Code Go to Symbol")
 
 -- Telescope symbol search
 map("n", "<leader>cF", function()
@@ -195,80 +242,73 @@ end, { desc = "Editor Zen Zoom" })
 map("n", "<leader>ew", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("wrap", { name = "Wrap" })()
+    s.toggle.option("wrap", { name = "Wrap" }):toggle()
   end
 end, { desc = "Editor Toggle Wrap" })
 
 map("n", "<leader>es", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("spell", { name = "Spell" })()
+    s.toggle.option("spell", { name = "Spell" }):toggle()
   end
 end, { desc = "Editor Toggle Spell" })
 
 map("n", "<leader>en", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("number", { name = "Number" })()
+    s.toggle.option("number", { name = "Number" }):toggle()
   end
 end, { desc = "Editor Toggle Numbers" })
 
 map("n", "<leader>er", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("relativenumber", { name = "Relative Number" })()
+    s.toggle.option("relativenumber", { name = "Relative Number" }):toggle()
   end
 end, { desc = "Editor Toggle Relative" })
 
 map("n", "<leader>eh", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("hlsearch")()
+    s.toggle.option("hlsearch"):toggle()
   end
 end, { desc = "Editor Toggle Highlight" })
 
 map("n", "<leader>ed", function()
   local s = get_snacks()
   if s then
-    s.toggle.diagnostics()
+    s.toggle.diagnostics():toggle()
   end
 end, { desc = "Editor Toggle Diagnostics" })
 
 map("n", "<leader>ec", function()
   local s = get_snacks()
   if s then
-    s.toggle.option("conceallevel", { off = 0, on = 2, name = "Conceal" })()
+    s.toggle.option("conceallevel", { off = 0, on = 2, name = "Conceal" }):toggle()
   end
 end, { desc = "Editor Toggle Conceal" })
 
 -- ============================================================================
 -- FIND (<leader>f) - Telescope
 -- ============================================================================
+-- <C-p> and <leader>ff, fr, fp, fg (Normal mode), fb, fh and fc are in the telescope.nvim spec in
+-- ../plugins.lua. Do not map them here as well: lazy.nvim replaces such maps at startup.
+
 -- Files
-map("n", "<C-p>", telescope_builtin("find_files"), { desc = "Find Files" })
-map("n", "<leader>ff", telescope_builtin("find_files"), { desc = "Find Files" })
 map(
   "n",
   "<leader>fF",
   telescope_builtin("find_files", { hidden = true }),
   { desc = "Find Files (+hidden)" }
 )
-map("n", "<leader>fr", telescope_builtin("oldfiles"), { desc = "Find Recent" })
 map(
   "n",
   "<leader>fd",
   telescope_builtin("find_files", { cwd = vim.fn.stdpath("config") }),
   { desc = "Find Dotfiles" }
 )
-map(
-  "n",
-  "<leader>fp",
-  telescope_builtin("find_files", { cwd = vim.fn.stdpath("data") .. "/lazy" }),
-  { desc = "Find Plugins" }
-)
 
 -- Grep
-map("n", "<leader>fg", telescope_builtin("live_grep"), { desc = "Find Grep" })
 map(
   "n",
   "<leader>fG",
@@ -276,9 +316,10 @@ map(
   { desc = "Find Grep (+hidden)" }
 )
 map("n", "<leader>f/", telescope_builtin("grep_string"), { desc = "Find Word" })
-map("v", "<leader>fg", function()
+map("x", "<leader>fg", function()
+  -- The '< and '> marks still hold the previous selection while Visual mode is active.
   local selection =
-    vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = vim.fn.mode() })
+    vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() })
   local ok, builtin = pcall(require, "telescope.builtin")
   if ok and builtin.grep_string then
     builtin.grep_string({ search = table.concat(selection, "\n") })
@@ -288,15 +329,12 @@ map("v", "<leader>fg", function()
 end, { desc = "Find Grep Selection" })
 
 -- Navigation
-map("n", "<leader>fb", telescope_builtin("buffers"), { desc = "Find Buffers" })
 map("n", "<leader>fm", telescope_builtin("marks"), { desc = "Find Marks" })
 map("n", "<leader>fj", telescope_builtin("jumplist"), { desc = "Find Jumps" })
 map("n", "<leader>f;", telescope_builtin("resume"), { desc = "Find Resume" })
 map("n", "<leader>f:", telescope_builtin("command_history"), { desc = "Find Command History" })
 
 -- Help
-map("n", "<leader>fh", telescope_builtin("help_tags"), { desc = "Find Help" })
-map("n", "<leader>fc", telescope_builtin("commands"), { desc = "Find Commands" })
 map("n", "<leader>fk", telescope_builtin("keymaps"), { desc = "Find Keymaps" })
 
 -- Symbols
@@ -419,80 +457,60 @@ vim.api.nvim_create_autocmd("FileType", {
       "<cmd>VimtexInfo<cr>",
       vim.tbl_extend("force", buf_opts, { desc = "LaTeX Info" })
     )
-    map(
-      "n",
-      "<leader>llr",
-      "<cmd>VimtexReverse<cr>",
-      vim.tbl_extend("force", buf_opts, { desc = "LaTeX Reverse" })
-    )
     -- Formatting
     map(
-      "v",
+      "x",
       "<leader>llb",
       'c\\textbf{<C-r>"}<Esc>',
       vim.tbl_extend("force", buf_opts, { desc = "LaTeX Bold" })
     )
     map(
-      "v",
+      "x",
       "<leader>lli",
       'c\\textit{<C-r>"}<Esc>',
       vim.tbl_extend("force", buf_opts, { desc = "LaTeX Italic" })
     )
     map(
-      "v",
+      "x",
       "<leader>ll$",
       'c$<C-r>"$<Esc>',
       vim.tbl_extend("force", buf_opts, { desc = "LaTeX Math" })
     )
-    -- Navigation
-    map(
-      "n",
-      "]]",
-      "<cmd>VimtexSectionNext<cr>",
-      vim.tbl_extend("force", buf_opts, { desc = "Next Section" })
-    )
-    map(
-      "n",
-      "[[",
-      "<cmd>VimtexSectionPrev<cr>",
-      vim.tbl_extend("force", buf_opts, { desc = "Previous Section" })
-    )
+    -- No ]] or [[ here: VimTeX brings its own section motions.
   end,
 })
 
 -- ============================================================================
 -- MINUET (<leader>m) - AI Inline Completion
 -- ============================================================================
+-- Runs a :Minuet subcommand. The plugin defines the command when it loads, which requiring it
+-- does; otherwise it waits for Insert mode. Returns false where the plugin is disabled.
+local function minuet(subcommand)
+  if pcall(require, "minuet") and pcall(vim.cmd, "Minuet " .. subcommand) then
+    return true
+  end
+  vim.notify("Minuet not available", vim.log.levels.WARN)
+  return false
+end
+
 map("n", "<leader>mo", function()
-  local ok = pcall(vim.cmd, "Minuet change_preset ollama")
-  if ok then
+  if minuet("change_preset ollama") then
     vim.notify("Minuet: Ollama", vim.log.levels.INFO)
-  else
-    vim.notify("Minuet not available", vim.log.levels.WARN)
   end
 end, { desc = "Minuet Ollama" })
 
 map("n", "<leader>mc", function()
-  local ok = pcall(vim.cmd, "Minuet change_preset claude")
-  if ok then
+  if minuet("change_preset claude") then
     vim.notify("Minuet: Claude", vim.log.levels.INFO)
-  else
-    vim.notify("Minuet not available", vim.log.levels.WARN)
   end
 end, { desc = "Minuet Claude" })
 
 map("n", "<leader>mt", function()
-  local ok = pcall(vim.cmd, "Minuet virtualtext toggle")
-  if not ok then
-    vim.notify("Minuet not available", vim.log.levels.WARN)
-  end
+  minuet("virtualtext toggle")
 end, { desc = "Minuet Toggle VText" })
 
 map("n", "<leader>mb", function()
-  local ok = pcall(vim.cmd, "Minuet blink toggle")
-  if not ok then
-    vim.notify("Minuet not available", vim.log.levels.WARN)
-  end
+  minuet("blink toggle")
 end, { desc = "Minuet Toggle Blink" })
 
 -- ============================================================================
@@ -541,7 +559,7 @@ end, { desc = "Open Explorer (file dir)" })
 map("n", "<leader>of", function()
   local s = get_snacks()
   if s then
-    s.explorer({ float = true })
+    s.explorer({ layout = { preset = "default" } })
   end
 end, { desc = "Open Explorer Float" })
 
@@ -568,26 +586,20 @@ map("n", "<leader>ot", function()
   end
 end, { desc = "Open Terminal" })
 
-map("n", "<leader>oT", function()
-  local s = get_snacks()
-  if s then
-    s.terminal.float()
+-- Snacks tells terminals apart by command, directory, environment and count, not by position.
+-- The variable gives each layout a terminal of its own.
+local function layout_terminal(position)
+  return function()
+    local s = get_snacks()
+    if s then
+      s.terminal(nil, { env = { NVIM_TERM_LAYOUT = position }, win = { position = position } })
+    end
   end
-end, { desc = "Open Terminal Float" })
+end
 
-map("n", "<leader>os", function()
-  local s = get_snacks()
-  if s then
-    s.terminal.split()
-  end
-end, { desc = "Open Terminal Split" })
-
-map("n", "<leader>ov", function()
-  local s = get_snacks()
-  if s then
-    s.terminal.split({ position = "right" })
-  end
-end, { desc = "Open Terminal Vsplit" })
+map("n", "<leader>oT", layout_terminal("float"), { desc = "Open Terminal Float" })
+map("n", "<leader>os", layout_terminal("bottom"), { desc = "Open Terminal Split" })
+map("n", "<leader>ov", layout_terminal("right"), { desc = "Open Terminal Vsplit" })
 
 -- Language-specific terminals
 map("n", "<leader>otp", function()
@@ -613,11 +625,12 @@ local scratch_usage_file = vim.fn.stdpath("data") .. "/scratch_usage.json"
 
 local function load_scratch_usage()
   local ok, content = pcall(vim.fn.readfile, scratch_usage_file)
-  if ok and content[1] then
-    local data = vim.json.decode(content[1])
-    return data or {}
+  if not ok then
+    return {}
   end
-  return {}
+  -- An interrupted write leaves a damaged file. Count from zero then.
+  local decoded, data = pcall(vim.json.decode, content[1] or "")
+  return decoded and type(data) == "table" and data or {}
 end
 
 local function save_scratch_usage(usage)

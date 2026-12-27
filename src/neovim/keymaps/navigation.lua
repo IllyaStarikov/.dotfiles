@@ -29,15 +29,10 @@ map("n", "<S-Left>", ":vertical resize -2<CR>", opts)
 map("n", "<S-Right>", ":vertical resize +2<CR>", opts)
 
 -- ============================================================================
--- BUFFER NAVIGATION (Shift+HL, brackets)
+-- BUFFER NAVIGATION (Shift+HL, brackets, Tab)
 -- ============================================================================
--- <Tab>/<S-Tab> intentionally NOT bound here — bufferline.nvim owns them
--- (see plugins.lua) and binding them in two places caused which-key to
--- show the wrong description and surprised users in insert/snippet modes.
-map("n", "<S-h>", ":bprevious<cr>", { desc = "Previous buffer" })
-map("n", "<S-l>", ":bnext<cr>", { desc = "Next buffer" })
-map("n", "[b", ":bprevious<cr>", { desc = "Previous buffer" })
-map("n", "]b", ":bnext<cr>", { desc = "Next buffer" })
+-- <S-h>, <S-l>, [b, ]b, <Tab> and <S-Tab> are in the bufferline.nvim spec in plugins.lua. Do not
+-- map them here as well: lazy.nvim replaces such maps at startup.
 
 -- Tab and quickfix bracket navigation ([t, ]t, [q, ]q) are handled by
 -- todo-comments.nvim and trouble.nvim respectively in plugins.lua
@@ -63,8 +58,28 @@ map("n", "g#", "g#zz", opts)
 -- ============================================================================
 -- FILE NAVIGATION (gf enhanced with vim-fetch)
 -- ============================================================================
-map("n", "gf", "gF", { desc = "Go to file with line number support" })
-map("n", "gw", "<C-w>gF", { desc = "Open file in new window" })
-map("n", "gv", "<C-w>vgF", { desc = "Open file in vertical split" })
-map("n", "gs", "<C-w>sgF", { desc = "Open file in horizontal split" })
-map("n", "gt", "<C-w>gF<C-w>T", { desc = "Open file in new tab" })
+-- vim-fetch maps gF, not gf, so these keys have to go through its mapping to keep the column of
+-- a "file:line:col" reference.
+map("n", "gf", "gF", { remap = true, desc = "Go to file at line and column" })
+
+-- Open the file under the cursor in the window that `command` makes. When there is no such file,
+-- close that window again.
+local function open_file_in(command)
+  return function()
+    local keys = vim.v.count1 .. "gF"
+    local origin = vim.api.nvim_get_current_win()
+    vim.cmd(command)
+    local win = vim.api.nvim_get_current_win()
+    local ok, err = pcall(vim.cmd.normal, keys) -- without a bang, so that gF is the mapping
+    if not ok then
+      vim.api.nvim_win_close(win, true)
+      vim.api.nvim_set_current_win(origin)
+      vim.notify(tostring(err):match("E%d+:.*") or tostring(err), vim.log.levels.ERROR)
+    end
+  end
+end
+
+map("n", "gw", open_file_in("tab split"), { desc = "Open file in new tab" })
+map("n", "gv", open_file_in("vsplit"), { desc = "Open file in vertical split" })
+map("n", "gs", open_file_in("split"), { desc = "Open file in horizontal split" })
+map("n", "gt", open_file_in("tab split"), { desc = "Open file in new tab" })

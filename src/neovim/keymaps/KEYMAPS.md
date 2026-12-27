@@ -11,14 +11,19 @@
 | `e`    | Editor (zen, toggles)        |
 | `f`    | Find (Telescope)             |
 | `g`    | Git                          |
+| `h`    | Hunks (Gitsigns)             |
 | `l`    | Language (filetype-specific) |
 | `m`    | Minuet (AI completion)       |
 | `n`    | Notes (notifications)        |
 | `o`    | Open (explorer, terminal)    |
 | `q`    | Quickfix                     |
+| `r`    | Rename                       |
+| `s`    | Search and snippets          |
 | `t`    | Trouble (diagnostics lists)  |
+| `u`    | Undotree                     |
 | `w`    | Window                       |
 | `x`    | Scratch                      |
+| `y`    | Yank to the clipboard        |
 
 ---
 
@@ -48,38 +53,46 @@
 
 ## Buffer (`<leader>b`)
 
-| Key    | Action               |
-| ------ | -------------------- |
-| `bd`   | Delete buffer        |
-| `bD`   | Delete all buffers   |
-| `bo`   | Delete other buffers |
-| `bb`   | List buffers         |
-| `b1-9` | Go to buffer 1-9     |
+| Key    | Action                     |
+| ------ | -------------------------- |
+| `bd`   | Delete buffer              |
+| `bD`   | Delete all buffers         |
+| `bo`   | Close other buffers        |
+| `bO`   | Delete other buffers       |
+| `br`   | Close buffers to the right |
+| `bl`   | Close buffers to the left  |
+| `bp`   | Pin or unpin buffer        |
+| `bP`   | Close unpinned buffers     |
+| `bb`   | List buffers               |
+| `b1-9` | Buffer 1-9 in the tab line |
 
 ## Code (`<leader>c`)
 
-| Key  | Action                           |
-| ---- | -------------------------------- |
-| `cl` | Run line (SnipRun)               |
-| `cr` | Run selection (visual, SnipRun)  |
-| `cR` | Reset runner                     |
-| `cc` | Clear runner output              |
-| `cm` | Make (pick target)               |
-| `cM` | Make (default)                   |
-| `cn` | Next symbol                      |
-| `cp` | Previous symbol                  |
-| `cN` | Next symbol (parent)             |
-| `cP` | Previous symbol (parent)         |
-| `cg` | Go to symbol                     |
-| `cF` | Find symbols (Telescope)         |
-| `ca` | Code action                      |
-| `ch` | Hover                            |
-| `cd` | Go to definition                 |
-| `cD` | Go to declaration                |
-| `ci` | Go to implementation             |
-| `ct` | Go to type definition            |
+| Key  | Action                          |
+| ---- | ------------------------------- |
+| `cl` | Run line (SnipRun)              |
+| `cr` | Run file, or selection (visual) |
+| `cR` | Reset runner                    |
+| `cc` | Clear runner output             |
+| `cf` | Format with fixy                |
+| `cm` | Make (pick target)              |
+| `cM` | Make (default)                  |
+| `cn` | Next symbol                     |
+| `cp` | Previous symbol                 |
+| `cN` | Next symbol (parent)            |
+| `cP` | Previous symbol (parent)        |
+| `cg` | Go to symbol                    |
+| `cF` | Find symbols (Telescope)        |
+| `ca` | Code action                     |
+| `ch` | Hover                           |
+| `cd` | Go to definition                |
+| `cD` | Go to declaration               |
+| `ci` | Go to implementation            |
+| `ct` | Go to type definition           |
 
-Symbol outline lives under Open (`<leader>oa`/`oA`); rename is `<leader>rn`.
+The symbol keys take a count: `3<leader>cn` goes three symbols on, and `3<leader>cg` to the third
+symbol of the file. The symbol outline lives under Open (`<leader>oa`/`oA`); rename is
+`<leader>rn`.
 
 ## Debug (`<leader>d`)
 
@@ -136,7 +149,7 @@ Symbol outline lives under Open (`<leader>oa`/`oA`); rename is `<leader>rn`.
 | `fr`  | Recent files       |
 | `fd`  | Dotfiles/config    |
 | `fp`  | Plugin files       |
-| `fg`  | Grep               |
+| `fg`  | Grep / selection   |
 | `fG`  | Grep (+hidden)     |
 | `f/`  | Word under cursor  |
 | `fb`  | Buffers            |
@@ -159,13 +172,36 @@ Symbol outline lives under Open (`<leader>oa`/`oA`); rename is `<leader>rn`.
 | ---- | ------------------ |
 | `gg` | Lazygit            |
 | `gG` | Lazygit (file dir) |
-| `gb` | Blame line         |
+| `gb` | Blame file         |
+| `gl` | Blame line         |
 | `gB` | Browse in GitHub   |
 | `gf` | Git files          |
 | `gs` | Status             |
+| `gS` | Status (Telescope) |
 | `gc` | Commits            |
 | `gC` | Buffer commits     |
-| `gd` | Diff               |
+| `gd` | Diff in a split    |
+| `gD` | Diff (Gitsigns)    |
+
+## Hunks (`<leader>h`)
+
+In files that git tracks. `hs` and `hr` also take a Visual selection.
+
+| Key          | Action                              |
+| ------------ | ----------------------------------- |
+| `hs`         | Stage hunk, or unstage a staged one |
+| `hu`         | Unstage hunk                        |
+| `hr`         | Reset hunk                          |
+| `hS`         | Stage buffer                        |
+| `hR`         | Reset buffer                        |
+| `hp`         | Preview hunk                        |
+| `<leader>td` | Preview hunk inline                 |
+| `hb`         | Blame line                          |
+| `hB`         | Toggle blame at the line end        |
+| `hd`         | Diff against index                  |
+| `hD`         | Diff against last commit            |
+| `]c` / `[c`  | Next/previous hunk                  |
+| `ih`         | The hunk, as a text object          |
 
 ## Language (`<leader>l`)
 
@@ -180,10 +216,12 @@ Symbol outline lives under Open (`<leader>oa`/`oA`); rename is `<leader>rn`.
 | `llk` | Clean              |
 | `llK` | Clean all          |
 | `lli` | Info               |
-| `llr` | Reverse search     |
 | `llb` | Bold (visual)      |
 | `lli` | Italic (visual)    |
 | `ll$` | Math mode (visual) |
+
+VimTeX adds its own keys, such as `]]` and `[[` for the next and previous section: see
+`:help vimtex-default-mappings`. To jump from the PDF to the source, start in the PDF viewer.
 
 ### Markdown (`<leader>lm` and motions)
 
@@ -298,26 +336,27 @@ The filetype picker sorts by most-used filetypes.
 
 ### Navigation
 
-| Key                | Action                |
-| ------------------ | --------------------- |
-| `Ctrl+h/j/k/l`     | Window navigation     |
-| `Shift+Up/Down`    | Resize height         |
-| `Shift+Left/Right` | Resize width          |
-| `Tab` / `S-Tab`    | Next/prev buffer      |
-| `S-h` / `S-l`      | Next/prev buffer      |
-| `[b` / `]b`        | Next/prev buffer      |
-| `[t` / `]t`        | Next/prev TODO comment |
-| `[q` / `]q`        | Next/prev quickfix    |
-| `[l` / `]l`        | Next/prev location    |
-| `[w` / `]w`        | Next/prev diagnostic  |
-| `[W` / `]W`        | Next/prev error       |
+| Key                | Action                     |
+| ------------------ | -------------------------- |
+| `Ctrl+h/j/k/l`     | Window navigation          |
+| `Shift+Up/Down`    | Resize height              |
+| `Shift+Left/Right` | Resize width               |
+| `Tab` / `S-Tab`    | Next/prev buffer           |
+| `S-h` / `S-l`      | Next/prev buffer           |
+| `[b` / `]b`        | Next/prev buffer           |
+| `[t` / `]t`        | Next/prev TODO comment     |
+| `[q` / `]q`        | Next/prev quickfix         |
+| `[l` / `]l`        | Next/prev location         |
+| `[w` / `]w`        | Next/prev diagnostic       |
+| `[d` / `]d`        | Next/prev diagnostic (LSP) |
+| `[W` / `]W`        | Next/prev error            |
 
 ### File Navigation
 
 | Key  | Action                        |
 | ---- | ----------------------------- |
-| `gf` | Go to file (with line number) |
-| `gw` | Open file in new window       |
+| `gf` | Go to file (line and column)  |
+| `gw` | Open file in new tab          |
 | `gv` | Open file in vsplit           |
 | `gs` | Open file in split            |
 | `gt` | Open file in new tab          |
@@ -327,29 +366,43 @@ The filetype picker sorts by most-used filetypes.
 
 | Key      | Action           |
 | -------- | ---------------- |
-| `Ctrl+]` | Go to definition |
+| `Ctrl+]` | Definition / tag |
 | `Ctrl+\` | Find references  |
 | `K`      | Hover            |
+| `gd`     | Definition       |
+| `gD`     | Declaration      |
+| `gi`     | Implementation   |
+| `gr`     | References       |
+| `gl`     | Show diagnostics |
+| `F2`     | Rename           |
+| `F4`     | Code action      |
 
 ### Editing
 
-| Key                | Action                    |
-| ------------------ | ------------------------- |
-| `<` / `>` (visual) | Indent and stay in visual |
-| `Alt+j/k`          | Move line down/up         |
-| `J` / `K` (visual) | Move selection down/up    |
-| `p` (visual)       | Paste without yanking     |
-| `Q`                | Play macro q              |
-| `J`                | Join lines (cursor stays) |
+| Key                | Action                                                      |
+| ------------------ | ----------------------------------------------------------- |
+| `<` / `>` (visual) | Indent and stay in visual                                   |
+| `Alt+j/k`          | Move line down/up                                           |
+| `J` / `K` (visual) | Move selection down/up                                      |
+| `p` (visual)       | Paste without yanking                                       |
+| `S` (visual)       | Surround the selection                                      |
+| `Q`                | Play macro q                                                |
+| `J`                | Join lines (cursor stays)                                   |
+| `0` / `$`          | Start/end of the screen line when wrapped, else of the line |
 
 ### Clipboard
 
-| Key         | Action                   |
-| ----------- | ------------------------ |
-| `<leader>y` | Yank to system clipboard |
-| `<leader>Y` | Yank line to clipboard   |
-| `<leader>p` | Paste without yanking    |
-| `<leader>d` | Delete without yanking   |
+| Key          | Action                   |
+| ------------ | ------------------------ |
+| `<leader>y`  | Yank to system clipboard |
+| `<leader>Y`  | Yank line to clipboard   |
+| `<leader>yp` | Yank the absolute path   |
+| `<leader>p`  | Paste without yanking    |
+| `<leader>D`  | Delete without yanking   |
+| `<leader>d`  | The same, see below      |
+
+`<leader>d` is also the prefix of the debug keys, so with the motion `iw` it steps into a call.
+Use `<leader>D` for motions that start with a letter of the Debug table.
 
 ### Scroll Centering
 
@@ -361,19 +414,24 @@ The filetype picker sorts by most-used filetypes.
 
 ### Misc
 
-| Key                | Action                         |
-| ------------------ | ------------------------------ |
-| `Ctrl+s`           | Save                           |
-| `Ctrl+a`           | Select all                     |
-| `Esc`              | Clear search highlight         |
-| `<leader><leader>` | Select to end of line          |
-| `<leader>sw`       | Replace word under cursor      |
-| `<leader>sl`       | Browse snippets                |
-| `<leader>u`        | Toggle Undotree                |
-| `<leader>rn`       | Rename symbol (LSP)            |
-| `,cs`              | Copy relative path             |
-| `,cl`              | Copy absolute path             |
-| `F5`               | Run Python file / DAP continue |
-| `F10`              | DAP step over                  |
-| `F11`              | DAP step into                  |
-| `F12`              | DAP step out                   |
+| Key                                | Action                         |
+| ---------------------------------- | ------------------------------ |
+| `Ctrl+s`                           | Save                           |
+| `:W` `:Q` `:Wq` `:Wa` `:Qa` `:Wqa` | Same as in lower case          |
+| `Ctrl+p`                           | Find files                     |
+| `Ctrl+t`                           | Open the menu                  |
+| `Ctrl+a`                           | Select all                     |
+| `Esc`                              | Clear search highlight         |
+| `<leader><leader>`                 | Select to end of line          |
+| `<leader>sw`                       | Replace word under cursor      |
+| `<leader>sl`                       | Browse snippets                |
+| `<leader>st`                       | Search TODO comments           |
+| `<leader>R`                        | Repeat the last async command  |
+| `<leader>u`                        | Toggle Undotree                |
+| `<leader>rn`                       | Rename symbol (LSP)            |
+| `,cs`                              | Copy relative path             |
+| `,cl`                              | Copy absolute path             |
+| `F5`                               | Run Python file / DAP continue |
+| `F10`                              | DAP step over                  |
+| `F11`                              | DAP step into                  |
+| `F12`                              | DAP step out                   |
