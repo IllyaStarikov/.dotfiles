@@ -55,6 +55,7 @@ cortex status
 - `logs` - View the most recent server log, or that of one provider with `-p`
 - `status` - Show the current model and every local server that answers, whoever started it. An MLX
   server is looked for on the port that `start -b` gave it, else on the configured one
+- `health` - Check the system, the servers, the API keys, the network and disk space
 - `chat -e MODEL -e MODEL "question"` - Ask several local models in parallel
 
 ## Configuration
@@ -74,7 +75,8 @@ MLX models are downloaded to `providers.mlx.models_dir` (default `~/.cache/mlx_m
 `start` and `chat` use a model from there before asking HuggingFace. Models that an older version
 put in `~/.cache/mlx`, and MLX models in the HuggingFace cache, are found as well.
 
-A mistake in `config.yaml` stops Cortex with the line it is on.
+`providers.ollama.port` reaches the `ollama` command as `OLLAMA_HOST`, unless your shell already
+exports that variable. A mistake in `config.yaml` stops Cortex with the line it is on.
 
 ### API keys
 
@@ -106,6 +108,11 @@ Cortex exports the selected model for editors and other tools. Apply it to the c
   `cortex start -b` started; `cortex.env` always has the configured one
 - `AVANTE_PROVIDER`, `AVANTE_OPENAI_MODEL`, `AVANTE_OPENAI_ENDPOINT` - For Avante.nvim, which
   this repo's Neovim configuration does not install
+
+To use the model that `cortex start` has loaded, a request to the MLX server must name no model, or
+`default_model`. For any other name, also that of the same model, mlx_lm loads the model again, from
+the HuggingFace cache or the network. `AVANTE_OPENAI_MODEL` is therefore `default_model` while a
+server that `cortex start -b` started serves the selected model.
 
 ## System Requirements
 

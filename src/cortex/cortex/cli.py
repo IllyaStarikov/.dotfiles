@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -93,11 +94,7 @@ def cli(ctx, verbose, config):
     ctx.obj["config"] = Config(config)
 
     # Initialize provider registry
-    asyncio.run(
-        registry.initialize_providers(
-            ctx.obj["config"].data, state_dir=ctx.obj["config"].state.root
-        )
-    )
+    asyncio.run(registry.initialize_providers(ctx.obj["config"].data))
 
 
 # Not called list(): that would hide the builtin from the rest of this module.
@@ -309,7 +306,11 @@ def _output_env_vars(config):
     mlx = {**providers.get("mlx", {}), "port": _server_port(config, "mlx")}
     providers = {**providers, "mlx": mlx}
 
-    for line in shell_exports(current, providers):
+    # Given the id, mlx_lm would load the model a second time, or even download it
+    _, record = _find_server(config, "mlx")
+    loaded = record and record.get("model") == current.get("id")
+
+    for line in shell_exports(current, providers, "default_model" if loaded else None):
         print(line)
 
 
@@ -1268,7 +1269,8 @@ def start(ctx, model, port, background, trust_remote_code):
         server_cmd = [
             sys.executable,
             "-m",
-            "mlx_lm.server",
+            "mlx_lm",
+            "server",
             "--model",
             _mlx_model_source(config, model_id),
             "--port",
@@ -1290,10 +1292,11 @@ def start(ctx, model, port, background, trust_remote_code):
 
     else:
         port = _ollama_port(config)
-        if subprocess.run(["ollama", "list"], capture_output=True).returncode == 0:
+        env = _ollama_env(config)
+        if subprocess.run(["ollama", "list"], capture_output=True, env=env).returncode == 0:
             console.print("[green]✓[/green] Ollama server is already running")
             return
-        _start_in_background(config, provider, ["ollama", "serve"], port)
+        _start_in_background(config, provider, ["ollama", "serve"], port, env)
 
     record = {"model": model_id, "port": port, "started_at": datetime.now().isoformat()}
     _record_server(config, provider, record)
@@ -1307,6 +1310,15 @@ def _exit_code(returncode):
 def _ollama_port(config):
     """Return the port of the Ollama server, which is not started with a --port option."""
     return config.data.get("providers", {}).get("ollama", {}).get("port", 11434)
+
+
+def _ollama_env(config):
+    """Return the environment for the ollama command, which knows its port only from there."""
+    env = dict(os.environ)
+    # One that the user has set can name another machine, or let others use this one
+    if not env.get("OLLAMA_HOST"):
+        env["OLLAMA_HOST"] = f"127.0.0.1:{_ollama_port(config)}"
+    return env
 
 
 def _server_records(config):
@@ -1342,7 +1354,7 @@ def _server_port(config, provider):
     return record.get("port") or config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
 
 
-def _start_in_background(config, provider, server_cmd, port):
+def _start_in_background(config, provider, server_cmd, port, env=None):
     """Start a server that outlives cortex, and fail if it exits right away."""
     name = SERVER_NAMES[provider]
     running, _ = _find_server(config, provider)
@@ -1359,7 +1371,9 @@ def _start_in_background(config, provider, server_cmd, port):
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with open(log_file, "a") as log:
         log_start = log.tell()
-        process = subprocess.Popen(server_cmd, stdout=log, stderr=log, start_new_session=True)
+        process = subprocess.Popen(
+            server_cmd, stdout=log, stderr=log, start_new_session=True, env=env
+        )
 
     # Save PID for later stop
     pid_file = config.state.pid_file(provider)
@@ -1675,17 +1689,20 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens):
             async def run_model(model_id):
                 """Run a single model asynchronously."""
                 try:
+                    env = None
                     if providers[model_id] == "mlx":
                         cmd = _mlx_generate_command(
                             config, model_id, temperature, max_tokens, system
                         )
                     else:
                         cmd = ["ollama", "run", model_id]
+                        env = _ollama_env(config)
                     process = await asyncio.create_subprocess_exec(
                         *cmd,
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
+                        env=env,
                     )
                     stdout, stderr = await process.communicate((message or "Hello").encode())
                     if process.returncode == 0:
@@ -1755,7 +1772,7 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens):
                 cmd = ["ollama", "run", model_id]
                 if message:
                     cmd.append(message)
-                exit_code = subprocess.run(cmd).returncode
+                exit_code = subprocess.run(cmd, env=_ollama_env(config)).returncode
 
     try:
         asyncio.run(_run_chat())

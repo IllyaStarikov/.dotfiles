@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 import psutil
 
-from .providers.mlx import mlx_models_dir
+from .config import API_KEY_VARS
+from .providers.mlx import LEGACY_MODELS_DIR, hub_cache_dir, local_model_dirs, mlx_models_dir
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ class HealthMonitor:
     def configure(self, config: Dict[str, Any]) -> None:
         """Point the checks at the configured model directory and server ports."""
         providers = config.get("providers", {})
-        self.mlx_models_dir = mlx_models_dir(providers.get("mlx"))
+        self.mlx_config = providers.get("mlx")
         self.ports = {
             "mlx": providers.get("mlx", {}).get("port", 8080),
             "ollama": providers.get("ollama", {}).get("port", 11434),
@@ -153,9 +154,8 @@ class HealthMonitor:
     async def check_api_keys(self) -> Dict[str, Any]:
         """Check if API keys are configured."""
         api_keys = {
-            "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "openai": bool(os.environ.get("OPENAI_API_KEY")),
-            "gemini": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+            provider: any(os.environ.get(variable) for variable in variables)
+            for provider, variables in API_KEY_VARS.items()
         }
 
         configured = sum(api_keys.values())
@@ -207,15 +207,20 @@ class HealthMonitor:
         """Check available disk space for model storage."""
         try:
             paths = [
-                self.mlx_models_dir,
+                mlx_models_dir(self.mlx_config),
+                Path(LEGACY_MODELS_DIR).expanduser(),
                 Path.home() / ".ollama" / "models",
-                Path.home() / ".cache" / "huggingface",
+                hub_cache_dir(),
             ]
 
-            total_size = 0
+            # By inode, because two paths can lead to one file: the snapshots of the
+            # HuggingFace cache are links, and the configured directory can be any of the others
+            sizes = {}
             for path in paths:
                 if path.exists():
-                    total_size += sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+                    files = (f.stat() for f in path.rglob("*") if f.is_file())
+                    sizes.update({(f.st_dev, f.st_ino): f.st_size for f in files})
+            total_size = sum(sizes.values())
 
             disk = psutil.disk_usage(Path.home())
             free_gb = disk.free / (1024**3)
@@ -234,8 +239,7 @@ class HealthMonitor:
     async def check_model_cache(self) -> Dict[str, Any]:
         """Check model cache status."""
         try:
-            # A dot marks a download in progress
-            mlx_models = len(list(self.mlx_models_dir.glob("[!.]*/config.json")))
+            mlx_models = len(local_model_dirs(self.mlx_config))
 
             server = await self.check_ollama_server()
             if server.get("running"):

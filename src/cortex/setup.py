@@ -52,6 +52,8 @@ setup(
             "ruff>=0.1.0",
             "mypy>=1.0.0",
             "pre-commit>=3.0.0",
+            # A test runs this file, and new versions of Python come without it
+            "setuptools>=58.0.0",
         ],
         "mlx": [
             "mlx-lm>=0.16.0",

@@ -33,7 +33,10 @@ def is_responding(provider: str, port: int) -> bool:
 
     try:
         url = f"http://127.0.0.1:{port}{PROBE_PATHS[provider]}"
-        return requests.get(url, timeout=2).status_code == 200
+        with requests.Session() as session:
+            # A proxy from the environment cannot reach the ports of this machine
+            session.trust_env = False
+            return session.get(url, timeout=2).status_code == 200
     except requests.RequestException:
         return False
 

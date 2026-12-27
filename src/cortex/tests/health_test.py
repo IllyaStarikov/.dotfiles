@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
+from cortex.config import API_KEY_VARS
 from cortex.health import HealthMonitor
 
 from tests.fakes import make_cm, make_response, make_session_class
@@ -210,31 +211,27 @@ class TestHealthMonitor(unittest.TestCase):
         for text in ("High CPU usage", "High memory usage: 97.0%", "Low disk space"):
             self.assertIn(text, issue)
 
-    @patch("os.environ.get")
-    def test_check_api_keys_configured(self, mock_env_get):
-        """Test API keys check when configured."""
-        mock_env_get.side_effect = lambda key: {
-            "ANTHROPIC_API_KEY": "test-key",
-            "OPENAI_API_KEY": "test-key",
-            "GEMINI_API_KEY": None,
-            "GOOGLE_API_KEY": "test-key",
-        }.get(key)
+    def _api_keys(self, *names):
+        """Run the check in an environment where only these variables are set."""
+        with patch.dict(os.environ, dict.fromkeys(names, "test-key"), clear=True):
+            return asyncio.run(self.monitor.check_api_keys())
 
-        result = asyncio.run(self.monitor.check_api_keys())
+    def test_check_api_keys_configured(self):
+        """Test that a key counts under every name that its provider reads."""
+        for provider, names in API_KEY_VARS.items():
+            for name in names:
+                with self.subTest(name=name):
+                    result = self._api_keys(name)
+                    self.assertEqual((result["status"], result["configured"]), ("healthy", 1))
+                    self.assertTrue(result["details"][provider])
 
-        self.assertEqual(result["status"], "healthy")
-        self.assertEqual(result["configured"], 3)
-        self.assertEqual(result["total"], 3)
-        self.assertTrue(result["details"]["anthropic"])
-        self.assertTrue(result["details"]["openai"])
-        self.assertTrue(result["details"]["gemini"])  # Has Google key
+        every_name = [name for names in API_KEY_VARS.values() for name in names]
+        result = self._api_keys(*every_name)
+        self.assertEqual((result["configured"], result["total"]), (3, 3))
 
-    @patch("os.environ.get")
-    def test_check_api_keys_none_configured(self, mock_env_get):
+    def test_check_api_keys_none_configured(self):
         """Test API keys check when none configured."""
-        mock_env_get.return_value = None
-
-        result = asyncio.run(self.monitor.check_api_keys())
+        result = self._api_keys()
 
         self.assertEqual(result["status"], "warning")
         self.assertEqual(result["configured"], 0)
@@ -270,67 +267,90 @@ class TestHealthMonitor(unittest.TestCase):
                 self.assertEqual(result["status"], status)
                 self.assertAlmostEqual(result["connectivity"], connectivity)
 
-    @patch("pathlib.Path.exists")
-    @patch("pathlib.Path.rglob")
+    def _home(self):
+        """Use a new, empty home directory, and the caches in it, until the test ends."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name).resolve()
+        # Nothing else: HF_HOME, for example, moves the HuggingFace cache
+        patcher = patch.dict(os.environ, {"HOME": str(home)}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.monitor.configure({})
+        return home
+
+    @staticmethod
+    def _plant(model_dir, size=1000):
+        """Create a complete model whose files have this size in all."""
+        model_dir.mkdir(parents=True)
+        (model_dir / "config.json").write_text("{}")
+        (model_dir / "model.safetensors").write_bytes(b"x" * (size - 2))
+        return model_dir
+
+    def _plant_in_hub(self, name, size=1000):
+        """Create a model as the HuggingFace tools do: links to files with a hash as name."""
+        repo = Path.home() / ".cache" / "huggingface" / "hub" / f"models--mlx-community--{name}"
+        blobs, snapshot = self._plant(repo / "blobs", size), repo / "snapshots" / "abc"
+        snapshot.mkdir(parents=True)
+        for number, blob in enumerate(sorted(blobs.iterdir())):
+            (snapshot / blob.name).symlink_to(blob.rename(blobs / str(number)))
+
     @patch("psutil.disk_usage")
-    def test_check_disk_space(self, mock_disk_usage, mock_rglob, mock_exists):
-        """Test disk space check."""
-        mock_exists.return_value = True
+    def test_check_disk_space(self, mock_disk_usage):
+        """Test that a disk on which a model of a useful size no longer fits is a warning."""
+        self._home()
+        for free, status in ((50, "healthy"), (5, "warning")):
+            mock_disk_usage.return_value = MagicMock(free=free * 1024**3, total=500 * 1024**3)
+            result = asyncio.run(self.monitor.check_disk_space())
+            self.assertEqual(result["status"], status)
+            self.assertEqual((result["free_space_gb"], result["total_space_gb"]), (free, 500))
+            self.assertEqual(result["model_cache_gb"], 0)
 
-        # Mock file sizes
-        mock_file1 = MagicMock()
-        mock_file1.is_file.return_value = True
-        mock_file1.stat.return_value.st_size = 1 * (1024**3)  # 1 GB
+    def test_model_checks_see_every_cache(self):
+        """Test that the models that cortex finds are counted, and each file once."""
+        home = self._home()
+        self._plant(home / ".cache" / "mlx_models" / "mlx-community_a", 1000)
+        self._plant(home / ".cache" / "mlx" / "mlx-community_b", 200)
+        self._plant_in_hub("c", 30)
+        self._plant(home / ".ollama" / "models" / "blobs", 4)
+        # A second copy takes space, but is no other model
+        self._plant_in_hub("a", 50000)
 
-        mock_file2 = MagicMock()
-        mock_file2.is_file.return_value = True
-        mock_file2.stat.return_value.st_size = 2 * (1024**3)  # 2 GB
+        def used():
+            disk = asyncio.run(self.monitor.check_disk_space())
+            return round(disk["model_cache_gb"] * 1024**3)
 
-        mock_rglob.return_value = [mock_file1, mock_file2]
+        self.assertEqual(self._model_cache({"running": False})["mlx_models"], 3)
+        self.assertEqual(used(), 51234)
 
-        mock_disk = MagicMock()
-        mock_disk.free = 50 * (1024**3)  # 50 GB free
-        mock_disk.total = 500 * (1024**3)  # 500 GB total
-        mock_disk_usage.return_value = mock_disk
-
-        result = asyncio.run(self.monitor.check_disk_space())
-
-        self.assertEqual(result["status"], "healthy")
-        self.assertAlmostEqual(result["free_space_gb"], 50.0, places=1)
-        # 3 paths * 3GB = 9GB total
-        self.assertAlmostEqual(result["model_cache_gb"], 9.0, places=1)
-
-        # A model of a useful size no longer fits
-        mock_disk.free = 5 * (1024**3)
-        result = asyncio.run(self.monitor.check_disk_space())
-        self.assertEqual(result["status"], "warning")
+        # The configured directory can be one that is looked in anyway
+        self.monitor.configure({"providers": {"mlx": {"models_dir": "~/.cache/mlx"}}})
+        self.assertEqual(self._model_cache({"running": False})["mlx_models"], 3)
+        self.assertEqual(used(), 50234)
 
     def test_check_model_cache(self):
         """Test that models are counted, and not the directories Ollama keeps them in."""
-        with tempfile.TemporaryDirectory() as tmp:
-            ollama = Path(tmp) / ".ollama" / "models"
-            library = "registry.ollama.ai/library/llama3"
-            for name in (
-                "blobs/sha256-1",
-                "metadata/x",
-                f"manifests/{library}/8b",
-                f"manifests/{library}/70b",
-                "manifests/hf.co/org/repo/Q4_K_M",
-                # The same model in the other layout
-                f"manifests-v2/{library}/8b",
-            ):
-                (ollama / name).parent.mkdir(parents=True, exist_ok=True)
-                (ollama / name).touch()
-            mlx = Path(tmp) / ".cache" / "mlx_models"
-            for name in ("org_model", "org_empty", ".org_other.partial"):
-                (mlx / name).mkdir(parents=True)
-            (mlx / "org_model" / "config.json").touch()
-            (mlx / ".org_other.partial" / "config.json").touch()
+        home = self._home()
+        ollama = home / ".ollama" / "models"
+        library = "registry.ollama.ai/library/llama3"
+        for name in (
+            "blobs/sha256-1",
+            "metadata/x",
+            f"manifests/{library}/8b",
+            f"manifests/{library}/70b",
+            "manifests/hf.co/org/repo/Q4_K_M",
+            # The same model in the other layout
+            f"manifests-v2/{library}/8b",
+        ):
+            (ollama / name).parent.mkdir(parents=True, exist_ok=True)
+            (ollama / name).touch()
+        mlx = home / ".cache" / "mlx_models"
+        self._plant(mlx / "org_model")
+        self._plant(mlx / ".org_other.partial")
+        (mlx / "org_empty").mkdir()
 
-            with patch.dict(os.environ, {"HOME": tmp}):
-                self.monitor.configure({})
-                offline = self._model_cache({"status": "offline", "running": False})
-                online = self._model_cache({"status": "healthy", "running": True, "models": 7})
+        offline = self._model_cache({"status": "offline", "running": False})
+        online = self._model_cache({"status": "healthy", "running": True, "models": 7})
 
         self.assertEqual(
             (offline["mlx_models"], offline["ollama_models"], offline["total_models"]), (1, 3, 4)
@@ -344,18 +364,14 @@ class TestHealthMonitor(unittest.TestCase):
 
     def test_model_checks_use_the_configured_directory(self):
         """Test that both cache checks look in the configured models_dir."""
-        with tempfile.TemporaryDirectory() as tmp:
-            model_dir = Path(tmp) / "models" / "org_model"
-            model_dir.mkdir(parents=True)
-            (model_dir / "config.json").write_bytes(b"x" * 1024)
-            # A download in progress is not a model yet
-            (Path(tmp) / "models" / ".org_other.partial").mkdir()
-            (Path(tmp) / "home").mkdir()
+        models_dir = self._home() / "elsewhere"
+        self._plant(models_dir / "org_model", 1024)
+        # A download in progress is not a model yet
+        (models_dir / ".org_other.partial").mkdir()
 
-            with patch.dict(os.environ, {"HOME": f"{tmp}/home"}):
-                self.monitor.configure({"providers": {"mlx": {"models_dir": f"{tmp}/models"}}})
-                cache = self._model_cache({"running": False})
-                disk = asyncio.run(self.monitor.check_disk_space())
+        self.monitor.configure({"providers": {"mlx": {"models_dir": str(models_dir)}}})
+        cache = self._model_cache({"running": False})
+        disk = asyncio.run(self.monitor.check_disk_space())
 
         self.assertEqual(cache["mlx_models"], 1)
         self.assertAlmostEqual(disk["model_cache_gb"], 1024 / 1024**3)

@@ -6,16 +6,11 @@ Removed with the API rewrite: chat() test — the provider has no chat method
 """
 
 import asyncio
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
-from subprocess import PIPE
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import MagicMock, call, patch
 
 import aiohttp
-from cortex.providers import ModelCapability, ProviderType
+from cortex.providers import ModelCapability
 from cortex.providers.ollama import OllamaProvider
 
 from tests.fakes import FakeStreamContent, make_cm, make_response, make_session_class
@@ -68,16 +63,12 @@ class TestOllamaProvider(unittest.TestCase):
     def test_initialization(self):
         """Test Ollama provider initialization."""
         self.assertEqual(self.provider.name, "ollama")
-        self.assertEqual(self.provider.port, 11434)
         self.assertEqual(self.provider.api_url, "http://localhost:11434/api")
-        self.assertEqual(self.provider.provider_type, ProviderType.OFFLINE)
-        self.assertFalse(self.provider.requires_api_key)
 
     def test_initialization_custom_port(self):
         """Test Ollama provider with a custom port."""
         provider = OllamaProvider({"port": 12345})
 
-        self.assertEqual(provider.port, 12345)
         self.assertEqual(provider.api_url, "http://localhost:12345/api")
 
     def test_fetch_models_success(self):
@@ -242,80 +233,6 @@ class TestOllamaProvider(unittest.TestCase):
 
         self.assertIn("TimeoutError", logs.output[0])
 
-    def test_server_files_live_in_the_state_directory(self):
-        """Test that start_server writes its log and PID file to the given directory."""
-        with tempfile.TemporaryDirectory() as tmp:
-            provider = OllamaProvider({}, Path(tmp))
-            session = MagicMock()
-            session.get = MagicMock(side_effect=aiohttp.ClientConnectionError("refused"))
-            with (
-                patch("aiohttp.ClientSession", make_session_class(session)),
-                patch("subprocess.Popen", return_value=MagicMock(pid=4242)),
-                patch("asyncio.sleep", AsyncMock()),
-            ):
-                self.assertTrue(asyncio.run(provider.start_server("llama2")))
-
-            self.assertEqual((Path(tmp) / "ollama_server.pid").read_text(), "4242")
-            self.assertTrue((Path(tmp) / "logs" / "ollama_server.log").exists())
-
-    def test_start_server_starts_nothing_when_one_runs(self):
-        """Test that a server which answers is used as it is."""
-        session = MagicMock()
-        session.get = MagicMock(return_value=make_cm(make_response(200, {"models": []})))
-        with tempfile.TemporaryDirectory() as tmp:
-            with (
-                patch("aiohttp.ClientSession", make_session_class(session)),
-                patch("subprocess.Popen") as popen,
-            ):
-                provider = OllamaProvider({}, Path(tmp))
-                self.assertTrue(asyncio.run(provider.start_server("llama2")))
-
-            popen.assert_not_called()
-            session.get.assert_called_once_with(TAGS_URL)
-            self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_start_server_without_ollama(self):
-        """Test that a missing program is a failure and leaves no PID file."""
-        session = MagicMock()
-        session.get = MagicMock(side_effect=aiohttp.ClientConnectionError("refused"))
-        with tempfile.TemporaryDirectory() as tmp:
-            with (
-                patch("aiohttp.ClientSession", make_session_class(session)),
-                patch("subprocess.Popen", side_effect=FileNotFoundError("ollama")),
-                self.assertLogs("cortex.providers.ollama", "ERROR") as logs,
-            ):
-                provider = OllamaProvider({}, Path(tmp))
-                self.assertFalse(asyncio.run(provider.start_server("llama2")))
-
-            self.assertIn("Ollama not found", logs.output[0])
-            self.assertFalse((Path(tmp) / "ollama_server.pid").exists())
-
-    def test_stop_server_stops_only_what_it_started(self):
-        """Test stop_server with a stale PID file, with none, and with that of a server."""
-        with tempfile.TemporaryDirectory() as tmp:
-            provider = OllamaProvider({}, Path(tmp))
-            pid_file = Path(tmp) / "ollama_server.pid"
-
-            def spawn(*args):
-                process = subprocess.Popen([sys.executable, "-c", "input()", *args], stdin=PIPE)
-                self.addCleanup(process.communicate)
-                self.addCleanup(process.kill)
-                pid_file.write_text(str(process.pid))
-                return process
-
-            bystander = spawn("editor")
-            with patch("subprocess.run") as run:
-                self.assertTrue(asyncio.run(provider.stop_server()))
-                self.assertFalse(pid_file.exists())
-                self.assertTrue(asyncio.run(provider.stop_server()))
-            run.assert_not_called()
-            self.assertIsNone(bystander.poll())
-
-            server = spawn("ollama", "serve")
-            self.assertTrue(asyncio.run(provider.stop_server()))
-            self.assertIsNotNone(server.poll())
-            self.assertFalse(pid_file.exists())
-
     def test_download_model_http_error(self):
         """Test download failure on non-200 response."""
         session = MagicMock()
@@ -359,32 +276,6 @@ class TestOllamaProvider(unittest.TestCase):
                         asyncio.run(self.provider.is_model_available(model_id)), expected
                     )
                     session.get.assert_called_with(TAGS_URL)
-
-    def test_get_server_status_running(self):
-        """Test server status when Ollama is running."""
-        session = MagicMock()
-        session.get = MagicMock(
-            return_value=make_cm(make_response(200, {"models": [{"name": "llama2:latest"}]}))
-        )
-
-        with patch("aiohttp.ClientSession", make_session_class(session)):
-            status = asyncio.run(self.provider.get_server_status())
-
-        self.assertTrue(status["running"])
-        self.assertEqual(status["port"], 11434)
-        self.assertEqual(status["models"], ["llama2:latest"])
-        session.get.assert_called_once_with(TAGS_URL)
-
-    def test_get_server_status_offline(self):
-        """Test server status when Ollama is not running."""
-        session = MagicMock()
-        session.get = MagicMock(side_effect=aiohttp.ClientConnectionError("Connection refused"))
-
-        with patch("aiohttp.ClientSession", make_session_class(session)):
-            status = asyncio.run(self.provider.get_server_status())
-
-        self.assertFalse(status["running"])
-        self.assertEqual(status["models"], [])
 
 
 if __name__ == "__main__":

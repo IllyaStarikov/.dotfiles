@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import site
 import socket
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import psutil
 import yaml
 from click.testing import CliRunner
 from cortex.cli import cli
-from cortex.config import Config
+from cortex.config import API_KEY_VARS, Config
 from cortex.providers import ProviderRegistry
 
 from cortex import cli as cli_module, servers
@@ -51,6 +52,7 @@ exit "$(cat "$FAKE_DIR/status")"
 
 # Shares the files of the stand-in interpreter. "ollama list" fails while no server runs.
 FAKE_OLLAMA = """
+echo "$1 $OLLAMA_HOST" >> "$FAKE_DIR/hosts"
 [ "$1" = list ] && exit "$(cat "$FAKE_DIR/list_status")"
 printf '%s\\0' "$@" > "$FAKE_DIR/args"
 [ "$1" = run ] && cat > "$FAKE_DIR/stdin"
@@ -138,6 +140,8 @@ class RuntimeTestBase(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+        # patch.dict puts it back
+        os.environ.pop("OLLAMA_HOST", None)
 
     def set_child(self, out="", err="", status=0):
         """Set what the stand-in interpreter prints and returns."""
@@ -351,10 +355,15 @@ class TestServer(RuntimeTestBase):
         """Return the port that config.yaml gives a provider."""
         return yaml.safe_load(self.config_file.read_text())["providers"][provider]["port"]
 
+    def exported(self, name):
+        """Return the value of a variable that model --env exports."""
+        output = self.invoke("model", "--env").output
+        return re.search(rf'^export {name}="(.*)";$', output, re.M).group(1)
+
     def exported_port(self):
         """Return the port of the endpoint that model --env exports."""
-        output = self.invoke("model", "--env").output
-        return re.search(r'CORTEX_ENDPOINT="http://localhost:(\d+)/v1"', output).group(1)
+        endpoint = self.exported("CORTEX_ENDPOINT")
+        return re.fullmatch(r"http://localhost:(\d+)/v1", endpoint).group(1)
 
     def answering(self, *expected):
         """Let only the servers given as (provider, port) answer."""
@@ -390,10 +399,27 @@ class TestServer(RuntimeTestBase):
         self.pid_file("mlx").write_text("999999999")
         self.assertEqual(self.exported_port(), configured)
 
+    def test_exported_name_is_one_that_the_server_knows(self):
+        """mlx_lm loads the model again, or downloads it, for any name but default_model."""
+        self.linger()
+        self.assertEqual(self.exported("AVANTE_OPENAI_MODEL"), MODEL)
+
+        self.invoke("start", "-b", "-p", self.port)
+        self.assertEqual(self.exported("AVANTE_OPENAI_MODEL"), "default_model")
+        self.assertEqual(self.exported("CORTEX_MODEL"), MODEL)
+
+        # The server runs another model than the one selected now
+        self.invoke("model", "mlx-community/other")
+        self.assertEqual(self.exported("AVANTE_OPENAI_MODEL"), "mlx-community/other")
+
+        self.invoke("model", MODEL)
+        self.invoke("stop")
+        self.assertEqual(self.exported("AVANTE_OPENAI_MODEL"), MODEL)
+
     def test_trust_remote_code_is_opt_in(self):
         """A downloaded model may not run its own code unless asked to."""
         self.invoke("start")
-        self.assertIn("mlx_lm.server", self.child_args())
+        self.assertEqual(self.child_args()[:3], ["-m", "mlx_lm", "server"])
         self.assertNotIn("--trust-remote-code", self.child_args())
 
         self.invoke("start", "--trust-remote-code")
@@ -533,6 +559,28 @@ class TestServer(RuntimeTestBase):
         self.assertIn("already running", result.output)
         self.assertFalse((self.fake_dir / "args").exists())
 
+    def test_ollama_gets_the_configured_port(self):
+        """Every ollama command is told where the server is, unless the user has said so."""
+        configured = f"127.0.0.1:{self.configured_port('ollama')}"
+        hosts = self.fake_dir / "hosts"
+        patcher = patch.object(cli_module, "START_GRACE_SECONDS", 30)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        for given, expected in ((None, configured), ("", configured), ("0.0.0.0:1", "0.0.0.0:1")):
+            if given is not None:
+                os.environ["OLLAMA_HOST"] = given
+            for command, children in (
+                (["start", "-m", "llama3.2"], ["list", "serve"]),
+                (["chat", "-m", "llama3.2", "hi"], ["run"]),
+                (["chat", "-e", MODEL, "-e", "llama3.2", "hi"], ["run"]),
+            ):
+                with self.subTest(given=given, command=command):
+                    self.invoke(*command)
+                    lines = hosts.read_text().splitlines()
+                    self.assertEqual(lines, [f"{child} {expected}" for child in children])
+                    hosts.unlink()
+
     def test_missing_ollama(self):
         """Without ollama the error says what to install."""
         (self.fake_dir / "ollama").unlink()
@@ -670,16 +718,17 @@ class TestShellExports(RuntimeTestBase):
         ("google", "gemini-x", "AVANTE_GEMINI_MODEL"),
     )
 
-    def shell(self, name, code, text):
+    # The keys of a user who has one for every provider
+    KEYS = {
+        "OPENAI_API_KEY": "real-openai",
+        "ANTHROPIC_API_KEY": "real-anthropic",
+        "GEMINI_API_KEY": "real-gemini",
+    }
+
+    def shell(self, name, code, text, keys=KEYS):
         """Run code in a shell where TEXT holds text; return the exported variables."""
-        env = {
-            "PATH": os.environ["PATH"],
-            "TEXT": text,
-            "OPENAI_API_KEY": "real-openai",
-            "ANTHROPIC_API_KEY": "real-anthropic",
-            "GEMINI_API_KEY": "real-gemini",
-        }
-        flags = ["-f"] if name == "zsh" else ["--norc", "--noprofile"]
+        env = {"PATH": os.environ["PATH"], "TEXT": text, **keys}
+        flags = {"zsh": ["-f"], "bash": ["--norc", "--noprofile"]}.get(name, [])
         result = subprocess.run(
             [name, *flags, "-c", f"{code}\nenv"], env=env, capture_output=True, text=True
         )
@@ -714,6 +763,19 @@ class TestShellExports(RuntimeTestBase):
                         key.update(openai="real-openai", gemini="real-gemini", google="real-gemini")
                         if provider in key:
                             self.assertEqual(env["CORTEX_API_KEY"], key[provider])
+
+    def test_key_under_any_of_its_names(self):
+        """The shell that applies the exports picks the variable which is set there."""
+        for provider, variables in API_KEY_VARS.items():
+            self.select_model("some-model", provider)
+            output = self.invoke("model", "--env").output
+            cases = [({name: "the key", "UNRELATED": "x"}, "the key") for name in variables]
+            cases += [({name: name for name in variables}, variables[0]), ({}, "")]
+            for shell in (*self.SHELLS, "sh"):
+                for keys, expected in cases:
+                    with self.subTest(shell=shell, keys=keys):
+                        env = self.shell(shell, 'set -u; eval "$TEXT"', output, keys)
+                        self.assertEqual(env["CORTEX_API_KEY"], expected)
 
     def test_model_id_is_data(self):
         """Shell syntax in a model id is not executed."""
@@ -975,6 +1037,8 @@ class TestMain(unittest.TestCase):
             "XDG_STATE_HOME": str(self.tmp / "state"),
             "DOTFILES": str(self.tmp / "dotfiles"),
             "PYTHONPATH": str(Path(cli_module.__file__).parent.parent),
+            # The packages may be installed for the user, whose home is not HOME here
+            "PYTHONUSERBASE": site.getuserbase(),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         return subprocess.run(

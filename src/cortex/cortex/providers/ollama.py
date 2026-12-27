@@ -5,16 +5,11 @@ Ollama Provider for local model hosting.
 import asyncio
 import json
 import logging
-import subprocess
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import aiohttp
-import psutil
 
-from .. import servers
-from ..config import StateDir
-from . import BaseProvider, ModelCapability, ModelInfo, ProviderType
+from . import BaseProvider, ModelCapability, ModelInfo
 
 logger = logging.getLogger(__name__)
 
@@ -26,24 +21,10 @@ PULL_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=300)
 class OllamaProvider(BaseProvider):
     """Provider for Ollama models."""
 
-    OLLAMA_API = "http://localhost:11434/api"
-
-    @property
-    def provider_type(self) -> ProviderType:
-        """Ollama is offline once models are downloaded."""
-        return ProviderType.OFFLINE
-
-    @property
-    def requires_api_key(self) -> bool:
-        """Ollama doesn't require an API key."""
-        return False
-
-    def __init__(self, config: Optional[Dict[str, Any]] = None, state_dir: Optional[Path] = None):
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
         """Initialize Ollama provider."""
         super().__init__(config)
-        self.state = StateDir(state_dir)
-        self.port = config.get("port", 11434) if config else 11434
-        self.api_url = f"http://localhost:{self.port}/api"
+        self.api_url = f"http://localhost:{self.config.get('port', 11434)}/api"
 
     async def fetch_models(self) -> List[ModelInfo]:
         """Fetch the installed models, or a short static list if the server does not answer."""
@@ -324,68 +305,3 @@ class OllamaProvider(BaseProvider):
             # Ollama API may be unavailable
             pass
         return False
-
-    async def start_server(self, model_id: str, **kwargs) -> bool:
-        """Start Ollama server on-demand."""
-        # Check if Ollama is already running
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.api_url}/tags") as response:
-                    if response.status == 200:
-                        logger.info("Ollama server is already running")
-                        return True
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            pass
-
-        # Start Ollama server
-        logger.info("Starting Ollama server...")
-        try:
-            log_file = self.state.server_log("ollama")
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-
-            with open(log_file, "a") as log:
-                process = subprocess.Popen(
-                    ["ollama", "serve"], stdout=log, stderr=log, start_new_session=True
-                )
-
-            # Save PID for later stop
-            pid_file = self.state.pid_file("ollama")
-            pid_file.write_text(str(process.pid))
-
-            # Wait for server to be ready
-            await asyncio.sleep(2)
-            logger.info(f"Ollama server started (PID: {process.pid})")
-            return True
-        except FileNotFoundError:
-            logger.error("Ollama not found. Install with: brew install ollama")
-            return False
-        except Exception as e:
-            logger.error(f"Failed to start Ollama server: {e}")
-            return False
-
-    async def stop_server(self) -> bool:
-        """Stop the Ollama server if cortex started it; leave any other one running."""
-        try:
-            stopped = servers.stop_from_pid_file(self.state.pid_file("ollama"), "ollama")
-        except (OSError, psutil.Error) as e:
-            logger.error(f"Failed to stop Ollama server: {e}")
-            return False
-        logger.info("Ollama server stopped" if stopped else "No Ollama server started by cortex")
-        return True
-
-    async def get_server_status(self) -> Dict[str, Any]:
-        """Get Ollama server status."""
-        status = {"running": False, "port": self.port, "models": []}
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.api_url}/tags") as response:
-                    if response.status == 200:
-                        status["running"] = True
-                        data = await response.json()
-                        status["models"] = [m.get("name") for m in data.get("models", [])]
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            # Server status might be unavailable
-            pass
-
-        return status

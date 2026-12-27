@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-from cortex.providers import BaseProvider, ModelCapability, ModelInfo, ProviderType
+from cortex.providers import BaseProvider, ModelCapability, ModelInfo
 from cortex.system_utils import PerformanceTier, SystemInfo, SystemType
 
 STAND_IN = Path(__file__).resolve().parents[3] / "test" / "lib" / "stand_in.sh"
@@ -86,16 +86,6 @@ class FakeProvider(BaseProvider):
         self.download_result = download_result
         self.download_calls = []
         self.fetch_calls = 0
-        self.started_models = []
-        self.stop_calls = 0
-
-    @property
-    def provider_type(self):
-        return ProviderType.OFFLINE
-
-    @property
-    def requires_api_key(self):
-        return False
 
     async def fetch_models(self):
         self.fetch_calls += 1
@@ -108,17 +98,6 @@ class FakeProvider(BaseProvider):
 
     async def is_model_available(self, model_id):
         return any(m.id == model_id for m in self._models)
-
-    async def start_server(self, model_id, **kwargs):
-        self.started_models.append(model_id)
-        return True
-
-    async def stop_server(self):
-        self.stop_calls += 1
-        return True
-
-    async def get_server_status(self):
-        return {"running": False, "type": self.name}
 
 
 def make_response(status=200, json_data=None, text=""):

@@ -29,43 +29,38 @@ API_KEY_VARS = {
 class ConfigDefaults:
     """Default configuration values."""
 
-    version: str = "0.1.0"
-    mode: str = "offline"
-
     # Provider defaults
     providers: Dict[str, Dict[str, Any]] = None
 
-    # Preferences
-    preferences: Dict[str, Any] = None
-
     # Current model
     current_model: Dict[str, Any] = None
-
-    # Ensemble configuration
-    ensemble: Dict[str, Any] = None
 
     def __post_init__(self):
         """Initialize default values."""
         if self.providers is None:
             self.providers = {
                 "mlx": {"enabled": True, "models_dir": "~/.cache/mlx_models", "port": 8080},
-                "ollama": {"enabled": True, "models_dir": "~/.ollama/models", "port": 11434},
-                "claude": {"enabled": True, "api_key_env": "ANTHROPIC_API_KEY"},
-                "openai": {"enabled": True, "api_key_env": "OPENAI_API_KEY"},
-                "gemini": {"enabled": True, "api_key_env": "GEMINI_API_KEY"},
+                "ollama": {"enabled": True, "port": 11434},
+                "claude": {"enabled": True},
+                "openai": {"enabled": True},
+                "gemini": {"enabled": True},
             }
-
-        if self.preferences is None:
-            self.preferences = {"auto_download": False, "verbose_default": False, "theme": "dark"}
 
         if self.current_model is None:
             self.current_model = {}
 
-        if self.ensemble is None:
-            self.ensemble = {"enabled": False, "models": []}
+
+def _key_reference(provider: str) -> str:
+    """Return a shell expansion: the first variable of a cloud provider that is set."""
+    reference = ""
+    for name in reversed(API_KEY_VARS[provider]):
+        reference = f"${{{name}:-{reference}}}"
+    return reference
 
 
-def shell_exports(model_info: Dict[str, Any], providers: Dict[str, Any]) -> List[str]:
+def shell_exports(
+    model_info: Dict[str, Any], providers: Dict[str, Any], served_as: Optional[str] = None
+) -> List[str]:
     """Return the shell commands that export the settings for a model.
 
     They work in any POSIX shell. Keys of cloud providers are references, not values, and the
@@ -74,6 +69,7 @@ def shell_exports(model_info: Dict[str, Any], providers: Dict[str, Any]) -> List
     Args:
         model_info: The current model; empty to clear the settings.
         providers: The providers section of the configuration.
+        served_as: What the running MLX server calls the current model, if not by its id.
     """
     provider = canonical_provider(model_info.get("provider", ""))
     # Escaped for use between double quotes
@@ -88,7 +84,7 @@ def shell_exports(model_info: Dict[str, Any], providers: Dict[str, Any]) -> List
             ("CORTEX_ENDPOINT", endpoint),
             ("CORTEX_API_KEY", "mlx-local-no-key-needed"),
             ("AVANTE_PROVIDER", "openai"),
-            ("AVANTE_OPENAI_MODEL", model_id),
+            ("AVANTE_OPENAI_MODEL", served_as or model_id),
             ("AVANTE_OPENAI_ENDPOINT", endpoint),
         ]
     elif provider == "ollama":
@@ -103,21 +99,21 @@ def shell_exports(model_info: Dict[str, Any], providers: Dict[str, Any]) -> List
     elif provider == "claude":
         exports += [
             ("CORTEX_ENDPOINT", "https://api.anthropic.com"),
-            ("CORTEX_API_KEY", "${ANTHROPIC_API_KEY}"),
+            ("CORTEX_API_KEY", _key_reference(provider)),
             ("AVANTE_PROVIDER", "claude"),
             ("AVANTE_CLAUDE_MODEL", model_id),
         ]
     elif provider == "openai":
         exports += [
             ("CORTEX_ENDPOINT", "https://api.openai.com"),
-            ("CORTEX_API_KEY", "${OPENAI_API_KEY}"),
+            ("CORTEX_API_KEY", _key_reference(provider)),
             ("AVANTE_PROVIDER", "openai"),
             ("AVANTE_OPENAI_MODEL", model_id),
         ]
     elif provider == "gemini":
         exports += [
             ("CORTEX_ENDPOINT", "https://generativelanguage.googleapis.com"),
-            ("CORTEX_API_KEY", "${GEMINI_API_KEY}"),
+            ("CORTEX_API_KEY", _key_reference(provider)),
             ("AVANTE_PROVIDER", "gemini"),
             ("AVANTE_GEMINI_MODEL", model_id),
         ]

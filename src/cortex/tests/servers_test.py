@@ -3,6 +3,7 @@ Tests for servers.py module. The processes are stand-ins started by the tests.
 """
 
 import http.server
+import os
 import shutil
 import subprocess
 import sys
@@ -114,6 +115,13 @@ class TestProbe(unittest.TestCase):
         """Something else on the port is not the server asked for."""
         self.assertTrue(servers.is_responding("ollama", self.port))
         self.assertFalse(servers.is_responding("mlx", self.port))
+
+    def test_proxy_is_not_asked(self):
+        """A proxy from the environment cannot reach the ports of this machine."""
+        proxy = "http://127.0.0.1:9"
+        env = {"http_proxy": proxy, "all_proxy": proxy, "no_proxy": "", "NO_PROXY": ""}
+        with patch.dict(os.environ, env):
+            self.assertTrue(servers.is_responding("ollama", self.port))
 
     def test_closed_port(self):
         """Nobody listening is not an error."""

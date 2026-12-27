@@ -8,7 +8,7 @@ import asyncio
 import unittest
 from unittest.mock import MagicMock, patch
 
-from cortex.providers import ModelCapability, ProviderRegistry, ProviderType
+from cortex.providers import ModelCapability, ProviderRegistry
 from cortex.providers.google import GoogleProvider
 
 from tests.fakes import make_cm, make_response, make_session_class
@@ -33,8 +33,6 @@ class TestGoogleProvider(unittest.TestCase):
         # Canonical name matches the config key and ModelInfo.provider stamps
         # ("gemini") — the class-derived "google" broke registry lookups.
         self.assertEqual(self.provider.name, "gemini")
-        self.assertEqual(self.provider.provider_type, ProviderType.ONLINE)
-        self.assertTrue(self.provider.requires_api_key)
         self.assertEqual(self.provider.api_key, FAKE_KEY)
 
     def test_registry_resolves_canonical_name_and_alias(self):
@@ -171,19 +169,9 @@ class TestGoogleProvider(unittest.TestCase):
             self.assertFalse(GoogleProvider()._check_api_key())
 
     def test_cloud_model_lifecycle(self):
-        """Test that cloud models need no download or local server."""
+        """Test that cloud models need no download."""
         self.assertTrue(asyncio.run(self.provider.download_model("gemini-1.5-pro")))
         self.assertTrue(asyncio.run(self.provider.is_model_available("gemini-1.5-pro")))
-        self.assertTrue(asyncio.run(self.provider.start_server("gemini-1.5-pro")))
-        self.assertTrue(asyncio.run(self.provider.stop_server()))
-
-    def test_get_server_status(self):
-        """Test API status reporting."""
-        status = asyncio.run(self.provider.get_server_status())
-
-        self.assertTrue(status["running"])
-        self.assertEqual(status["type"], "api")
-        self.assertTrue(status["api_key_configured"])
 
 
 if __name__ == "__main__":

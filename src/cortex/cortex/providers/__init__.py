@@ -10,7 +10,6 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -54,14 +53,6 @@ class ModelCapability(Enum):
     VISION = "vision"
     EMBEDDING = "embedding"
     MULTIMODAL = "multimodal"
-
-
-class ProviderType(Enum):
-    """Provider categories."""
-
-    ONLINE = "online"
-    OFFLINE = "offline"
-    HYBRID = "hybrid"
 
 
 @dataclass
@@ -109,18 +100,6 @@ class BaseProvider(ABC):
         if not self.name:
             self.name = self.__class__.__name__.replace("Provider", "").lower()
 
-    @property
-    @abstractmethod
-    def provider_type(self) -> ProviderType:
-        """Return the provider type (online/offline/hybrid)."""
-        pass
-
-    @property
-    @abstractmethod
-    def requires_api_key(self) -> bool:
-        """Whether this provider requires an API key."""
-        pass
-
     def missing_key_hint(self) -> Optional[str]:
         """Say which API key to set, if the provider lists no models without it."""
         return None
@@ -138,21 +117,6 @@ class BaseProvider(ABC):
     @abstractmethod
     async def is_model_available(self, model_id: str) -> bool:
         """Check if a model is available locally or online."""
-        pass
-
-    @abstractmethod
-    async def start_server(self, model_id: str, **kwargs) -> bool:
-        """Start the model server if required."""
-        pass
-
-    @abstractmethod
-    async def stop_server(self) -> bool:
-        """Stop the model server."""
-        pass
-
-    @abstractmethod
-    async def get_server_status(self) -> Dict[str, Any]:
-        """Get the current server status."""
         pass
 
     def calculate_model_score(self, model: ModelInfo) -> float:
@@ -210,7 +174,6 @@ class ProviderRegistry:
     def __init__(self):
         """Initialize the provider registry."""
         self._providers: Dict[str, BaseProvider] = {}
-        self._initialized = False
 
     def register(self, provider: BaseProvider) -> None:
         """Register a new provider."""
@@ -223,10 +186,6 @@ class ProviderRegistry:
         if provider is None:
             provider = self._providers.get(canonical_provider(name))
         return provider
-
-    def list_providers(self) -> List[str]:
-        """List all registered provider names."""
-        return list(self._providers.keys())
 
     async def fetch_all_models(self, provider: Optional[str] = None) -> Dict[str, List[ModelInfo]]:
         """Fetch models from all registered providers, or only from the one named.
@@ -294,16 +253,8 @@ class ProviderRegistry:
 
         return categorized
 
-    async def initialize_providers(
-        self, config: Dict[str, Any], state_dir: Optional[Path] = None
-    ) -> None:
-        """Initialize all providers with configuration.
-
-        Args:
-            config: The loaded cortex configuration.
-            state_dir: Where providers keep PID files and logs; the default state directory
-                when not given.
-        """
+    async def initialize_providers(self, config: Dict[str, Any]) -> None:
+        """Initialize all providers with configuration."""
         from .anthropic import AnthropicProvider
         from .google import GoogleProvider
         from .mlx import MLXProvider
@@ -315,7 +266,7 @@ class ProviderRegistry:
             self.register(MLXProvider(config.get("providers", {}).get("mlx", {})))
 
         if config.get("providers", {}).get("ollama", {}).get("enabled", True):
-            self.register(OllamaProvider(config.get("providers", {}).get("ollama", {}), state_dir))
+            self.register(OllamaProvider(config.get("providers", {}).get("ollama", {})))
 
         if config.get("providers", {}).get("claude", {}).get("enabled", False):
             self.register(AnthropicProvider(config.get("providers", {}).get("claude", {})))
@@ -326,7 +277,6 @@ class ProviderRegistry:
         if config.get("providers", {}).get("gemini", {}).get("enabled", False):
             self.register(GoogleProvider(config.get("providers", {}).get("gemini", {})))
 
-        self._initialized = True
         logger.info("Provider registry initialized")
 
 

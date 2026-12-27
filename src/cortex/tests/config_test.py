@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ import yaml
 from cortex.cli import _log_download_stats
 from cortex.config import Config, ConfigDefaults, StateDir
 
+SHIPPED_CONFIG = Path(__file__).resolve().parents[3] / "config" / "cortex" / "config.yaml"
+
 
 class TestConfigDefaults(unittest.TestCase):
     """Test ConfigDefaults dataclass."""
@@ -21,9 +24,6 @@ class TestConfigDefaults(unittest.TestCase):
     def test_defaults_initialization(self):
         """Test that defaults are properly initialized."""
         defaults = ConfigDefaults()
-
-        self.assertEqual(defaults.version, "0.1.0")
-        self.assertEqual(defaults.mode, "offline")
 
         # Check providers
         self.assertIn("mlx", defaults.providers)
@@ -36,9 +36,16 @@ class TestConfigDefaults(unittest.TestCase):
         self.assertTrue(defaults.providers["mlx"]["enabled"])
         self.assertEqual(defaults.providers["mlx"]["port"], 8080)
 
-        # Check preferences
-        self.assertFalse(defaults.preferences["auto_download"])
-        self.assertEqual(defaults.preferences["theme"], "dark")
+    def test_shipped_file_has_only_known_settings(self):
+        """Test that config.yaml offers no setting that nothing reads."""
+        read = {name: {"enabled"} for name in ("mlx", "ollama", "claude", "openai", "gemini")}
+        read["mlx"] |= {"models_dir", "port"}
+        read["ollama"] |= {"port"}
+
+        for settings in (yaml.safe_load(SHIPPED_CONFIG.read_text()), asdict(ConfigDefaults())):
+            self.assertEqual(set(settings), {"providers", "current_model"})
+            named = {name: set(values) for name, values in settings["providers"].items()}
+            self.assertEqual(named, read)
 
 
 class TestConfig(unittest.TestCase):
@@ -88,8 +95,7 @@ class TestConfig(unittest.TestCase):
                 self.assertEqual(config.config_file, self.config_dir / "config.yaml")
                 self.assertIsInstance(config.data, dict)
                 # Defaults are merged in
-                self.assertEqual(config.data["version"], "0.1.0")
-                self.assertIn("providers", config.data)
+                self.assertEqual(config.data["providers"], ConfigDefaults().providers)
 
     def test_load_config_from_file(self):
         """Test loading configuration from existing file."""

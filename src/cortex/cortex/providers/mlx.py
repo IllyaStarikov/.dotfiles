@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
-from . import BaseProvider, ModelCapability, ModelInfo, ProviderType
+from . import BaseProvider, ModelCapability, ModelInfo
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,12 @@ DEFAULT_MODELS_DIR = "~/.cache/mlx_models"
 
 # Where older versions downloaded to, whatever the config said
 LEGACY_MODELS_DIR = "~/.cache/mlx"
+
+# What the hub calls the models that answer a prompt. Some have no tag at all.
+PROMPT_TAGS = ("text-generation", "image-text-to-text", "any-to-any", None)
+
+# Speech and music models, which mlx_lm cannot run. Not all of them have a tag.
+AUDIO_MODEL = re.compile(r"whisper|parakeet|kokoro|roformer|-(tts|asr)")
 
 
 def mlx_models_dir(provider_config: Optional[Dict[str, Any]] = None) -> Path:
@@ -42,9 +48,17 @@ def hub_cache_dir() -> Path:
 
 def _is_complete(model_dir: Path) -> bool:
     """Whether a directory holds a model, and not the start or the remains of a download."""
-    return (model_dir / "config.json").is_file() and any(
-        weights.is_file() for weights in model_dir.glob("*.safetensors")
-    )
+    if not (model_dir / "config.json").is_file():
+        return False
+    index = model_dir / "model.safetensors.index.json"
+    if not index.is_file():
+        return any(weights.is_file() for weights in model_dir.glob("*.safetensors"))
+    # The weights are in several files, which arrive one after the other
+    try:
+        names = set(json.loads(index.read_text())["weight_map"].values())
+        return bool(names) and all((model_dir / name).is_file() for name in names)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return False
 
 
 def _find_downloaded(provider_config: Optional[Dict[str, Any]], model_id: str) -> Optional[Path]:
@@ -64,6 +78,20 @@ def find_local_model(provider_config: Optional[Dict[str, Any]], model_id: str) -
     )
 
 
+def local_model_dirs(provider_config: Optional[Dict[str, Any]]) -> Dict[str, Path]:
+    """Map the id of every complete local model to its directory."""
+    model_ids = []
+    for root in (mlx_models_dir(provider_config), Path(LEGACY_MODELS_DIR).expanduser()):
+        # A dot marks a download in progress
+        model_ids += [d.name.replace("_", "/", 1) for d in sorted(root.glob("[!.]*"))]
+    # The cache is shared with other tools; only this organization is known to be MLX
+    for repo_dir in sorted(hub_cache_dir().glob("models--mlx-community--*")):
+        model_ids.append(repo_dir.name[len("models--") :].replace("--", "/", 1))
+
+    found = {model_id: find_local_model(provider_config, model_id) for model_id in model_ids}
+    return {model_id: model_dir for model_id, model_dir in found.items() if model_dir}
+
+
 def mlx_model_source(provider_config: Optional[Dict[str, Any]], model_id: str) -> str:
     """Return what to pass to mlx_lm as the model: the downloaded copy if any, else the id.
 
@@ -80,30 +108,19 @@ class MLXProvider(BaseProvider):
     HUB_TIMEOUT = aiohttp.ClientTimeout(total=30)
     HUB_FIELDS = ("safetensors", "pipeline_tag", "tags", "downloads", "likes", "library_name")
 
-    @property
-    def provider_type(self) -> ProviderType:
-        """MLX is offline once models are downloaded."""
-        return ProviderType.OFFLINE
-
-    @property
-    def requires_api_key(self) -> bool:
-        """MLX doesn't require an API key."""
-        return False
-
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         """Initialize MLX provider."""
         super().__init__(config)
         self.mlx_path = mlx_models_dir(self.config)
-        self.port = self.config.get("port", 8080)
-        self.server_process = None
 
     def _local_path(self, model_id: str) -> Path:
         """Return where a model is downloaded to."""
         return self.mlx_path / model_id.replace("/", "_")
 
     async def fetch_models(self) -> List[ModelInfo]:
-        """Fetch MLX models from HuggingFace Hub."""
+        """Fetch the MLX models that answer a prompt from HuggingFace Hub."""
         models = []
+        other_ids = set()
 
         # Everything needed comes from the one list request. Asking for fields by name
         # replaces the hub's default set, so each field used below has to be listed.
@@ -133,6 +150,10 @@ class MLXProvider(BaseProvider):
                             ):
                                 continue
 
+                            if not self._answers_prompts(model_data):
+                                other_ids.add(model_id)
+                                continue
+
                             # Extract model info from the data
                             model_info = self._parse_huggingface_model(model_data)
                             if model_info:
@@ -155,7 +176,8 @@ class MLXProvider(BaseProvider):
         for local_model in local_models:
             hub_model = fetched.get(local_model.id)
             if hub_model is None:
-                models.append(local_model)
+                if local_model.id not in other_ids:
+                    models.append(local_model)
             else:
                 # What is on disk is exact; the hub entry may be an estimate.
                 hub_model.size_gb = local_model.size_gb
@@ -165,6 +187,14 @@ class MLXProvider(BaseProvider):
                 hub_model.metadata["size_unknown"] = False
 
         return models
+
+    def _answers_prompts(self, model_data: Dict[str, Any]) -> bool:
+        """Whether an entry of the HuggingFace model list is no speech or image model."""
+        return (
+            model_data.get("pipeline_tag") in PROMPT_TAGS
+            and not (model_data.get("library_name") or "").startswith("mlx-audio")
+            and not AUDIO_MODEL.search(model_data.get("id", "").lower())
+        )
 
     def _parse_huggingface_model(self, model_data: Dict[str, Any]) -> Optional[ModelInfo]:
         """Parse an entry of the HuggingFace model list into ModelInfo."""
@@ -275,6 +305,10 @@ class MLXProvider(BaseProvider):
         model_lower = model_name.lower()
         pipeline_tag = model_details.get("pipeline_tag") or ""
 
+        # Before the tags: the hub has some of these as text-generation
+        if "embed" in model_lower:
+            return [ModelCapability.EMBEDDING]
+
         # Check tags first
         if "code" in tags or "text-generation" in tags:
             capabilities.append(ModelCapability.CHAT)
@@ -312,24 +346,13 @@ class MLXProvider(BaseProvider):
 
         return capabilities
 
-    def _local_model_dirs(self) -> Dict[str, Path]:
-        """Map the id of every complete local model to its directory."""
-        model_ids = []
-        for root in (self.mlx_path, Path(LEGACY_MODELS_DIR).expanduser()):
-            # A dot marks a download in progress
-            model_ids += [d.name.replace("_", "/", 1) for d in sorted(root.glob("[!.]*"))]
-        # The cache is shared with other tools; only this organization is known to be MLX
-        for repo_dir in sorted(hub_cache_dir().glob("models--mlx-community--*")):
-            model_ids.append(repo_dir.name[len("models--") :].replace("--", "/", 1))
-
-        found = {model_id: find_local_model(self.config, model_id) for model_id in model_ids}
-        return {model_id: model_dir for model_id, model_dir in found.items() if model_dir}
-
     async def _scan_local_models(self) -> List[ModelInfo]:
         """Scan for locally downloaded MLX models."""
         models = []
 
-        for model_id, model_dir in self._local_model_dirs().items():
+        for model_id, model_dir in local_model_dirs(self.config).items():
+            if AUDIO_MODEL.search(model_id.lower()):
+                continue
             try:
                 config = json.loads((model_dir / "config.json").read_text())
 
@@ -338,21 +361,16 @@ class MLXProvider(BaseProvider):
                     1024**3
                 )
 
-                # Extract capabilities from config
-                capabilities = [ModelCapability.CHAT]
-                architectures = config.get("architectures", [])
-                if any("Code" in arch for arch in architectures):
-                    capabilities.insert(0, ModelCapability.CODE)
-
+                name = model_id.split("/")[-1]
                 models.append(
                     ModelInfo(
                         id=model_id,
-                        name=model_id.split("/")[-1],
+                        name=name,
                         provider="mlx",
                         size_gb=size_gb,
                         ram_gb=size_gb * 1.2,
                         context_window=config.get("max_position_embeddings", 0),
-                        capabilities=capabilities,
+                        capabilities=self._extract_capabilities(name, [], {}),
                         online=False,
                         open_source=True,
                         recommended_ram=size_gb * 1.2,
@@ -361,7 +379,7 @@ class MLXProvider(BaseProvider):
                             "downloaded": True,
                             "local_path": str(model_dir),
                             "model_type": config.get("model_type"),
-                            "architectures": architectures,
+                            "architectures": config.get("architectures", []),
                         },
                     )
                 )
@@ -457,53 +475,3 @@ class MLXProvider(BaseProvider):
     async def is_model_available(self, model_id: str) -> bool:
         """Check if a model is available locally."""
         return find_local_model(self.config, model_id) is not None
-
-    async def start_server(self, model_id: str, **kwargs) -> bool:
-        """Start MLX server with specified model."""
-        try:
-            # Stop existing server if running
-            await self.stop_server()
-
-            cmd = ["mlx_lm.server", "--port", str(self.port)]
-            cmd += ["--model", mlx_model_source(self.config, model_id)]
-
-            self.server_process = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-
-            # Wait a bit for server to start
-            await asyncio.sleep(3)
-
-            # Check if server is running
-            if self.server_process.returncode is None:
-                logger.info(f"MLX server started with model {model_id}")
-                return True
-            else:
-                logger.error("MLX server failed to start")
-                return False
-
-        except Exception as e:
-            logger.error(f"Error starting MLX server: {e}")
-            return False
-
-    async def stop_server(self) -> bool:
-        """Stop MLX server."""
-        if self.server_process:
-            try:
-                self.server_process.terminate()
-                await self.server_process.wait()
-                self.server_process = None
-                logger.info("MLX server stopped")
-                return True
-            except Exception as e:
-                logger.error(f"Error stopping MLX server: {e}")
-                return False
-        return True
-
-    async def get_server_status(self) -> Dict[str, Any]:
-        """Get MLX server status."""
-        return {
-            "running": self.server_process is not None and self.server_process.returncode is None,
-            "port": self.port,
-            "type": "mlx",
-        }

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
-from . import BaseProvider, ModelCapability, ModelInfo, ProviderType
+from . import BaseProvider, ModelCapability, ModelInfo
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +33,6 @@ class AnthropicProvider(BaseProvider):
     # https://platform.claude.com/docs/en/models/overview
     FALLBACK_MODEL_IDS = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5")
     FALLBACK_LIMITS = {"max_input_tokens": 1000000, "max_tokens": 128000}
-
-    @property
-    def provider_type(self) -> ProviderType:
-        """Anthropic is an online API provider."""
-        return ProviderType.ONLINE
-
-    @property
-    def requires_api_key(self) -> bool:
-        """Anthropic requires an API key."""
-        return True
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         """Initialize Anthropic provider."""
@@ -190,20 +180,3 @@ class AnthropicProvider(BaseProvider):
     async def is_model_available(self, model_id: str) -> bool:
         """Check if model is available (API key configured)."""
         return self._check_api_key()
-
-    async def start_server(self, model_id: str, **kwargs) -> bool:
-        """No server needed for API access."""
-        return True
-
-    async def stop_server(self) -> bool:
-        """No server to stop."""
-        return True
-
-    async def get_server_status(self) -> Dict[str, Any]:
-        """Get API status."""
-        return {
-            "running": True,
-            "type": "api",
-            "api_key_configured": self._check_api_key(),
-            "endpoint": "https://api.anthropic.com",
-        }

@@ -16,10 +16,10 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import aiohttp
-from cortex.providers import ModelCapability, ModelInfo, ProviderType
+from cortex.providers import ModelCapability, ModelInfo
 from cortex.providers.mlx import MLXProvider, mlx_model_source
 
 from tests.fakes import make_cm, make_response, make_session_class, stand_in
@@ -63,7 +63,7 @@ class TestMLXProvider(unittest.TestCase):
         env_patcher = patch.dict(os.environ, env, clear=True)
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
-        self.provider = MLXProvider({"models_dir": f"{self.temp_dir}/mlx", "port": 9999})
+        self.provider = MLXProvider({"models_dir": f"{self.temp_dir}/mlx"})
 
     def _plant(self, path, config="{}"):
         """Create a downloaded model."""
@@ -94,11 +94,7 @@ class TestMLXProvider(unittest.TestCase):
     def test_initialization(self):
         """Test MLX provider initialization."""
         self.assertEqual(self.provider.name, "mlx")
-        self.assertEqual(self.provider.provider_type, ProviderType.OFFLINE)
-        self.assertFalse(self.provider.requires_api_key)
-        self.assertEqual(self.provider.port, 9999)
-        self.assertEqual(MLXProvider().port, 8080)
-        self.assertIsNone(self.provider.server_process)
+        self.assertEqual(self.provider.mlx_path, Path(self.temp_dir) / "mlx")
 
     def test_fetch_models_success(self):
         """Test fetching MLX models from the hub API."""
@@ -192,6 +188,51 @@ class TestMLXProvider(unittest.TestCase):
             models = asyncio.run(self.provider.fetch_models())
 
         self.assertEqual([m.id for m in models], ["mlx-community/good-model-7b"])
+
+    def test_fetch_models_lists_only_models_that_answer_a_prompt(self):
+        """Test that speech and image models are left out, tagged or not."""
+        models = self._fetch(
+            _hub_model("mlx-community/chat", pipeline_tag="text-generation"),
+            _hub_model("mlx-community/vision", pipeline_tag="image-text-to-text"),
+            _hub_model("mlx-community/omni", pipeline_tag="any-to-any"),
+            _hub_model("mlx-community/untagged", pipeline_tag=None),
+            _hub_model("mlx-community/parrot", pipeline_tag="automatic-speech-recognition"),
+            _hub_model("mlx-community/speaker", pipeline_tag="text-to-speech"),
+            _hub_model("mlx-community/painter", pipeline_tag="text-to-image"),
+            _hub_model("mlx-community/S3TokenizerV2", library_name="mlx-audio-plus"),
+            _hub_model("mlx-community/whisper-small.en-mlx", library_name="mlx"),
+            _hub_model("mlx-community/mel-roformer-mlx"),
+        )
+
+        expected = ["chat", "vision", "omni", "untagged"]
+        self.assertEqual([m.name for m in models], expected)
+
+    def test_downloaded_model_of_another_kind_is_not_listed(self):
+        """Test a local copy, whose files do not tell what kind of model it is."""
+        for name in ("speaker", "whisper-tiny", "Qwen3-TTS-12Hz", "chat"):
+            self._plant(self._hub_snapshot(f"mlx-community/{name}"))
+        speaker = _hub_model("mlx-community/speaker", pipeline_tag="text-to-speech")
+
+        self.assertEqual([m.name for m in self._fetch(speaker)], ["chat"])
+
+    def test_embedding_models_cannot_chat(self):
+        """Test that the name decides, because the hub tags some of them text-generation."""
+        name = "mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ"
+        tag = "text-generation"
+        (model,) = self._fetch(_hub_model(name, [tag], pipeline_tag=tag))
+        self.assertEqual(model.capabilities, [ModelCapability.EMBEDDING])
+
+        self._plant(self._hub_snapshot(name))
+        (model,) = asyncio.run(self.provider._scan_local_models())
+        self.assertEqual(model.capabilities, [ModelCapability.EMBEDDING])
+
+    def test_downloaded_coding_model_is_listed_as_one(self):
+        """Test the capabilities of a local copy when the hub cannot be asked."""
+        self._plant(self._hub_snapshot("mlx-community/Qwen2.5-Coder-7B-Instruct-4bit"))
+
+        (model,) = self._fetch()
+
+        self.assertEqual(set(model.capabilities), {ModelCapability.CHAT, ModelCapability.CODE})
 
     def test_fetch_models_hub_offline(self):
         """Test fetching models when the hub API is unreachable."""
@@ -427,6 +468,33 @@ class TestMLXProvider(unittest.TestCase):
                 self.assertFalse(asyncio.run(self.provider.is_model_available("mlx-community/m")))
                 self.assertEqual(asyncio.run(self.provider._scan_local_models()), [])
 
+    def test_part_of_a_sharded_model_is_not_a_model(self):
+        """Test an interrupted download, which leaves the files that were finished."""
+
+        def found():
+            listed = asyncio.run(self.provider._scan_local_models())
+            available = asyncio.run(self.provider.is_model_available("mlx-community/m"))
+            self.assertEqual([m.id for m in listed], ["mlx-community/m"] * available)
+            return available
+
+        model_dir = self._hub_snapshot("mlx-community/m")
+        model_dir.mkdir(parents=True)
+        (model_dir / "config.json").write_text("{}")
+        index = model_dir / "model.safetensors.index.json"
+        shards = [f"model-0000{n}-of-00002.safetensors" for n in (1, 2)]
+        index.write_text(json.dumps({"weight_map": {"a": shards[0], "b": shards[1]}}))
+
+        (model_dir / shards[0]).touch()
+        self.assertFalse(found())
+        (model_dir / shards[1]).touch()
+        self.assertTrue(found())
+
+        weight_maps = ("[]", "{}", '{"a": 1}')
+        for broken in ("", "[]", "{}", *(f'{{"weight_map": {given}}}' for given in weight_maps)):
+            with self.subTest(broken=broken):
+                index.write_text(broken)
+                self.assertFalse(found())
+
     def test_hub_cache_can_be_moved(self):
         """Test the variables that HuggingFace tools read."""
         root = Path(self.temp_dir) / "moved"
@@ -466,6 +534,7 @@ class TestMLXProvider(unittest.TestCase):
         self.assertEqual(models[0].metadata["local_path"], str(model_dir))
         self.assertEqual(models[0].context_window, 4096)
         self.assertTrue(models[0].metadata["downloaded"])
+        self.assertEqual(models[0].capabilities, [ModelCapability.CHAT])
 
     def test_scan_skips_only_the_unreadable_model(self):
         """Test that a broken config.json does not hide the other models."""
@@ -475,46 +544,6 @@ class TestMLXProvider(unittest.TestCase):
         models = asyncio.run(self.provider._scan_local_models())
 
         self.assertEqual([m.id for m in models], ["mlx-community/b"])
-
-    def test_get_server_status_stopped(self):
-        """Test server status when no server is running."""
-        status = asyncio.run(self.provider.get_server_status())
-
-        self.assertFalse(status["running"])
-        self.assertEqual(status["port"], 9999)
-        self.assertEqual(status["type"], "mlx")
-
-    def test_start_server(self):
-        """Test the command, and that a server which exits at once was not started."""
-        for returncode, started in ((None, True), (1, False)):
-            with self.subTest(returncode=returncode):
-                self.provider.server_process = None
-                spawn = AsyncMock(return_value=MagicMock(returncode=returncode))
-                with (
-                    patch("asyncio.create_subprocess_exec", spawn),
-                    patch("asyncio.sleep", AsyncMock()),
-                ):
-                    self.assertEqual(asyncio.run(self.provider.start_server("org/m")), started)
-
-                command = ("mlx_lm.server", "--port", "9999", "--model", "org/m")
-                self.assertEqual(spawn.call_args[0], command)
-                status = asyncio.run(self.provider.get_server_status())
-                self.assertEqual(status["running"], started)
-
-    def test_stop_server_terminates_the_process(self):
-        """Test that the server is asked to end, waited for and forgotten."""
-        process = MagicMock(returncode=None, wait=AsyncMock())
-        self.provider.server_process = process
-
-        self.assertTrue(asyncio.run(self.provider.stop_server()))
-
-        process.terminate.assert_called_once_with()
-        process.wait.assert_awaited_once_with()
-        self.assertFalse(asyncio.run(self.provider.get_server_status())["running"])
-
-    def test_stop_server_without_process(self):
-        """Test stopping when no server process exists."""
-        self.assertTrue(asyncio.run(self.provider.stop_server()))
 
 
 if __name__ == "__main__":
