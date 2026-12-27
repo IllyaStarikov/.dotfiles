@@ -293,7 +293,118 @@ test_migration_commands_are_there() {
   done
 }
 
+# What a page installs with Homebrew is on the lists of install.sh, so that the configs use it.
+test_homebrew_packages_are_those_of_install() {
+  local name
+  local -a installed=(${(f)"$(jq -r '.brew[][]' "$DOTFILES_DIR/config/packages.json")"})
+  local -a names=(${(uf)"$(
+    cat "$PAGES"/*.md | shell_code | sed -E 's/ +#.*$//' \
+      | sed -nE 's/^.*brew (re)?install( --cask)? +([^<].*)$/\3/p' | tr ' ' '\n'
+    grep -ohE '\bfont-[a-z0-9-]+' "$PAGES"/*.md
+  )"})
+  assert_greater_than $#names 1 "the pages should install something" || return
+  for name in $names; do
+    (( ${installed[(Ie)$name]} )) || fail "install.sh does not install $name"
+  done
+}
+
+# ---- System settings ----
+
+# Commands are for the settings that install.sh leaves alone.
+test_settings_to_change_by_hand_are_not_those_of_install() {
+  local code domain key
+  code="$(section macos.md "System Settings" | shell_code)"
+  assert_contains "$code" "defaults write" "the commands should be found" || return
+  new_sandbox
+  fake defaults
+  run_code "$code" zsh -f -e || return
+  calls | sed -n 's/^defaults write //p' | sed 's/^-g /NSGlobalDomain /' \
+    | while read -r domain key _; do
+      jq -e --arg domain "$domain" --arg key "$key" '.[$domain] | has($key) | not' \
+        "$DOTFILES_DIR/config/macos-defaults.json" >/dev/null \
+        || fail "install.sh sets $key"
+    done
+}
+
 # ---- Fixes ----
+
+# 256 is what macOS gives to a program that asks for nothing else.
+test_open_files_fix_raises_the_limit() {
+  local code
+  code="$(section macos.md Troubleshooting | shell_code | grep ulimit)"
+  assert_not_empty "$code" "the commands should be found" || return
+  new_sandbox
+  in_sandbox zsh -f -c "ulimit -S -n 256; $code"$'\nprint -r -- "LIMIT $(ulimit -n)"'
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_greater_than "$(print -r -- "$OUT" | sed -n 's/^LIMIT //p')" 1024
+}
+
+# All of the prefix is too much: on an Intel Mac, /usr/local also has files of other programs.
+test_homebrew_fixes_change_no_owners_and_add_no_taps() {
+  local code
+  code="$(section troubleshooting.md "Homebrew Problems" | shell_code | sed 's/<package>/fd/')"
+  assert_contains "$code" brew "the commands should be found" || return
+  new_sandbox
+  # For "brew --prefix": a directory that has something in it
+  fake brew 'echo "$HOME/.dotfiles"'
+  fake arch
+  fake whoami 'echo tester'
+  run_code "$code" zsh -f -e || return
+  assert_empty "$(calls | grep -E 'chown|brew tap')"
+}
+
+test_dns_fix_goes_back_to_the_servers_of_the_network() {
+  local code
+  local -a changes
+  code="$(section troubleshooting.md "Network-Related Issues" | shell_code)"
+  assert_contains "$code" networksetup "the commands should be found" || return
+  new_sandbox
+  local name
+  for name in wifi-debug scutil brew pip; do fake $name; done
+  run_code "$code" zsh -f -e || return
+  changes=(${(f)"$(calls | grep -E '^sudo networksetup -setdnsservers ')"})
+  assert_equals "${changes[-1]}" "sudo networksetup -setdnsservers Wi-Fi empty"
+}
+
+test_shell_profile_lists_functions() {
+  local code
+  code="$(section troubleshooting.md "Slow Shell Startup" | shell_code | grep zprof)"
+  assert_not_empty "$code" "the command should be found" || return
+  new_sandbox
+  in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
+  assert_equals "$RC" 0 "$OUT_END"
+  in_sandbox env DOTFILES_SKIP_ZINIT_INSTALL=1 zsh -f -c "$code"
+  assert_match "$OUT" "calls +time +self" "$OUT_END"
+  assert_match "$OUT" "compinit" "the functions of zshrc should be in the list"
+}
+
+# A directory that is not a clone, such as the content of a ZIP file, gets replaced by one.
+test_complete_reset_makes_a_clone_and_keeps_your_files() {
+  local code file private
+  code="$(section troubleshooting.md "Complete Reset" | shell_code)"
+  assert_contains "$code" "git clone" "the commands should be found" || return
+  for private in with without; do
+    new_sandbox
+    cp -R "$SB_REPO" "$SANDBOX/upstream"
+    write_file "$SANDBOX/upstream/.git/HEAD" "from the clone"
+    rm "$SANDBOX/upstream/src/setup/install.sh"
+    write_file "$SANDBOX/upstream/src/setup/install.sh" \
+      $'#!/usr/bin/env zsh\nprint -r -- "${0:A}" >"$HOME/installed"'
+    chmod +x "$SANDBOX/upstream/src/setup/install.sh"
+    fake git "[ \"\$1\" != clone ] || cp -R '$SANDBOX/upstream' \"\$3\""
+    write_file "$SB_REPO/src/my-change" "not pushed"
+    [[ $private == with ]] && write_file "$SB_REPO/.dotfiles.private/work" "private"
+
+    run_code "$code" zsh -f || return
+    assert_file_exists "$SB_REPO/.git/HEAD"
+    assert_equals "$(cat "$SB_HOME/installed" 2>&1)" "${SB_REPO:A}/src/setup/install.sh"
+    file=("$SB_HOME"/.dotfiles*/src/my-change(N))
+    assert_equals "$(cat $file </dev/null 2>&1)" "not pushed" "the old copy"
+    if [[ $private == with ]]; then
+      assert_equals "$(cat "$SB_REPO/.dotfiles.private/work" 2>&1)" "private" "the private clone"
+    fi
+  done
+}
 
 # Fail when one of the recorded calls ends tmux sessions.
 assert_sessions_survive() {

@@ -3,7 +3,7 @@
 Install the dotfiles on macOS or Linux.
 
 - [Linux](linux.md) - Supported systems, fonts, clipboard, uninstalling
-- [macOS](macos.md) - System settings and tips
+- [macOS](macos.md) - Homebrew, fonts, system settings, error messages
 - [Migration](migration.md) - Coming from another terminal or editor, and going back
 - [Troubleshooting](troubleshooting.md) - Fixes for common problems
 

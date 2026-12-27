@@ -1,186 +1,66 @@
-# macOS-Specific Setup
+# macOS Setup Guide
 
-> **Optimizations and configurations for macOS environments**
+What is different on a Mac. The [Setup Guide](README.md) covers the rest.
 
-## System Preferences
+## Installation
 
-### Essential macOS Settings
+Cloning the repository needs `git`. On a new Mac, `xcode-select --install` installs it with Apple's
+Command Line Tools. Then follow the [Quick Install](README.md#quick-install).
+
+`install.sh` installs [Homebrew](https://brew.sh) in `/opt/homebrew` on Apple Silicon and in
+`/usr/local` on an Intel Mac. The shell looks for commands in both, so you do not have to add
+anything to `~/.zprofile`.
+
+A full install includes the terminal [WezTerm](../usage/tools/wezterm.md). The config for
+[kitty](../usage/tools/kitty.md) is linked as well. Homebrew no longer installs
+[Alacritty](../usage/tools/alacritty.md) on a Mac, because Gatekeeper rejects the application.
+
+## Fonts
+
+The terminal configs use JetBrainsMono Nerd Font, which a full install includes. After
+`install.sh --core`, install it yourself:
 
 ```bash
-# Show hidden files in Finder
-defaults write com.apple.finder AppleShowAllFiles -bool true
-killall Finder
+brew install --cask font-jetbrains-mono-nerd-font
+```
 
-# Enable key repeat (for vim users)
-defaults write -g ApplePressAndHoldEnabled -bool false
+kitty takes only the icons from it. For the text it needs
+[JetBrains Mono](https://www.jetbrains.com/lp/mono/), which `install.sh` does not install.
 
-# Faster key repeat
-defaults write -g KeyRepeat -int 2
-defaults write -g InitialKeyRepeat -int 15
+In a terminal without a config here, choose the font in its settings.
 
-# Disable smart quotes and dashes
+## System Settings
+
+A full install applies the settings in
+[`config/macos-defaults.json`](../../config/macos-defaults.json): the Finder shows hidden files, and
+a key that you hold down repeats soon and fast instead of offering accents. To keep your own, delete
+a setting there before you install. If the keyboard is the same afterwards, log out and in again.
+
+It leaves smart quotes and dashes on. To turn them off, also restart the applications that are open:
+
+```bash
 defaults write -g NSAutomaticQuoteSubstitutionEnabled -bool false
 defaults write -g NSAutomaticDashSubstitutionEnabled -bool false
 ```
 
-### Development Environment
-
-```bash
-# Install Xcode Command Line Tools
-xcode-select --install
-
-# Accept Xcode license
-sudo xcodebuild -license accept
-```
-
-## Architecture-Specific Setup
-
-### Apple Silicon (M1/M2/M3)
-
-```bash
-# Rosetta 2 for x86_64 compatibility
-softwareupdate --install-rosetta --agree-to-license
-
-# Homebrew installation path
-# Apple Silicon: /opt/homebrew
-# Intel: /usr/local
-```
-
-### Path Configuration
-
-Add to `~/.zprofile`:
-
-```bash
-# Apple Silicon Homebrew
-if [[ -f /opt/homebrew/bin/brew ]]; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
-fi
-
-# Intel Homebrew
-if [[ -f /usr/local/bin/brew ]]; then
-    eval "$(/usr/local/bin/brew shellenv)"
-fi
-```
-
-## Security Considerations
-
-### Gatekeeper
-
-```bash
-# Allow apps from anywhere (use carefully)
-sudo spctl --master-disable
-
-# Re-enable Gatekeeper
-sudo spctl --master-enable
-```
-
-### File Permissions
-
-```bash
-# Fix Homebrew permissions
-sudo chown -R $(whoami) $(brew --prefix)/*
-
-# Fix npm permissions
-mkdir ~/.npm-global
-npm config set prefix '~/.npm-global'
-echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.zprofile
-```
-
-## Performance Optimizations
-
-### Shell Performance
-
-```bash
-# Disable Homebrew auto-update
-export HOMEBREW_NO_AUTO_UPDATE=1
-
-# Speed up zsh completion
-zstyle ':completion:*' use-cache on
-zstyle ':completion:*' cache-path ~/.zsh/cache
-```
-
-### System Resources
-
-```bash
-# Increase file descriptor limit
-ulimit -n 10240
-
-# Add to /etc/sysctl.conf
-kern.maxfiles=65536
-kern.maxfilesperproc=65536
-```
-
-## Font Configuration
-
-### Terminal Fonts
-
-1. **Install via Homebrew**:
-
-   ```bash
-   brew install --cask font-fira-code-nerd-font
-   ```
-
-2. **Configure applications**:
-   - **Alacritty**: Automatically configured
-   - **Terminal.app**: Preferences → Profiles → Text → Font
-   - **iTerm2**: Preferences → Profiles → Text → Font
-
-### Font Smoothing
-
-```bash
-# Adjust font smoothing (if text appears too thin)
-defaults -currentHost write -g AppleFontSmoothing -int 2
-```
-
-## Application-Specific Setup
-
-### Alacritty
-
-```bash
-# Grant full disk access for better performance
-# System Preferences → Security & Privacy → Privacy → Full Disk Access
-# Add: /Applications/Alacritty.app
-```
-
-### tmux
-
-```bash
-# Install tmux-256color terminfo
-curl -LO https://invisible-island.net/datafiles/current/terminfo.src.gz
-gunzip terminfo.src.gz
-tic -xe tmux-256color terminfo.src
-```
-
 ## Troubleshooting
 
-### Common macOS Issues
+**"invalid active developer path"**: The Command Line Tools are missing. Run
+`xcode-select --install`.
 
-| Issue                                         | Solution                            |
-| --------------------------------------------- | ----------------------------------- |
-| "xcrun: error: invalid active developer path" | `xcode-select --install`            |
-| Homebrew SSL certificate errors               | `brew install ca-certificates`      |
-| "operation not permitted" errors              | Grant Full Disk Access to Terminal  |
-| Slow terminal startup                         | Disable shell integration in iTerm2 |
-| Font rendering issues                         | Adjust AppleFontSmoothing value     |
+**macOS refuses to open an application**: If you trust it, go to System Settings → Privacy &
+Security and click Open Anyway. That is for this application only, so
+[Gatekeeper](https://support.apple.com/102445) still checks the others.
 
-### Reset Shell Environment
+**"Operation not permitted"**: macOS protects some directories, such as `~/Documents`, from
+applications. Allow your terminal in System Settings → Privacy & Security → Full Disk Access, then
+quit it and open it again.
+
+**"Too many open files"**: macOS lets a program open 256 files, unless something raises the limit.
 
 ```bash
-# Reset PATH to default
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-
-# Reload shell configuration
-exec zsh -l
+ulimit -n          # The limit in this shell
+ulimit -n 10240    # Only if that is lower. It lasts until the shell ends
 ```
 
-## References
-
-- [macOS Setup Guide](https://sourabhbajaj.com/mac-setup/)
-- [Homebrew Documentation](https://docs.brew.sh)
-- [Apple Developer - Shell Scripting](https://developer.apple.com/library/archive/documentation/OpenSource/Conceptual/ShellScripting/)
-
----
-
-<p align="center">
-  <a href="README.md">← Back to Setup</a>
-</p>
+See [Troubleshooting](troubleshooting.md) for problems that are not specific to macOS.

@@ -5,12 +5,7 @@
 ## Quick Diagnostics
 
 ```bash
-# Run comprehensive health check
-nvim +checkhealth
-brew doctor
-
-# Individual component checks
-brew doctor                      # Homebrew issues
+brew doctor                     # Homebrew issues
 nvim +checkhealth               # Neovim configuration
 tmux info                       # tmux server status
 echo $SHELL                     # Current shell
@@ -20,28 +15,32 @@ echo $SHELL                     # Current shell
 
 ### Homebrew Problems
 
-**Cannot install in Homebrew on ARM processor**
+**"Cannot install under Rosetta 2 in ARM default prefix"**
+
+The terminal runs as an Intel program. Run Homebrew as an Apple Silicon one:
 
 ```bash
-# Solution: Ensure correct architecture
-arch -arm64 brew install <package>  # Apple Silicon
-arch -x86_64 brew install <package> # Intel/Rosetta
+arch -arm64 brew install <package>
 ```
+
+**"Cannot install in Homebrew on ARM processor in Intel default prefix"**
+
+This is an Intel Homebrew in `/usr/local`, for example from an older Mac. Install
+[Homebrew](https://brew.sh) again. The new one goes to `/opt/homebrew`, and the shell looks there
+first.
 
 **Permission denied errors**
 
 ```bash
-# Fix Homebrew permissions
-sudo chown -R $(whoami) $(brew --prefix)/*
+# Names the directories that you cannot write to, and the commands that repair them
 brew doctor
 ```
 
 **No formulae found**
 
 ```bash
-# Update Homebrew
+# Get the current list of packages
 brew update
-brew tap homebrew/core
 ```
 
 ### Shell Configuration
@@ -70,8 +69,8 @@ ls -la ~/.local/share/zinit
 rm -rf ~/.local/share/zinit
 exec zsh  # Will auto-reinstall
 
-# Check plugin loading
-zinit status
+# List the loaded plugins
+zinit plugins
 ```
 
 ### Neovim Issues
@@ -103,11 +102,14 @@ Mason installs most servers by itself after Neovim has started.
 
 #### Issue: Treesitter errors
 
-```bash
-# In Neovim
-:TSUpdate
-:TSInstall! all
+```vim
+:checkhealth nvim-treesitter    " Whether something is missing, such as the tree-sitter command
+:TSUpdate                       " Update the parsers
+:TSInstall! lua                 " Build the parser of one language again
+:TSLog                          " What went wrong
 ```
+
+Neovim installs the parsers for the most common languages by itself.
 
 ### tmux Problems
 
@@ -124,40 +126,40 @@ tmux new -s main
 #### Issue: Broken characters/icons
 
 ```bash
-# Verify font installation
-fc-list | grep -i "nerd"
+# Whether macOS knows the font
+atsutil fonts -list | grep "JetBrainsMono Nerd Font"
 
-# Reinstall fonts
-brew reinstall --cask font-fira-code-nerd-font
+# Install it again
 brew reinstall --cask font-jetbrains-mono-nerd-font
-
-# Clear font cache
-sudo atsutil databases -remove
 ```
+
+Then restart the terminal. On Linux, [install the font by hand](linux.md#fonts).
 
 #### Issue: Colors not displaying correctly
 
 ```bash
-# Check terminal capabilities
-echo $TERM
-infocmp $TERM | grep -E "colors|RGB"
+# In tmux, this prints tmux-256color and truecolor
+echo $TERM $COLORTERM
 
-# Set correct TERM
-export TERM=xterm-256color  # or alacritty
+# Whether the system knows the terminal, and its number of colors
+infocmp $TERM | grep colors
 ```
+
+The terminal and tmux set `TERM`, so do not set it in a shell file. If a server does not know your
+terminal, give it the name of one that it knows: `TERM=xterm-256color ssh <host>`.
 
 ## Performance Issues
 
 ### Slow Shell Startup
 
 ```bash
-# Profile zsh startup
-time zsh -i -c exit
+# How long the start takes. The plugins load after it
+time zsh -ic exit
 
-# Detailed profiling
-zsh -xvf 2>&1 | ts -i "%.s" > /tmp/zsh-startup.log
+# Which functions take the time
+zsh -fic 'zmodload zsh/zprof; source ~/.zshenv; source ~/.zshrc; zprof' | head -20
 
-# Check for slow plugins
+# How long each plugin took to load
 zinit times
 ```
 
@@ -186,12 +188,9 @@ htop
 
 ### Issue: "fatal: not a git repository"
 
-```bash
-# Initialize git in dotfiles
-cd ~/.dotfiles
-git init
-git remote add origin https://github.com/IllyaStarikov/.dotfiles.git
-```
+`~/.dotfiles` is not a clone, for example because it comes from a ZIP file. `git init` does not make
+it one: the commits would be missing, and `update` could not pull. Replace it with a new clone, see
+[Complete Reset](#complete-reset).
 
 ### Issue: Delta not working
 
@@ -230,23 +229,25 @@ If only Neovim has the wrong colors, `:ReloadTheme` applies the theme there agai
 
 ### Issue: Package downloads failing
 
+On a Mac:
+
 ```bash
-# Check DNS
-scutil --dns
+# Test the Wi-Fi, the router, DNS and the internet, and say what is wrong
+wifi-debug
 
-# Use alternative DNS
+# Try other DNS servers, then go back to those of the network
 sudo networksetup -setdnsservers Wi-Fi 8.8.8.8 8.8.4.4
+sudo networksetup -setdnsservers Wi-Fi empty
 
-# Reset DNS cache
+# Forget the names that were looked up
 sudo dscacheutil -flushcache
 ```
 
 ### Issue: SSL certificate errors
 
 ```bash
-# Update certificates
-brew install ca-certificates
-brew link --force ca-certificates
+# Install the certificates of Homebrew again
+brew reinstall ca-certificates
 
 # For Python
 pip install --upgrade certifi
@@ -257,14 +258,16 @@ pip install --upgrade certifi
 ### Complete Reset
 
 ```bash
-# Backup current config
-mv ~/.dotfiles ~/.dotfiles.backup
-
-# Fresh installation
+mv ~/.dotfiles ~/.dotfiles.old
 git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles
-cd ~/.dotfiles
-./src/setup/install.sh
+
+# The clone does not include the private configs
+[[ -d ~/.dotfiles.old/.dotfiles.private ]] && mv ~/.dotfiles.old/.dotfiles.private ~/.dotfiles/
+
+~/.dotfiles/src/setup/install.sh
 ```
+
+`~/.dotfiles.old` still has your changes. Delete it when you have taken over what you need.
 
 ### Partial Reset
 

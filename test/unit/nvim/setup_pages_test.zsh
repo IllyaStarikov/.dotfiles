@@ -130,6 +130,14 @@ child.lua([[
       if name and not require("lazy.view.config").commands[name] then
         return "is not a command of Lazy"
       end
+    elseif parsed.cmd == "TSInstall" then
+      -- "all" is not in this list. Its more than 300 parsers take very long to build.
+      local available = require("nvim-treesitter").get_available()
+      for _, name in ipairs(parsed.args) do
+        if not vim.list_contains(available, name) then
+          return "names no parser"
+        end
+      end
     end
   end
 
