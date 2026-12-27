@@ -16,8 +16,9 @@ opt.clipboard:append("unnamedplus")
 -- (tmux passes the sequence through; see set-clipboard in src/tmux.conf).
 -- COPY-ONLY on purpose: most terminals block OSC 52 reads, and a blocked read
 -- hangs paste - so paste falls back to the unnamed register (terminal paste
--- via Cmd+V covers cross-machine paste). vim.ui.clipboard.osc52 is nvim
--- 0.10+; CI ubuntu runners ship 0.9, hence the version guard.
+-- via Cmd+V covers cross-machine paste). The version guard is needed because
+-- init.lua also loads this file on a Neovim too old for the rest of the config,
+-- which a remote machine's distro package may well be.
 if vim.env.SSH_TTY and vim.fn.has("nvim-0.10") == 1 then
   local osc52 = require("vim.ui.clipboard.osc52")
   local function paste_fallback()
@@ -49,7 +50,14 @@ opt.wildmode = { "longest:list", "full" }
 
 -- Spell checking configuration
 opt.spelllang = { "en_us" }
-opt.spellfile = vim.g.dotfiles .. "/.dotfiles.private/config/spell/en.utf-8.add"
+-- The personal dictionary lives in the private repo; without that repo, words that `zg` adds
+-- go to the data directory.
+local spell_dir = vim.g.dotfiles .. "/.dotfiles.private/config/spell"
+if vim.fn.isdirectory(spell_dir) == 0 then
+  spell_dir = vim.fn.stdpath("data") .. "/spell"
+  vim.fn.mkdir(spell_dir, "p")
+end
+opt.spellfile = spell_dir .. "/en.utf-8.add"
 
 -- Recompile the personal dictionary when it is newer than its compiled .spl
 -- (e.g. after a git pull in the private repo). Neovim only ever reads the

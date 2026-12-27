@@ -4,7 +4,6 @@ local opt = vim.opt
 local g = vim.g
 
 -- Performance settings
-opt.updatecount = 500 -- Default: 200 (write swap file every 500 chars instead of 200, reduces I/O)
 opt.redrawtime = 10000 -- Default: 2000ms (allow 10s for syntax highlighting complex files before giving up)
 opt.ttimeoutlen = 10 -- Default: 50ms (wait only 10ms for key code sequences, makes Esc more responsive)
 
@@ -38,16 +37,6 @@ g.loaded_tarPlugin = 1
 g.loaded_vimballPlugin = 1
 g.loaded_zipPlugin = 1
 
--- netrw settings (before potentially disabling)
-g.netrw_browse_split = 0
-g.netrw_banner = 0
-g.netrw_winsize = 25
-g.netrw_liststyle = 3
--- Configure netrw file deletion command
--- rm -rf: recursive deletion with force (no prompts)
--- Netrw validates paths before passing to this command
-g.netrw_localrmdir = "rm -rf"
-
 -- Matchit is handled by Neovim's built-in runtime/plugin/matchit.vim
 -- No need to manually load it
 
@@ -57,14 +46,7 @@ g.netrw_localrmdir = "rm -rf"
 -- Reduce LSP logging for performance.
 -- WARN level logs warnings and errors but not info/debug messages,
 -- significantly reducing disk I/O when multiple LSP servers are active.
--- vim.lsp.set_log_level was deprecated in Neovim 0.11; use the new
--- vim.lsp.log.set_level() API which has been stable since 0.10.
-if vim.lsp.log and vim.lsp.log.set_level then
-  vim.lsp.log.set_level(vim.log.levels.WARN)
-else
-  ---@diagnostic disable-next-line: deprecated
-  vim.lsp.set_log_level("WARN")
-end
+require("vim.lsp.log").set_level(vim.log.levels.WARN)
 
 -- Suppress startup messages and prevent vimlog.txt creation during normal operation
 -- Only reset if not explicitly set via command line
@@ -73,15 +55,3 @@ if vim.v.verbose == 0 then
   vim.opt.verbose = 0
   vim.opt.verbosefile = ""
 end
-
--- Clear startup messages after VimEnter
-vim.api.nvim_create_autocmd("VimEnter", {
-  callback = function()
-    vim.defer_fn(function()
-      -- Clear messages and command line
-      vim.cmd("silent! messages clear")
-      vim.cmd("echo ''")
-    end, 100)
-  end,
-  desc = "Clear startup messages",
-})

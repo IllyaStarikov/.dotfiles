@@ -10,23 +10,41 @@ local fn = vim.fn
 -- BUFFER UTILITIES
 -- =============================================================================
 
+-- Delete the listed buffers for which `wanted` returns true, except those with unsaved changes
+-- or a running terminal job. Returns how many it kept.
+local function delete_buffers(wanted)
+  local kept = 0
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted and wanted(buf) then
+      local running = vim.bo[buf].buftype == "terminal"
+        and fn.jobwait({ vim.bo[buf].channel }, 0)[1] == -1
+      if vim.bo[buf].modified or running then
+        kept = kept + 1
+      else
+        api.nvim_buf_delete(buf, { force = false })
+      end
+    end
+  end
+  return kept
+end
+
 -- Delete all buffers except current
 api.nvim_create_user_command("BufOnly", function()
   local current = api.nvim_get_current_buf()
-  for _, buf in ipairs(api.nvim_list_bufs()) do
-    if buf ~= current and api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted then
-      api.nvim_buf_delete(buf, { force = false })
-    end
+  local kept = delete_buffers(function(buf)
+    return buf ~= current
+  end)
+  if kept > 0 then
+    local message = "BufOnly: kept %d with unsaved changes or a running job"
+    vim.notify(message:format(kept), vim.log.levels.WARN)
   end
-end, { desc = "Delete all buffers except current" })
+end, { desc = "Delete all buffers except current and unsaved ones" })
 
 -- Delete all unmodified buffers
 api.nvim_create_user_command("BufClean", function()
-  for _, buf in ipairs(api.nvim_list_bufs()) do
-    if api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted and not vim.bo[buf].modified then
-      api.nvim_buf_delete(buf, { force = false })
-    end
-  end
+  delete_buffers(function()
+    return true
+  end)
 end, { desc = "Delete all unmodified buffers" })
 
 -- =============================================================================
@@ -68,10 +86,15 @@ end, { desc = "Search word under cursor in project" })
 
 -- Search for visual selection in project
 api.nvim_create_user_command("SearchSelection", function()
-  local selection = fn.getregion(fn.getpos("'<"), fn.getpos("'>"), { type = fn.mode() })
+  local selection = require("utils").get_visual_selection()
+  if #selection ~= 1 then
+    -- ripgrep searches line by line, so text with a line break never matches
+    vim.notify("Select text within one line to search for it", vim.log.levels.WARN)
+    return
+  end
   local ok, builtin = pcall(require, "telescope.builtin")
   if ok then
-    builtin.grep_string({ search = table.concat(selection, "\n") })
+    builtin.grep_string({ search = selection[1] })
   else
     vim.notify("Telescope not available", vim.log.levels.WARN)
   end
@@ -88,20 +111,37 @@ end, { range = true, desc = "Search visual selection in project" })
 -- Remove trailing whitespace
 api.nvim_create_user_command("RemoveTrailingWhitespace", function()
   local save = fn.winsaveview()
-  vim.cmd([[%s/\s\+$//e]])
+  vim.cmd([[keeppatterns %s/\s\+$//e]])
   fn.winrestview(save)
 end, { desc = "Remove trailing whitespace from file" })
 
 -- Convert tabs to spaces
 api.nvim_create_user_command("TabsToSpaces", function()
   local save = fn.winsaveview()
-  vim.cmd([[%s/\t/  /ge]])
+  vim.bo.expandtab = true -- makes :retab write spaces, up to the same column as the tab did
+  vim.cmd("retab")
   fn.winrestview(save)
 end, { desc = "Convert tabs to spaces" })
 
 -- Format JSON
 api.nvim_create_user_command("FormatJSON", function()
-  vim.cmd("%!python3 -m json.tool")
+  local ok, result = pcall(function()
+    return vim
+      .system({ "python3", "-m", "json.tool", "--no-ensure-ascii" }, {
+        stdin = api.nvim_buf_get_lines(0, 0, -1, false),
+        text = true,
+      })
+      :wait()
+  end)
+  if not ok or result.code ~= 0 then
+    local reason = ok and vim.trim(result.stderr) or tostring(result)
+    vim.notify("FormatJSON failed: " .. reason, vim.log.levels.ERROR)
+    return
+  end
+  local save = fn.winsaveview()
+  local lines = vim.split(result.stdout, "\n", { plain = true, trimempty = true })
+  api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  fn.winrestview(save)
 end, { desc = "Format JSON file" })
 
 -- =============================================================================
@@ -109,19 +149,39 @@ end, { desc = "Format JSON file" })
 -- =============================================================================
 
 -- Toggle diagnostics
-local diagnostics_active = true
 api.nvim_create_user_command("DiagnosticsToggle", function()
-  diagnostics_active = not diagnostics_active
-  vim.diagnostic.enable(diagnostics_active)
+  vim.diagnostic.enable(not vim.diagnostic.is_enabled())
 end, { desc = "Toggle diagnostics" })
 
 -- =============================================================================
 -- DIFF UTILITIES
 -- =============================================================================
 
+-- The buffer that :DiffSaved made last, and the window it was compared with
+local saved_version = { buf = -1, win = -1 }
+
 -- Diff with saved file
 api.nvim_create_user_command("DiffSaved", function()
+  if api.nvim_buf_is_valid(saved_version.buf) then
+    local repeated = api.nvim_get_current_buf() == saved_version.buf
+    if api.nvim_win_is_valid(saved_version.win) then
+      api.nvim_win_call(saved_version.win, function()
+        vim.cmd("diffoff")
+      end)
+      if repeated then
+        api.nvim_set_current_win(saved_version.win)
+      end
+    end
+    api.nvim_buf_delete(saved_version.buf, { force = true })
+  end
+
+  local file = fn.expand("%:p")
+  if vim.bo.buftype ~= "" or fn.filereadable(file) == 0 then
+    vim.notify("DiffSaved: this buffer has no saved file", vim.log.levels.WARN)
+    return
+  end
   local filetype = vim.bo.filetype
+  saved_version.win = api.nvim_get_current_win()
   vim.cmd("diffthis")
   vim.cmd("vnew | r # | normal! 1Gdd")
   vim.cmd("diffthis")
@@ -132,6 +192,7 @@ api.nvim_create_user_command("DiffSaved", function()
   vim.bo.swapfile = false
   vim.bo.readonly = true
   api.nvim_buf_set_name(0, "Saved version")
+  saved_version.buf = api.nvim_get_current_buf()
 end, { desc = "Show diff with saved file" })
 
 -- =============================================================================
@@ -145,7 +206,7 @@ end, { desc = "Show startup profiling instructions" })
 
 -- Install the newest version of every outdated Mason package. :MasonUpdate only
 -- refreshes the registries; this does the upgrade. Headless (src/setup/update.sh)
--- it blocks until done and exits non-zero if an install fails.
+-- it blocks until done and exits non-zero if the refresh or an install fails.
 api.nvim_create_user_command("MasonUpgradeAll", function()
   local headless = #api.nvim_list_uis() == 0
   local function report(msg)
@@ -161,7 +222,17 @@ api.nvim_create_user_command("MasonUpgradeAll", function()
     vim.notify("mason.nvim is not available", vim.log.levels.WARN)
     return
   end
-  registry.refresh()
+  local refreshed, refresh_error = registry.refresh()
+  if not refreshed then
+    -- Without the current registry, every package would look up to date.
+    local message = "Mason registry refresh failed: " .. tostring(refresh_error)
+    if headless then
+      report(message)
+      vim.cmd("1cquit")
+    end
+    vim.notify(message, vim.log.levels.ERROR)
+    return
+  end
   local outdated = {}
   for _, pkg in ipairs(registry.get_installed_packages()) do
     local has_latest, latest = pcall(pkg.get_latest_version, pkg)
@@ -196,7 +267,7 @@ api.nvim_create_user_command("ProjectRoot", function()
 
   if root then
     local dir = vim.fn.fnamemodify(root, ":h")
-    vim.cmd("cd " .. dir)
+    api.nvim_set_current_dir(dir) -- unlike :cd, it leaves % and # alone
     vim.notify("Changed to: " .. dir)
   else
     vim.notify("Project root not found", vim.log.levels.WARN)
@@ -207,13 +278,36 @@ end, { desc = "Change to project root directory" })
 -- MANUAL FORMATTING
 -- =============================================================================
 
--- Unified format command using external script. Runs the formatter
--- asynchronously via vim.system so a slow formatter doesn't block the UI;
--- we re-load the buffer and restore the view on the main thread when the
--- subprocess finishes (matches fixy.lua's pattern).
+-- Read a buffer's file again, keeping the view of every window that shows it.
+local function reload_buffer(bufnr)
+  local views = {}
+  for _, win in ipairs(fn.win_findbuf(bufnr)) do
+    views[win] = api.nvim_win_call(win, fn.winsaveview)
+  end
+  api.nvim_buf_call(bufnr, function()
+    vim.cmd("silent edit!")
+  end)
+  for win, view in pairs(views) do
+    api.nvim_win_call(win, function()
+      fn.winrestview(view)
+    end)
+  end
+end
+
+-- Unified format command using external script. The formatter runs asynchronously, so by the
+-- time it finishes the user may have typed more or moved to another buffer: only the buffer
+-- that was formatted is reloaded, and only if that loses nothing.
 api.nvim_create_user_command("Format", function(opts)
-  local save = fn.winsaveview()
-  vim.cmd("silent! write")
+  local bufnr = api.nvim_get_current_buf()
+  if vim.bo[bufnr].buftype ~= "" or api.nvim_buf_get_name(bufnr) == "" then
+    vim.notify("Format: this buffer has no file to format", vim.log.levels.WARN)
+    return
+  end
+  local written, write_error = pcall(vim.cmd, "write")
+  if not written then
+    vim.notify("Format: not run, " .. tostring(write_error), vim.log.levels.ERROR)
+    return
+  end
 
   local format_script = vim.g.dotfiles .. "/src/scripts/fixy"
   local current_file = vim.fn.expand("%:p")
@@ -244,15 +338,22 @@ api.nvim_create_user_command("Format", function(opts)
   vim.notify("Format: running…", vim.log.levels.INFO)
   vim.system(cmd, { text = true }, function(result)
     vim.schedule(function()
-      vim.cmd("silent! edit!")
-      fn.winrestview(save)
-      if result.code == 0 then
-        vim.notify("Format: completed successfully", vim.log.levels.INFO)
-      else
+      local loaded = api.nvim_buf_is_loaded(bufnr)
+      if result.code ~= 0 then
+        if loaded then
+          vim.cmd("checktime " .. bufnr) -- it may have rewritten the file before it failed
+        end
         local msg = (result.stderr ~= "" and result.stderr)
           or result.stdout
           or "exit code " .. result.code
         vim.notify("Format failed: " .. msg, vim.log.levels.ERROR)
+      elseif loaded and vim.bo[bufnr].modified then
+        vim.notify("Format: buffer changed while formatting, not reloaded", vim.log.levels.WARN)
+      else
+        if loaded then
+          reload_buffer(bufnr)
+        end
+        vim.notify("Format: completed successfully", vim.log.levels.INFO)
       end
     end)
   end)
@@ -280,8 +381,8 @@ end, { desc = "Show clipboard configuration info" })
 -- Debug yank performance
 api.nvim_create_user_command("YankDebug", function()
   ---@diagnostic disable: undefined-field
-  -- Test internal yank (vim.uv is newer, vim.loop is deprecated fallback)
-  local uv = vim.uv or vim.loop
+  -- Test internal yank
+  local uv = vim.uv
   local start = uv.hrtime()
   vim.cmd("normal! yy")
   local internal_time = (uv.hrtime() - start) / 1e6
@@ -409,18 +510,28 @@ api.nvim_create_user_command("ClearMessages", function()
   vim.cmd("messages clear")
 end, { desc = "Clear command messages" })
 
+-- The buffer that :Messages made last; it is gone once no window shows it
+local messages_buf = -1
+
 -- Show messages in buffer. Use the `log` filetype rather than `vim` so the
 -- :messages dump isn't highlighted as Vimscript (which produced misleading
 -- syntax errors on plain output lines).
 api.nvim_create_user_command("Messages", function()
   local messages = fn.execute("messages")
-  local buf = api.nvim_create_buf(false, true)
-  api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(messages, "\n"))
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].filetype = "log"
-  api.nvim_buf_set_name(buf, "Messages")
-  api.nvim_set_current_buf(buf)
+  local existing = api.nvim_buf_is_valid(messages_buf)
+  if not existing then
+    messages_buf = api.nvim_create_buf(false, true)
+  end
+  api.nvim_buf_set_lines(messages_buf, 0, -1, false, vim.split(messages, "\n"))
+  if existing then
+    api.nvim_set_current_win(fn.win_findbuf(messages_buf)[1])
+    return
+  end
+  vim.bo[messages_buf].buftype = "nofile"
+  vim.bo[messages_buf].bufhidden = "wipe"
+  vim.bo[messages_buf].filetype = "log"
+  api.nvim_buf_set_name(messages_buf, "Messages")
+  api.nvim_set_current_buf(messages_buf)
 end, { desc = "Show messages in buffer" })
 
 -- Tabline debugging is now handled by bufferline.nvim plugin
@@ -599,33 +710,18 @@ vim.api.nvim_create_autocmd("User", {
 -- CONFIG RELOAD
 -- =============================================================================
 
--- Reload neovim configuration
+-- Restart Neovim to pick up configuration changes. Sourcing init.lua again cannot do that: it
+-- would skip modules that are already loaded, and duplicate their autocommands and timers.
 api.nvim_create_user_command("ReloadConfig", function()
-  -- Clear cached config modules (matches actual module prefixes used in this config)
-  for name, _ in pairs(package.loaded) do
-    if
-      name:match("^core%.")
-      or name:match("^plugins%.")
-      or name:match("^keymaps%.")
-      or name == "ui"
-      or name == "lsp"
-      or name == "autocmds"
-      or name == "commands"
-      or name == "utils"
-    then
-      package.loaded[name] = nil
-    end
+  -- Without a UI to attach to it, the new process would be left behind.
+  if fn.exists(":restart") ~= 2 or #api.nvim_list_uis() == 0 then
+    vim.notify("Quit and start Neovim again to reload the config", vim.log.levels.WARN)
+    return
   end
-
-  -- Re-source init.lua
-  local init_path = vim.fn.stdpath("config") .. "/init.lua"
-  local ok, err = pcall(dofile, init_path)
-
-  if ok then
-    vim.notify("Config reloaded successfully", vim.log.levels.INFO)
-  else
-    vim.notify("Config reload failed: " .. err, vim.log.levels.ERROR)
+  local ok, err = pcall(vim.cmd, "restart")
+  if not ok then
+    vim.notify("Restart failed: " .. tostring(err), vim.log.levels.ERROR)
   end
-end, { desc = "Reload neovim configuration" })
+end, { desc = "Restart Neovim to reload its configuration" })
 
 -- Load this module from init.lua with: require('commands')

@@ -13,11 +13,11 @@ M.levels = {
   FATAL = 5,
 }
 
--- Current log level (set by environment variable or default)
-M.current_level = M.levels[vim.env.NVIM_LOG_LEVEL or "INFO"]
+-- Current log level: $NVIM_LOG_LEVEL in any case, or INFO when that is unset or not a level
+M.current_level = M.levels[(vim.env.NVIM_LOG_LEVEL or "INFO"):upper()] or M.levels.INFO
 
 -- Log file path
-M.log_file = vim.fn.expand("~/.local/state/nvim/work-debug.log")
+M.log_file = vim.fn.stdpath("state") .. "/work-debug.log"
 
 -- Ensure log directory exists
 local log_dir = vim.fn.fnamemodify(M.log_file, ":h")
@@ -25,17 +25,20 @@ if vim.fn.isdirectory(log_dir) == 0 then
   vim.fn.mkdir(log_dir, "p")
 end
 
+local function level_name(level)
+  for name, value in pairs(M.levels) do
+    if value == level then
+      return name
+    end
+  end
+  return ""
+end
+
 -- Format log message with timestamp and level
 local function format_message(level, module, message)
   local timestamp = os.date("%Y-%m-%d %H:%M:%S")
-  local level_name = ""
-  for name, value in pairs(M.levels) do
-    if value == level then
-      level_name = name
-      break
-    end
-  end
-  return string.format("[%s] [%s] [%s] %s", timestamp, level_name, module or "GENERAL", message)
+  local name = level_name(level)
+  return string.format("[%s] [%s] [%s] %s", timestamp, name, module or "GENERAL", message)
 end
 
 -- Write to log file
@@ -58,7 +61,7 @@ function M.log(level, module, message)
   local formatted = format_message(level, module, message)
 
   -- Write to file if debug mode is enabled
-  if vim.env.NVIM_DEBUG_WORK or vim.env.NVIM_DEBUG then
+  if M.is_debug_enabled() then
     write_to_file(formatted)
   end
 
@@ -75,10 +78,6 @@ function M.log(level, module, message)
 end
 
 -- Convenience functions for different log levels
-function M.trace(module, message)
-  M.log(M.levels.TRACE, module, message)
-end
-
 function M.debug(module, message)
   M.log(M.levels.DEBUG, module, message)
 end
@@ -95,18 +94,18 @@ function M.error(module, message)
   M.log(M.levels.ERROR, module, message)
 end
 
-function M.fatal(module, message)
-  M.log(M.levels.FATAL, module, message)
-end
-
 -- Log table/object for debugging
 function M.inspect(module, label, object)
   M.debug(module, label .. ":\n" .. vim.inspect(object))
 end
 
--- Check if debug mode is enabled
+-- Debug mode is on when any of its environment variables is set. Naming a log level counts:
+-- there is no other reason to set one.
 function M.is_debug_enabled()
-  return vim.env.NVIM_DEBUG_WORK ~= nil or vim.env.NVIM_DEBUG ~= nil
+  local level = vim.env.NVIM_LOG_LEVEL
+  return vim.env.NVIM_DEBUG_WORK ~= nil
+    or vim.env.NVIM_DEBUG ~= nil
+    or (level ~= nil and level ~= "")
 end
 
 -- Log work environment detection results
@@ -254,7 +253,7 @@ function M.init()
   if M.is_debug_enabled() then
     M.info("DEBUG", "Debug logging system initialized")
     M.info("DEBUG", "Log file: " .. M.log_file)
-    M.info("DEBUG", "Log level: " .. (vim.env.NVIM_LOG_LEVEL or "INFO"))
+    M.info("DEBUG", "Log level: " .. level_name(M.current_level))
 
     -- Log initial work detection
     vim.defer_fn(function()

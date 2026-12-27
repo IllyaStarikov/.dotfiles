@@ -46,13 +46,26 @@ function M.check()
 
   -- External binaries the config relies on ----------------------------------
   health.start("dotfiles: external tools")
-  local required = { "git", "rg", "fd", "fzf" }
+  -- make builds telescope-fzf-native; tree-sitter and a C compiler build the parsers
+  local required = { "git", "rg", "fd", "make", "tree-sitter" }
   for _, bin in ipairs(required) do
     if check_command(bin) then
       health.ok(bin .. " present")
     else
       health.warn(bin .. " not on PATH")
     end
+  end
+  if check_command("cc") or check_command("gcc") or check_command("clang") then
+    health.ok("C compiler present")
+  else
+    health.warn("C compiler not on PATH")
+  end
+
+  local fixy = (vim.g.dotfiles or "") .. "/src/scripts/fixy"
+  if check_command(fixy) then
+    health.ok("formatter present: " .. fixy)
+  else
+    health.warn("formatter missing or not executable: " .. fixy)
   end
 
   local optional = { "lazygit", "delta", "bat", "eza" }
@@ -72,19 +85,38 @@ function M.check()
     health.error("vim.g.dotfiles is not a valid directory")
   end
 
-  local theme_state = vim.fn.expand("~/.config/theme/current-theme.sh")
-  if vim.fn.filereadable(theme_state) == 1 then
-    health.ok("theme state file present")
-  else
-    health.warn("theme state file missing: " .. theme_state)
+  local ui_ok, ui = pcall(require, "ui")
+  if ui_ok then
+    local theme = ui.read_theme_file()
+    if not theme then
+      health.warn("theme state file missing: " .. ui.theme_file, { "Run `theme` in a shell" })
+    elseif ui.local_colorscheme_exists(theme) then
+      health.ok("theme: " .. theme)
+    else
+      health.warn("no colorscheme generated for theme " .. theme, { "Run :ReloadTheme" })
+    end
   end
 
-  -- Snippets path (the M1 fix verified) ------------------------------------
+  -- Snippets path ----------------------------------------------------------
   local snippet_dir = vim.fn.stdpath("config") .. "/snippets"
   if vim.fn.isdirectory(snippet_dir) == 1 then
     health.ok("custom snippets dir: " .. snippet_dir)
   else
     health.warn("custom snippets dir missing: " .. snippet_dir)
+  end
+
+  -- Native debugging -------------------------------------------------------
+  if vim.fn.has("mac") == 1 and check_command("DevToolsSecurity") then
+    health.start("dotfiles: debugging")
+    local status = vim.system({ "DevToolsSecurity", "-status" }, { text = true }):wait(5000)
+    if (status.stdout or ""):find("disabled", 1, true) then
+      health.warn(
+        "Developer Mode is off: debugging C, C++, Rust or Swift waits for a macOS authorization",
+        { "To stop macOS asking: sudo DevToolsSecurity -enable" }
+      )
+    else
+      health.ok("Developer Mode is on")
+    end
   end
 
   -- Lazy.nvim state --------------------------------------------------------

@@ -5,53 +5,6 @@
 
 local M = {}
 
--- Store original notify function (might already be wrapped by init.lua)
-local original_notify = vim.notify
-
--- Track error frequency to prevent spam
-local error_counts = {}
-local error_window = 60 -- seconds
-
--- Custom notify function with error throttling
-function M.setup_notify()
-  ---@diagnostic disable-next-line: duplicate-set-field
-  vim.notify = function(msg, level, opts)
-    -- Convert level to number if it's not already
-    level = level or vim.log.levels.INFO
-    if type(level) == "string" then
-      level = vim.log.levels[level:upper()] or vim.log.levels.INFO
-    end
-
-    -- No error filtering - show all errors to the user
-
-    -- For errors, check if we should throttle
-    if level == vim.log.levels.ERROR then
-      local now = os.time()
-      local error_key = msg:sub(1, 50) -- Use first 50 chars as key
-
-      if error_counts[error_key] then
-        local last_time, count = error_counts[error_key].time, error_counts[error_key].count
-        if now - last_time < error_window then
-          error_counts[error_key].count = count + 1
-          -- Only show every 5th occurrence within the window
-          if count % 5 ~= 0 then
-            return
-          end
-          msg = msg .. string.format(" (occurred %d times)", count)
-        else
-          -- Reset counter after window expires
-          error_counts[error_key] = { time = now, count = 1 }
-        end
-      else
-        error_counts[error_key] = { time = now, count = 1 }
-      end
-    end
-
-    -- Call original notify
-    original_notify(msg, level, opts)
-  end
-end
-
 -- Setup global error handler
 function M.setup_error_handler()
   -- Handle errors in scheduled callbacks
@@ -59,7 +12,7 @@ function M.setup_error_handler()
   ---@diagnostic disable-next-line: duplicate-set-field
   vim.schedule_wrap = function(fn)
     return schedule_wrap(function(...)
-      local ok, err = pcall(fn, ...)
+      local ok, err = xpcall(fn, debug.traceback, ...)
       if not ok then
         vim.notify(
           string.format("Error in scheduled callback:\n%s", err),
@@ -73,6 +26,11 @@ function M.setup_error_handler()
   -- Log startup errors
   vim.api.nvim_create_autocmd("VimEnter", {
     callback = function()
+      -- Scripts and tests that run Neovim headless read its output themselves
+      if #vim.api.nvim_list_uis() == 0 then
+        return
+      end
+
       -- Check for any startup errors
       local messages = vim.api.nvim_exec2("messages", { output = true })
       if messages.output:match("E%d+:") or messages.output:match("Error") then
@@ -90,23 +48,8 @@ function M.setup_error_handler()
   })
 end
 
--- Safe execution wrapper for user commands
-function M.safe_command(name, fn, opts)
-  vim.api.nvim_create_user_command(name, function(...)
-    local ok, err = pcall(fn, ...)
-    if not ok then
-      vim.notify(
-        string.format("Error in command %s:\n%s", name, err),
-        vim.log.levels.ERROR,
-        { title = "Command Error" }
-      )
-    end
-  end, opts or {})
-end
-
 -- Initialize error handling
 function M.init()
-  M.setup_notify()
   M.setup_error_handler()
 
   -- Add command to view error log
@@ -118,12 +61,6 @@ function M.init()
       vim.notify("No error log found", vim.log.levels.INFO)
     end
   end, { desc = "View startup error log" })
-
-  -- Add command to clear error counts
-  vim.api.nvim_create_user_command("ClearErrorCounts", function()
-    error_counts = {}
-    vim.notify("Error counts cleared", vim.log.levels.INFO)
-  end, { desc = "Clear error throttling counts" })
 end
 
 return M

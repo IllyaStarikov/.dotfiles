@@ -48,6 +48,18 @@ local config_path = vim.fn.stdpath("config") or vim.fn.expand("~/.config/nvim")
 local init_file = debug.getinfo(1, "S").source:sub(2) -- Remove @ prefix
 local init_dir = vim.fn.fnamemodify(init_file, ":h")
 
+-- Lua's default search paths start with the current directory ("./?.lua", "./?.so").
+-- Keep only absolute entries, so that opening Neovim in a project which happens to have a
+-- ui.lua or lsp.lua never runs that file in place of the module below.
+local function absolute_entries(search_path)
+  local entries = vim.tbl_filter(function(entry)
+    return vim.startswith(entry, "/")
+  end, vim.split(search_path, ";", { plain = true }))
+  return table.concat(entries, ";")
+end
+package.path = absolute_entries(package.path)
+package.cpath = absolute_entries(package.cpath)
+
 -- Add the directory containing init.lua to the package path
 package.path = package.path .. ";" .. init_dir .. "/?.lua"
 package.path = package.path .. ";" .. init_dir .. "/?/init.lua"
@@ -65,32 +77,33 @@ if vim.fn.isdirectory(dotfiles_config) == 1 and dotfiles_config ~= init_dir then
   package.path = package.path .. ";" .. dotfiles_config .. "/?/init.lua"
 end
 
--- Load work-specific early initialization if available
--- This must happen before ANY other configuration
--- First try the new work-init module, then fallback to private init
-local work_init_ok, work_init = pcall(require, "work-init")
-if work_init_ok and work_init then
-  work_init.init()
-else
-  -- Fallback to the old private init method
-  local private_init_path = vim.g.dotfiles .. "/.dotfiles.private/neovim/init.lua"
-  if vim.fn.filereadable(private_init_path) == 1 then
-    local ok, private_init = pcall(dofile, private_init_path)
-    if ok and private_init and private_init.init then
-      -- Initialize work configuration with error handling
-      local init_ok, init_err = pcall(private_init.init)
-      if not init_ok and vim.env.NVIM_DEBUG_WORK then
-        vim.notify("Private init failed: " .. tostring(init_err), vim.log.levels.WARN)
-      end
-    elseif not ok and vim.env.NVIM_DEBUG_WORK then
-      vim.notify("Failed to load private init: " .. tostring(private_init), vim.log.levels.WARN)
-    end
-  end
+-- The plugins need Neovim 0.12. On an older one, set the basic options and stop here.
+if vim.fn.has("nvim-0.12") == 0 then
+  pcall(require, "core")
+  local version = vim.version()
+  local found = ("%d.%d.%d"):format(version.major, version.minor, version.patch)
+  vim.notify(
+    "This config needs Neovim 0.12 or newer. This is " .. found .. ": only basic options are set.",
+    vim.log.levels.ERROR
+  )
+  return
 end
 
--- Enable automatic LSP detection
--- This must be set before any plugins are loaded
-vim.g.lsp_autostart = true
+-- What failed to load, for scripts and headless runs, where the notification is not seen.
+-- Kept in a local until the end: reading vim.g returns a copy.
+local load_errors = {}
+local function report_load_error(message)
+  table.insert(load_errors, message)
+  vim.notify("Failed to load " .. message, vim.log.levels.ERROR)
+end
+
+-- Detect a work machine. This must happen before ANY other configuration.
+local work_init_ok, work_init = pcall(require, "work-init")
+if work_init_ok then
+  work_init.init()
+else
+  report_load_error("work-init: " .. tostring(work_init))
+end
 
 -- Initialize error handling first (with pcall for safety)
 local ok, error_handler = pcall(require, "error-handler")
@@ -99,11 +112,9 @@ if ok then
 end
 
 -- Initialize debug logging system if in debug mode
-if vim.env.NVIM_DEBUG_WORK or vim.env.NVIM_DEBUG then
-  local logging_ok, logging = pcall(require, "logging")
-  if logging_ok then
-    logging.init()
-  end
+local logging_ok, logging = pcall(require, "logging")
+if logging_ok and logging.is_debug_enabled() then
+  logging.init()
 end
 
 -- Load utils for protected requires
@@ -131,12 +142,15 @@ local modules = {
 }
 
 for _, module in ipairs(modules) do
-  local mod_ok, err = pcall(require, module)
+  local mod_ok, result = pcall(require, module)
   if not mod_ok then
-    vim.notify("Failed to load " .. module .. ": " .. tostring(err), vim.log.levels.ERROR)
+    report_load_error(module .. ": " .. tostring(result))
     -- Continue loading other modules
+  elseif module == "core" then
+    vim.list_extend(load_errors, result.load_errors) -- it has reported these itself
   end
 end
+vim.g.dotfiles_load_errors = load_errors
 
 -- Load the theme once lazy.nvim has finished loading plugins.
 -- Skip in headless/CI mode where there is no UI to theme.

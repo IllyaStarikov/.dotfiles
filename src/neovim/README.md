@@ -1,6 +1,9 @@
 # Neovim Configuration
 
-Modern Neovim setup with < 300ms startup, AI integration, and ~54 plugins managed by lazy.nvim.
+Modern Neovim setup with < 300ms startup, AI integration, and 51 plugins managed by lazy.nvim.
+
+Requires Neovim 0.12 or newer. An older one shows an error and gets only the basic options in
+`core/`.
 
 ## Features
 
@@ -13,7 +16,7 @@ Modern Neovim setup with < 300ms startup, AI integration, and ~54 plugins manage
 
 ```
 src/neovim/
-├── core/              # Core settings (7 files)
+├── core/              # Core settings
 │   ├── init.lua       # Module loader
 │   ├── options.lua    # Editor options (incl. spellfile from the private repo)
 │   ├── performance.lua # Speed optimizations
@@ -21,14 +24,14 @@ src/neovim/
 │   ├── folding.lua    # Code folding config
 │   ├── indentation.lua # Tab/space settings
 │   └── search.lua     # Search behavior
-├── keymaps/           # Key binding definitions (6 files)
+├── keymaps/           # Key binding definitions
 │   ├── core.lua       # Essential mappings
 │   ├── navigation.lua # Buffer, window, and file navigation
 │   ├── editing.lua    # Text editing enhancements
 │   ├── lsp.lua        # LSP and diagnostic mappings
 │   ├── plugins.lua    # Plugin-specific mappings
 │   └── debug.lua      # DAP debugging mappings
-├── plugins/           # Plugin configs (10 files)
+├── plugins/           # Plugin configs
 │   ├── ai.lua         # CodeCompanion setup
 │   ├── completion.lua # Blink.cmp config
 │   ├── init.lua       # Module notes
@@ -39,7 +42,9 @@ src/neovim/
 │   ├── snacks.lua     # Quality-of-life utilities (explorer, lazygit, zen, scratch)
 │   ├── snippets.lua   # LuaSnip config
 │   └── vimtex.lua     # LaTeX support
-├── snippets/          # Language-specific snippets (10 files)
+├── snippets/          # Language-specific snippets
+├── lsp/               # Language server config for work machines
+├── lua/dotfiles/health.lua # :checkhealth dotfiles
 ├── init.lua           # Entry point with path detection
 ├── autocmds.lua       # Autocommands, skeleton files, style-guide indentation
 ├── commands.lua       # Custom commands
@@ -49,12 +54,12 @@ src/neovim/
 ├── keymaps.lua        # Keymap module loader (sets leader, loads keymaps/*)
 ├── logging.lua        # Logging utilities (level via $NVIM_LOG_LEVEL)
 ├── lsp.lua            # LSP configurations (20+ servers)
-├── plugins.lua        # Plugin specifications (~54 plugins)
+├── plugins.lua        # Plugin specifications
 ├── telescope.lua      # Telescope configuration
 ├── ui.lua             # Theme and appearance
 ├── utils.lua          # Utility functions
-├── work.lua           # Work detection utilities
-└── work-init.lua      # Work-specific initialization
+├── work.lua           # Loads companies/<name>/work_nvim.lua; :WorkStatus, :WorkReload
+└── work-init.lua      # Detects a work machine from its hostname
 ```
 
 > **Config-loading gotcha**: `gitsigns.lua` and `telescope.lua` share their names
@@ -65,12 +70,14 @@ src/neovim/
 ## Quick Start
 
 ```bash
-# Installation (plugins auto-install on first run)
-ln -sf ~/.dotfiles/src/neovim ~/.config/nvim
+# Installation (plugins auto-install on first run). symlinks.sh does this too.
+# -n: when the link already exists, replace it instead of adding a link inside this directory.
+ln -sfn ~/.dotfiles/src/neovim ~/.config/nvim
 nvim
 
 # Health check
-:checkhealth
+:checkhealth dotfiles  # This config: modules, tools, theme, debugging
+:checkhealth           # Everything
 
 # Plugin management
 :Lazy              # Plugin manager UI
@@ -142,27 +149,33 @@ Silent, robust formatting integrated with the repo-wide `fixy` formatter:
 - Configure LSPs in `lsp.lua`
 - Custom keymaps in `keymaps/`
 - Work overrides via `.dotfiles.private/`
+- Words added with `zg` go to `.dotfiles.private/config/spell/`, or to `spell/` in
+  `:echo stdpath("data")` when there is no private repo
 
 ## Troubleshooting
 
 **Slow startup**: `:Lazy profile` to identify slow plugins
 
-**LSP issues**: `:LspInfo` and `:Mason` for server status
+**LSP issues**: `:checkhealth vim.lsp` for the servers, `:Mason` for what is installed
 
 **Completion not working**: Check `:lua =vim.lsp.get_clients()`
 
-**Theme issues**: Verify `theme` command and `$MACOS_THEME`
+**Theme issues**: `:ReloadTheme` applies the theme that the `theme` command wrote to
+`~/.config/theme/current-theme.sh`; running instances follow that file by themselves
 
 **Treesitter issues**: `:checkhealth nvim-treesitter`; `:TSReset` resets the
 current buffer; `:TSLog` shows installer logs
 
-**Debug logging**: start with `NVIM_LOG_LEVEL=DEBUG nvim`; logs go to
-`~/.local/state/nvim/work-debug.log` (see `logging.lua`)
+**Part of the config is missing**: `:lua =vim.g.dotfiles_load_errors` lists the modules that
+failed to load, with the reason
+
+**Debug logging**: start with `NVIM_LOG_LEVEL=DEBUG nvim`; logs go to `work-debug.log` in
+`:echo stdpath("state")`, normally `~/.local/state/nvim/` (see `logging.lua`)
 
 ## Lessons Learned
 
 - Blink.cmp is much faster than nvim-cmp
-- Disabling providers (python3, ruby) saves 70ms
+- Disabling unused providers (ruby, node, perl) saves 70ms
 - Lazy loading after `VeryLazy` event prevents UI blocking
 - Work detection via hostname prevents config conflicts
 - Never name a config module after a plugin's Lua module (see gotcha above)

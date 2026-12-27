@@ -13,4 +13,6 @@ local core_modules = {
   "core.folding",
 }
 
-utils.batch_require(core_modules)
+local _, load_errors = utils.batch_require(core_modules)
+
+return { load_errors = load_errors }

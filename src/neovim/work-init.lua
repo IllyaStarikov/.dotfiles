@@ -7,83 +7,71 @@ local M = {}
 -- Cache the machine type detection result
 local cached_machine_type = nil
 
--- Safe dofile with error handling
-local function safe_dofile(path)
-  if vim.fn.filereadable(path) == 1 then
-    local ok, result = pcall(dofile, path)
-    if ok then
-      return result
-    elseif vim.env.NVIM_DEBUG_WORK then
-      vim.notify("Failed to load file: " .. path .. "\n" .. tostring(result), vim.log.levels.WARN)
+-- Find the entry of a hosts.json table (glob pattern -> company) for a hostname.
+-- Globs: * is any characters, ? is exactly one. Everything else is literal, including the
+-- "-" and "." that are magic in Lua patterns. A pattern has to match the whole hostname.
+function M.match_host(hosts, hostname)
+  if hosts[hostname] then
+    return hosts[hostname]
+  end
+  for glob, company in pairs(hosts) do
+    local pattern = vim.pesc(glob):gsub("%%%*", ".*"):gsub("%%%?", ".")
+    if hostname:match("^" .. pattern .. "$") then
+      return company
     end
   end
   return nil
 end
 
--- Detect machine type with multiple fallback mechanisms
+-- Look this machine up in config/hosts.json. The hostname patterns live in the private repo
+-- because this one is public. An exported HOSTNAME overrides the system hostname, as it does
+-- for the private repo's check-machine.
+local function company_from_hosts_file()
+  local hosts_file = vim.g.dotfiles .. "/.dotfiles.private/config/hosts.json"
+  if vim.fn.filereadable(hosts_file) == 0 then
+    return nil
+  end
+  local ok, hosts = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(hosts_file), "\n"))
+  end)
+  if not ok or type(hosts) ~= "table" then
+    return nil
+  end
+  local hostname = vim.env.HOSTNAME
+  if not hostname or hostname == "" then
+    hostname = vim.fn.hostname()
+  end
+  return M.match_host(hosts, hostname)
+end
+
+-- MACHINE_TYPE is what check-machine told the interactive shell; it may know a fuller hostname
+-- than vim.fn.hostname() returns. A Neovim started outside that shell does not have it.
+-- Running check-machine here instead would add a process to every startup.
+local function company_from_shell()
+  local machine_type = vim.env.MACHINE_TYPE
+  if machine_type == "" or machine_type == "personal" or machine_type == "unknown" then
+    return nil
+  end
+  return machine_type
+end
+
+-- Returns the company this machine belongs to, or "personal". Remembers the answer.
 function M.detect_machine_type()
-  -- Return cached result if available
-  if cached_machine_type then
-    return cached_machine_type
-  end
-
-  -- Method 1: Check vim.g.work_machine_type (may be set by private init)
-  if vim.g.work_machine_type then
+  if not cached_machine_type then
     cached_machine_type = vim.g.work_machine_type
-    return cached_machine_type
-  end
-
-  -- Method 2: Try to load machine-detection module
-  local private_dir = vim.g.dotfiles .. "/.dotfiles.private"
-  package.path = package.path .. ";" .. private_dir .. "/?.lua"
-
-  local ok, detection = pcall(require, "machine-detection")
-  if ok and detection and detection.get_machine_type then
-    cached_machine_type = detection.get_machine_type()
+      or company_from_shell()
+      or company_from_hosts_file()
+      or "personal"
     vim.g.work_machine_type = cached_machine_type
-    return cached_machine_type
   end
-
-  -- Method 3: Try to run check-machine.sh script
-  local check_script = private_dir .. "/check-machine.sh"
-  if vim.fn.executable(check_script) == 1 then
-    local result = vim.fn.system(check_script)
-    if vim.v.shell_error == 0 then
-      cached_machine_type = vim.fn.trim(result)
-      vim.g.work_machine_type = cached_machine_type
-      return cached_machine_type
-    end
-  end
-
-  -- Method 4: Check hosts.json patterns from private dotfiles
-  -- Hostname patterns are stored in private dotfiles to avoid exposing work machine names
-  local hosts_file = private_dir .. "/config/hosts.json"
-  if vim.fn.filereadable(hosts_file) == 1 then
-    local hostname = vim.fn.hostname()
-    local ok, hosts_content = pcall(vim.fn.readfile, hosts_file)
-    if ok and hosts_content then
-      local json_str = table.concat(hosts_content, "\n")
-      local decode_ok, hosts = pcall(vim.fn.json_decode, json_str)
-      if decode_ok and hosts then
-        for pattern, company in pairs(hosts) do
-          -- Convert glob pattern to Lua pattern
-          -- * -> .* (any chars), ? -> . (one char), . -> %.(literal dot)
-          local lua_pattern = pattern:gsub("%.", "%%."):gsub("%*", ".*"):gsub("%?", ".")
-          lua_pattern = "^" .. lua_pattern .. "$"
-          if hostname:match(lua_pattern) then
-            cached_machine_type = company
-            vim.g.work_machine_type = cached_machine_type
-            return cached_machine_type
-          end
-        end
-      end
-    end
-  end
-
-  -- Default to personal (no private dotfiles or no pattern match)
-  cached_machine_type = "personal"
-  vim.g.work_machine_type = cached_machine_type
   return cached_machine_type
+end
+
+-- Forget the remembered answer and detect the machine again
+function M.refresh()
+  cached_machine_type = nil
+  vim.g.work_machine_type = nil
+  return M.detect_machine_type()
 end
 
 -- Initialize work environment
@@ -103,16 +91,6 @@ function M.init()
   vim.g.work_machine_type = machine_type
   vim.g.work_profile = machine_type
   vim.g.work_lsp_override = true
-
-  -- Load work-specific init if available
-  local work_init_path = vim.g.dotfiles .. "/.dotfiles.private/" .. machine_type .. "/init.lua"
-  local work_init = safe_dofile(work_init_path)
-  if work_init and work_init.setup then
-    local ok, err = pcall(work_init.setup)
-    if not ok and vim.env.NVIM_DEBUG_WORK then
-      vim.notify("Work init setup failed: " .. tostring(err), vim.log.levels.WARN)
-    end
-  end
 
   return true
 end

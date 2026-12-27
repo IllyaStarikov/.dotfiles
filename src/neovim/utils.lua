@@ -51,7 +51,7 @@ end
 function M.setup_plugin(plugin_name, config)
   local plugin, ok = M.safe_require(plugin_name)
   if ok and plugin and plugin.setup then
-    local setup_ok = M.protected_call(plugin.setup, plugin_name .. ".setup", config)
+    local _, setup_ok = M.protected_call(plugin.setup, plugin_name .. ".setup", config)
     if setup_ok then
       return plugin, true
     end
@@ -59,26 +59,9 @@ function M.setup_plugin(plugin_name, config)
   return nil, false
 end
 
--- Try multiple module names (for plugins with different module paths)
--- Usage: utils.try_require({"telescope", "telescope.nvim"})
-function M.try_require(module_names)
-  for _, name in ipairs(module_names) do
-    local module, ok = M.silent_require(name)
-    if ok then
-      return module, true
-    end
-  end
-  vim.notify(
-    string.format("Failed to load any of: %s", table.concat(module_names, ", ")),
-    vim.log.levels.ERROR,
-    { title = "Module Load Error" }
-  )
-  return nil, false
-end
-
--- Load config module with fallback
--- Usage: utils.load_config("plugins.telescope", fallback_function)
-function M.load_config(module_name, fallback)
+-- Load a config module and run its setup(), or the module itself when it is a function
+-- Usage: utils.load_config("plugins.snacks")
+function M.load_config(module_name)
   local module, ok = M.safe_require(module_name)
   if ok then
     if type(module) == "table" and module.setup then
@@ -87,31 +70,44 @@ function M.load_config(module_name, fallback)
       return module()
     end
     return module
-  elseif fallback then
-    return fallback()
   end
   return nil
 end
 
--- Batch require with error collection
--- Returns loaded modules and any errors
+-- Lines of the visual selection: the current one in Visual mode, else the last one in this
+-- buffer. '< and '> only move when Visual mode ends, so they are stale while it is active.
+-- Returns an empty list when nothing has been selected yet.
+function M.get_visual_selection()
+  local mode = vim.fn.mode()
+  if mode == "v" or mode == "V" or mode == "\22" then
+    return vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode })
+  end
+  local last_mode = vim.fn.visualmode()
+  if last_mode == "" then
+    return {}
+  end
+  return vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = last_mode })
+end
+
+-- Require several modules; one that fails does not stop the rest
+-- Returns the loaded modules by name, and a list of "name: error" strings
 function M.batch_require(module_names)
   local loaded = {}
   local errors = {}
 
   for _, name in ipairs(module_names) do
-    local module, ok = M.silent_require(name)
+    local ok, module = pcall(require, name)
     if ok then
       loaded[name] = module
     else
-      table.insert(errors, name)
+      table.insert(errors, name .. ": " .. tostring(module))
     end
   end
 
   if #errors > 0 then
     vim.notify(
       string.format("Failed to load modules:\n%s", table.concat(errors, "\n")),
-      vim.log.levels.WARN,
+      vim.log.levels.ERROR,
       { title = "Module Load Errors" }
     )
   end

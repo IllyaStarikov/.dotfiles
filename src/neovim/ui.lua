@@ -2,13 +2,12 @@
 -- ui.lua - UI configuration (consolidated from ui/*.lua)
 --
 -- DESCRIPTION:
---   Combined UI settings including appearance, ligatures, and theme management.
+--   Combined UI settings including appearance and theme management.
 --   Merged from separate modules for directory consolidation.
 --
 -- SECTIONS:
 --   1. Appearance - Display settings, fonts, UI elements
---   2. Ligatures - JetBrainsMono ligature support
---   3. Theme - Dynamic theme system with macOS integration
+--   2. Theme - Dynamic theme system with macOS integration
 --
 -- FEATURES:
 --   - Automatic theme switching based on macOS Dark/Light mode
@@ -19,7 +18,6 @@
 
 local M = {}
 local opt = vim.opt
-local g = vim.g
 
 -- =============================================================================
 -- APPEARANCE SETTINGS
@@ -39,18 +37,7 @@ if vim.fn.has("gui_running") == 1 or vim.g.neovide then
   end
 end
 
--- Unicode and encoding
 opt.fileencoding = "utf-8"
-
--- Ensure terminal supports unicode
-if vim.fn.has("multi_byte") == 1 then
-  if vim.o.encoding ~= "utf-8" then
-    vim.o.encoding = "utf-8"
-  end
-end
-
--- Tell Neovim we have a nerd font
-g.have_nerd_font = true
 
 -- UI elements
 opt.number = true
@@ -67,6 +54,8 @@ opt.equalalways = true -- always keep splits equal size
 
 -- Text display
 opt.showbreak = "↪ "
+opt.conceallevel = 0 -- show the text as it is in the file
+opt.ambiwidth = "single"
 
 -- Whitespace visibility
 opt.list = true
@@ -87,53 +76,33 @@ M.default_guicursor = "n-v-c:block,i-ci-ve:ver25,r-cr:hor20,o:hor50"
 opt.guicursor = M.default_guicursor
 
 -- =============================================================================
--- LIGATURE SUPPORT
--- =============================================================================
-
-local function setup_ligatures()
-  -- Terminal Neovim doesn't support ligatures directly
-  -- They are rendered by the terminal emulator (Alacritty, iTerm2, etc.)
-
-  -- For GUI Neovim (Neovide, VimR, etc.)
-  if vim.fn.has("gui_running") == 1 or vim.g.neovide then
-    -- Ensure proper font with ligature support
-    vim.opt.guifont = "JetBrainsMono Nerd Font:h18"
-
-    -- Neovide-specific ligature settings
-    if vim.g.neovide then
-      vim.g.neovide_ligatures = true
-    end
-
-    -- MacVim/GVim ligature settings
-    if vim.fn.has("gui_macvim") == 1 then
-      vim.cmd([[set macligatures]])
-    end
-  end
-
-  -- Ensure proper rendering settings
-  vim.opt.conceallevel = 0 -- Don't conceal text (let ligatures show)
-  vim.opt.ambiwidth = "single" -- Proper width calculation
-
-  -- JetBrainsMono ligatures include:
-  -- Arrows: -> => ==> --> <-- <== <= >= >> << >>> <<<
-  -- Comparison: == === != !== <= >= <> /=
-  -- Logic: && || !! ?? ?. ?:
-  -- Comments: // /* */ /** <!-- -->
-  -- Math: ++ -- ** // %%
-  -- Functions: => |> <| :: ::: .. ...
-  -- Special: ## ### #### __ ___ ~~ ~~~ ~= ~- -~ =~ !~
-  -- Brackets: </ /> <> </>
-  -- Assignment: := += -= *= /= %= &= |= ^= <<= >>= >>>= //= **=
-  -- Other: www #{ #[ ]# :: ::: !! ?? ?. ?: <| |> <$> <*> <+> \\ \\\ ///
-
-  -- Note: Actual rendering depends on terminal emulator support
-  -- Alacritty, iTerm2, Kitty, and WezTerm all support ligatures
-  -- Standard Terminal.app does NOT support ligatures
-end
-
--- =============================================================================
 -- THEME CONFIGURATION
 -- =============================================================================
+
+-- Written by src/theme/switch-theme.sh, which looks for its directory the same way
+local config_home = vim.env.XDG_CONFIG_HOME
+if not config_home or config_home == "" then
+  config_home = vim.fn.expand("~/.config")
+end
+M.theme_file = config_home .. "/theme/current-theme.sh"
+
+--- Read the theme and its variant from the theme file.
+--- @return string|nil theme nil when there is no file, or no theme in it
+--- @return string|nil variant
+function M.read_theme_file()
+  local theme, variant
+  if vim.fn.filereadable(M.theme_file) == 1 then
+    for _, line in ipairs(vim.fn.readfile(M.theme_file)) do
+      local k, v = line:match("^export%s+([%w_]+)=['\"]?(.-)['\"]?$")
+      if k == "MACOS_THEME" and v ~= "" then
+        theme = v
+      elseif k == "MACOS_VARIANT" and v ~= "" then
+        variant = v
+      end
+    end
+  end
+  return theme, variant
+end
 
 -- Cache for themes.json configuration
 local theme_config_cache = nil
@@ -145,7 +114,7 @@ local function load_theme_config()
     return theme_config_cache
   end
 
-  local config_path = vim.fn.expand("~/.dotfiles/config/themes.json")
+  local config_path = vim.g.dotfiles .. "/config/themes.json"
   if vim.fn.filereadable(config_path) ~= 1 then
     return nil
   end
@@ -190,8 +159,6 @@ local function get_theme_info(theme_name)
       variant = variant,
       mode = variant_info.mode or "dark",
       colorscheme = variant_info.neovim_colorscheme,
-      style = variant_info.neovim_style,
-      plugin = family_config.neovim_plugin,
     }
   end
 
@@ -224,7 +191,7 @@ ensure_colors_rtp()
 --- Check if a local colorscheme exists
 --- @param name string Colorscheme name (family_variant format)
 --- @return boolean
-local function local_colorscheme_exists(name)
+function M.local_colorscheme_exists(name)
   return vim.fn.filereadable(colors_cache_dir() .. "/" .. name .. ".lua") == 1
 end
 
@@ -238,7 +205,7 @@ local function local_colorscheme_stale(name)
   if cache_time == -1 then
     return true
   end
-  local theme_root = vim.fn.expand("~/.dotfiles/src/theme")
+  local theme_root = vim.g.dotfiles .. "/src/theme"
   local sources = { theme_root .. "/templates/neovim.lua" }
   local family, variant = name:match("^([^_]+)_(.+)$")
   if family then
@@ -258,47 +225,38 @@ end
 --- @return boolean
 local function ensure_colorscheme(name)
   ensure_colors_rtp()
-  if local_colorscheme_exists(name) and not local_colorscheme_stale(name) then
+  if M.local_colorscheme_exists(name) and not local_colorscheme_stale(name) then
     return true
   end
   local family, variant = name:match("^([^_]+)_(.+)$")
   if not family then
     return false
   end
-  local script = vim.fn.expand("~/.dotfiles/src/theme/generate-theme.sh")
+  local script = vim.g.dotfiles .. "/src/theme/generate-theme.sh"
   if vim.fn.executable(script) == 0 then
     return false
   end
   vim.fn.system({ script, family, variant, "neovim" })
-  return local_colorscheme_exists(name)
+  return M.local_colorscheme_exists(name)
 end
+
+-- MACOS_THEME as setup_theme() last read it. The watchers below compare with it, so that an
+-- unchanged theme is not applied again: `highlight clear` drops highlights of loaded plugins.
+local last_theme = nil
 
 --- Main theme setup function that reads macOS appearance and applies appropriate themes
 --- @return nil
 function M.setup_theme()
-  local config_file = vim.fn.expand("~/.config/theme/current-theme.sh")
-  local theme = "tokyonight_moon"
-  local variant = "dark"
+  local theme, variant = M.read_theme_file()
+  last_theme = theme
 
-  if vim.fn.filereadable(config_file) == 1 then
-    local lines = vim.fn.readfile(config_file)
-    for _, line in ipairs(lines) do
-      local k, v = line:match("^export%s+([%w_]+)=['\"]?(.-)['\"]?$")
-      if k == "MACOS_THEME" then
-        theme = v
-      elseif k == "MACOS_VARIANT" then
-        variant = v
-      end
-    end
-
-    -- Handle legacy format
-    if theme == "light" then
-      theme = "tokyonight_day"
-      variant = "light"
-    elseif theme == "dark" then
-      theme = "tokyonight_moon"
-      variant = "dark"
-    end
+  -- Handle a missing file and the legacy format
+  if theme == "light" then
+    theme = "tokyonight_day"
+    variant = "light"
+  elseif theme == nil or theme == "dark" then
+    theme = "tokyonight_moon"
+    variant = "dark"
   end
 
   -- Get theme info from JSON config
@@ -357,86 +315,58 @@ end
 -- USER COMMANDS
 -- =============================================================================
 
--- Auto-reload theme when Neovim regains focus (detects external theme changes)
--- This handles the case where `theme foo` is run in terminal while Neovim is open
+-- Follow theme changes made elsewhere, such as `theme day` in a terminal.
+-- `nested` lets ColorScheme fire from here, which plugins need to restore their highlights.
 local theme_reload_group = vim.api.nvim_create_augroup("ThemeReload", { clear = true })
-local last_theme = nil
 
+local function reload_changed_theme()
+  local theme = M.read_theme_file()
+  if theme and theme ~= last_theme then
+    M.setup_theme()
+  end
+end
+
+-- For when the watcher below cannot run, as when the directory did not exist at startup
 vim.api.nvim_create_autocmd("FocusGained", {
   group = theme_reload_group,
-  callback = function()
-    local config_file = vim.fn.expand("~/.config/theme/current-theme.sh")
-    if vim.fn.filereadable(config_file) == 1 then
-      local current_theme = nil
-      local lines = vim.fn.readfile(config_file)
-      for _, line in ipairs(lines) do
-        local k, v = line:match("^export%s+([%w_]+)=['\"]?(.-)['\"]?$")
-        if k == "MACOS_THEME" then
-          current_theme = v
-          break
-        end
-      end
-      if current_theme and current_theme ~= "" and current_theme ~= last_theme then
-        last_theme = current_theme
-        M.setup_theme()
-      end
-    end
-  end,
+  nested = true,
+  callback = reload_changed_theme,
 })
 
 -- Also reload on BufWritePost for editing the file directly
 vim.api.nvim_create_autocmd("BufWritePost", {
-  pattern = vim.fn.expand("~/.config/theme/current-theme.sh"),
+  pattern = M.theme_file,
   callback = M.setup_theme,
   group = theme_reload_group,
+  nested = true,
 })
 
--- Poll theme file for external changes (e.g., `theme day` in terminal)
--- Uses timer+stat instead of fs_event because switch-theme.sh uses atomic mv
--- (vim.uv or vim.loop): vim.uv only exists on nvim 0.10+; unguarded use
--- crashed the whole ui module on 0.9 runners (CI's apt neovim).
----@diagnostic disable-next-line: undefined-field
-local uv = vim.uv or vim.loop
-local theme_file = vim.fn.expand("~/.config/theme/current-theme.sh")
-local last_mtime = uv.fs_stat(theme_file) and uv.fs_stat(theme_file).mtime.sec or 0
-local theme_timer = uv.new_timer()
-if theme_timer then
-  theme_timer:start(
-    2000,
-    2000,
-    vim.schedule_wrap(function()
-      local stat = uv.fs_stat(theme_file)
-      if not stat then
-        return
-      end
-      if stat.mtime.sec ~= last_mtime then
-        last_mtime = stat.mtime.sec
-        -- Re-read and apply if theme actually changed
-        local lines = vim.fn.readfile(theme_file)
-        for _, line in ipairs(lines) do
-          local k, v = line:match("^export%s+([%w_]+)=['\"]?(.-)['\"]?$")
-          if k == "MACOS_THEME" and v ~= "" and v ~= last_theme then
-            last_theme = v
-            M.setup_theme()
-            break
-          end
-        end
+-- Watch the directory and not the file: switch-theme.sh replaces the file, and a watcher on the
+-- file would stay with the old one. Without a UI there is nothing to keep up to date.
+vim.api.nvim_create_autocmd("UIEnter", {
+  group = theme_reload_group,
+  once = true,
+  callback = function()
+    local watcher = vim.uv.new_fs_event()
+    if not watcher then
+      return
+    end
+    local on_event = vim.schedule_wrap(reload_changed_theme)
+    watcher:start(vim.fs.dirname(M.theme_file), {}, function(err, filename)
+      if not err and (not filename or filename == vim.fs.basename(M.theme_file)) then
+        on_event()
       end
     end)
-  )
-
-  -- Stop and release the libuv timer on exit. Without this Neovim warns
-  -- about an active handle at shutdown and the timer keeps polling during
-  -- the exit teardown.
-  vim.api.nvim_create_autocmd("VimLeavePre", {
-    callback = function()
-      if theme_timer and not theme_timer:is_closing() then
-        theme_timer:stop()
-        theme_timer:close()
-      end
-    end,
-  })
-end
+    vim.api.nvim_create_autocmd("VimLeavePre", {
+      group = theme_reload_group,
+      callback = function()
+        if not watcher:is_closing() then
+          watcher:close()
+        end
+      end,
+    })
+  end,
+})
 
 -- Convenient commands for manual theme management
 vim.api.nvim_create_user_command("ReloadTheme", M.setup_theme, {
@@ -538,9 +468,6 @@ end, {
 -- =============================================================================
 -- INITIALIZATION
 -- =============================================================================
-
--- Setup ligatures on load
-setup_ligatures()
 
 -- Note: Theme is loaded lazily after plugins via init.lua
 -- Call M.setup_theme() after LazyVimStarted event
