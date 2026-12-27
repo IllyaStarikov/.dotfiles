@@ -26,8 +26,14 @@ vim.api.nvim_create_user_command("TSReset", function()
   local bufnr = vim.api.nvim_get_current_buf()
   vim.treesitter.stop(bufnr)
   vim.defer_fn(function()
-    vim.treesitter.start(bufnr)
-    vim.notify("Treesitter reset for current buffer", vim.log.levels.INFO)
+    if not vim.api.nvim_buf_is_loaded(bufnr) then
+      return
+    end
+    if pcall(vim.treesitter.start, bufnr) then
+      vim.notify("Treesitter reset for current buffer", vim.log.levels.INFO)
+    else
+      vim.notify("No treesitter parser for this buffer", vim.log.levels.WARN)
+    end
   end, 100)
 end, { desc = "Reset treesitter for current buffer" })
 
@@ -37,9 +43,10 @@ local original_nvim_buf_set_extmark = vim.api.nvim_buf_set_extmark
 -- Still global but lightweight: only catches specific errors, passes through otherwise.
 -- Swallowed errors are logged at DEBUG (NVIM_LOG_LEVEL=DEBUG) so misbehaving plugins
 -- (extmarks are set constantly by render-markdown, gitsigns, ...) stay observable.
+-- The varargs keep a call without options valid: an explicit nil in their place is an error.
 ---@diagnostic disable-next-line: duplicate-set-field
-vim.api.nvim_buf_set_extmark = function(buffer, ns_id, line, col, opts)
-  local ok, result = pcall(original_nvim_buf_set_extmark, buffer, ns_id, line, col, opts)
+vim.api.nvim_buf_set_extmark = function(buffer, ns_id, line, col, ...)
+  local ok, result = pcall(original_nvim_buf_set_extmark, buffer, ns_id, line, col, ...)
   if not ok then
     local err = tostring(result)
     if err:match("Invalid 'end_col': out of range") or err:match("Invalid 'col': out of range") then
@@ -55,7 +62,7 @@ vim.api.nvim_buf_set_extmark = function(buffer, ns_id, line, col, opts)
       )
       return 0
     else
-      error(result)
+      error(result, 0) -- without a position, which would name this file as the culprit
     end
   end
   return result
@@ -143,7 +150,7 @@ local normalize_group = augroup("normalize", { clear = true })
 autocmd("FileType", {
   group = normalize_group,
   pattern = { "make", "makefile" },
-  command = "set noexpandtab",
+  command = "setlocal noexpandtab",
 })
 
 -- Removed auto-formatting on save
@@ -160,41 +167,15 @@ autocmd("FileType", {
 -- PROJECT-SPECIFIC SETTINGS
 -- =============================================================================
 
--- File type associations and project conventions
-local projects_group = augroup("projects", { clear = true })
-
-autocmd({ "BufRead", "BufNewFile" }, {
-  group = projects_group,
-  pattern = { "*.h", "*.c" },
-  command = "set filetype=c",
-})
-
--- BUILD and Bazel file detection
-autocmd({ "BufRead", "BufNewFile" }, {
-  group = projects_group,
+-- Neovim detects Bazel files itself. A pattern with a priority runs before snacks.nvim's bigfile
+-- detection, which also looks at the size and would turn a large generated file into "bigfile".
+-- Files named BUILD or WORKSPACE need no pattern: exact names are matched before any of them.
+vim.filetype.add({
   pattern = {
-    "BUILD",
-    "BUILD.bazel",
-    "WORKSPACE",
-    "WORKSPACE.bazel",
-    "*.BUILD",
-    "*.bzl",
-    "*.bazel",
+    [".*%.BUILD"] = { "bzl", { priority = 10 } },
+    [".*%.bzl"] = { "bzl", { priority = 10 } },
+    [".*%.bazel"] = { "bzl", { priority = 10 } },
   },
-  callback = function()
-    vim.bo.filetype = "bzl"
-  end,
-  desc = "Set filetype for Bazel/BUILD files",
-})
-
--- Additional pattern for BUILD files in subdirectories
-autocmd({ "BufRead", "BufNewFile" }, {
-  group = projects_group,
-  pattern = { "*/BUILD", "*/BUILD.bazel", "*/WORKSPACE", "*/WORKSPACE.bazel" },
-  callback = function()
-    vim.bo.filetype = "bzl"
-  end,
-  desc = "Set filetype for Bazel/BUILD files in subdirectories",
 })
 
 -- =============================================================================
@@ -408,7 +389,7 @@ local syntax_group = augroup("syntax", { clear = true })
 autocmd("FileType", {
   group = syntax_group,
   pattern = { "tex", "latex", "markdown", "pandoc" },
-  command = "set synmaxcol=2048",
+  command = "setlocal synmaxcol=2048",
 })
 
 autocmd({ "BufNewFile", "BufRead" }, {
@@ -424,62 +405,26 @@ autocmd({ "BufNewFile", "BufRead" }, {
 -- BIG FILE OPTIMIZATIONS
 -- =============================================================================
 
--- Disable expensive features for large files
+-- snacks.nvim's bigfile module turns off syntax, folding and the like above 1.5 MB. For huge
+-- files, drop undo history and the remaining display extras as well.
 local bigfile_group = augroup("bigfile", { clear = true })
 
--- Function to optimize settings for large files
-local function optimize_for_bigfile()
-  local file = vim.fn.expand("<afile>")
-  local size = vim.fn.getfsize(file)
-  local big_file_limit = 1024 * 1024 * 50 -- 50MB, default behavior at 10MB
+autocmd("BufReadPre", {
+  group = bigfile_group,
+  pattern = "*",
+  callback = function(args)
+    if vim.fn.getfsize(args.file) <= 50 * 1024 * 1024 then
+      return
+    end
 
-  if size > big_file_limit or size == -2 then
-    -- Disable expensive features
-    vim.opt_local.syntax = "off"
-    vim.opt_local.filetype = "off"
-    vim.opt_local.swapfile = false
-    vim.opt_local.foldmethod = "manual"
     vim.opt_local.undolevels = -1
-    vim.opt_local.undoreload = 0
     vim.opt_local.list = false
     vim.opt_local.relativenumber = false
     vim.opt_local.colorcolumn = ""
     vim.opt_local.cursorline = false
     vim.opt_local.spell = false
-
-    -- Disable matchparen
-    if vim.fn.exists(":NoMatchParen") == 2 then
-      vim.cmd("NoMatchParen")
-    end
-
-    -- Notify user
-    vim.notify(
-      "Big file detected. Disabled expensive features for performance.",
-      vim.log.levels.INFO
-    )
-  end
-end
-
--- Apply optimizations before reading large files
-autocmd("BufReadPre", {
-  group = bigfile_group,
-  pattern = "*",
-  callback = optimize_for_bigfile,
-})
-
--- Additional optimization for files with long lines
-autocmd("BufWinEnter", {
-  group = bigfile_group,
-  pattern = "*",
-  callback = function()
-    local max_filesize = 100 * 1024 -- 100KB
-    ---@diagnostic disable-next-line: undefined-field
-    local ok, stats = pcall((vim.uv or vim.loop).fs_stat, vim.api.nvim_buf_get_name(0))
-    if ok and stats and stats.size > max_filesize then
-      vim.opt_local.wrap = false
-      vim.opt_local.synmaxcol = 200
-    end
   end,
+  desc = "Drop undo history and display extras for files over 50 MB",
 })
 
 -- =============================================================================
@@ -536,10 +481,16 @@ autocmd("FileType", {
     -- 5j under relativenumber still moves 5 file lines, not display lines.
     local buf_opts = { buffer = true, noremap = true, silent = true }
     local expr_opts = { buffer = true, noremap = true, silent = true, expr = true }
-    vim.keymap.set({ "n", "v" }, "j", "v:count == 0 ? 'gj' : 'j'", expr_opts)
-    vim.keymap.set({ "n", "v" }, "k", "v:count == 0 ? 'gk' : 'k'", expr_opts)
-    vim.keymap.set({ "n", "v" }, "0", "g0", buf_opts)
-    vim.keymap.set({ "n", "v" }, "$", "g$", buf_opts)
+    -- "x", not "v": "v" includes Select mode, where typed text must replace a
+    -- snippet placeholder instead of moving the cursor.
+    vim.keymap.set({ "n", "x" }, "j", "v:count == 0 ? 'gj' : 'j'", expr_opts)
+    vim.keymap.set({ "n", "x" }, "k", "v:count == 0 ? 'gk' : 'k'", expr_opts)
+    vim.keymap.set("n", "0", "g0", buf_opts)
+    vim.keymap.set("n", "$", "g$", buf_opts)
+    -- A block needs the real line ends: only $ makes <C-v>...$A append to each
+    -- line, g$ stops at one screen column and pads shorter lines.
+    vim.keymap.set("x", "0", "mode() ==# \"\\<C-v>\" ? '0' : 'g0'", expr_opts)
+    vim.keymap.set("x", "$", "mode() ==# \"\\<C-v>\" ? '$' : 'g$'", expr_opts)
 
     -- Undo breakpoints at sentence punctuation, so u after a long paragraph
     -- doesn't nuke the whole thing.
@@ -564,25 +515,25 @@ autocmd("FileType", {
 -- CODE EXECUTION SYSTEM
 -- =============================================================================
 
--- AsyncRun integration for background compilation
 local run_group = augroup("run", { clear = true })
 
-local window_open = 1
-
-autocmd("FileType", {
-  group = run_group,
-  pattern = { "tex", "plaintex" },
-  callback = function()
-    window_open = 0
-  end,
-})
-
+-- Show the results of :vimgrep, :grep, :make and the like, without leaving the
+-- current window. Not in TeX buffers, where a build would open it every time.
 autocmd("QuickFixCmdPost", {
   group = run_group,
   pattern = "*",
-  callback = function()
-    vim.fn["asyncrun#quickfix_toggle"](8, window_open)
+  callback = function(args)
+    if vim.bo.filetype == "tex" or vim.bo.filetype == "plaintex" then
+      return
+    end
+    local win = vim.api.nvim_get_current_win()
+    -- Commands that fill the location list start with "l" (lvimgrep, lmake).
+    vim.cmd(vim.startswith(args.match, "l") and "lwindow 8" or "botright cwindow 8")
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_set_current_win(win)
+    end
   end,
+  desc = "Open the quickfix or location window after a command fills it",
 })
 
 -- Note: Code execution uses sniprun plugin (<leader>cr or <cr> in scratch buffers)
@@ -607,10 +558,12 @@ autocmd("FileType", {
 -- Automatically reload files when they change on disk
 local autoreload_group = augroup("auto_reload", { clear = true })
 
--- Enable autoread and set up auto-reload
-vim.opt.autoread = true
+-- 'autoread', on by default, reloads unmodified buffers. A FileChangedShell autocmd would
+-- replace the built-in handling of the rest: the W12 prompt that protects unsaved edits, and
+-- the warning for a deleted file.
 
--- Check for file changes when focusing vim or entering a buffer
+-- Check for file changes when focusing vim or entering a buffer. Neovim 0.13 also watches the
+-- files, but 0.12 does not, and file watchers miss changes on network file systems.
 autocmd({ "FocusGained", "BufEnter", "CursorHold", "CursorHoldI" }, {
   group = autoreload_group,
   pattern = "*",
@@ -626,101 +579,33 @@ autocmd({ "FocusGained", "BufEnter", "CursorHold", "CursorHoldI" }, {
 autocmd("FileChangedShellPost", {
   group = autoreload_group,
   pattern = "*",
-  callback = function()
-    -- Don't notify if fixy is currently formatting (check both global and buffer flags)
-    local bufnr = vim.api.nvim_get_current_buf()
-    -- Also check if we're in a special buffer type that shouldn't show notifications
-    local buftype = vim.bo[bufnr].buftype
-    local should_notify = buftype == "" -- Only notify for normal file buffers
+  callback = function(args)
+    -- The changed buffer is args.buf; the current one may be another window's.
+    local buf = args.buf
+    local name = vim.api.nvim_buf_get_name(buf)
+    -- The event also fires when nothing was reloaded: unsaved edits were kept, or
+    -- the file is gone.
+    if vim.bo[buf].modified or not vim.uv.fs_stat(name) then
+      return
+    end
+
+    local should_notify = vim.bo[buf].buftype == "" -- Only notify for normal file buffers
       and not vim.g._fixy_formatting
-      and not vim.b[bufnr]._fixy_formatting
-      and not string.match(vim.bo[bufnr].filetype or "", "^snacks_")
+      and not vim.b[buf]._fixy_formatting
+      and not vim.startswith(vim.bo[buf].filetype, "snacks_")
 
     if should_notify then
-      vim.notify("File reloaded from disk", vim.log.levels.INFO)
+      vim.notify("Reloaded " .. vim.fn.fnamemodify(name, ":~:."), vim.log.levels.INFO)
     end
   end,
   desc = "Notify when file is reloaded",
 })
 
--- Auto reload for specific file types (immediate reload without prompt).
--- :edit! is disallowed inside FileChangedShell (the current buffer may not
--- even be the changed one); v:fcs_choice is the documented mechanism. The
--- FileChangedShellPost autocmd above handles the notification.
-autocmd({ "FileChangedShell" }, {
-  group = autoreload_group,
-  pattern = "*",
-  callback = function()
-    if not vim.bo.modified then
-      vim.v.fcs_choice = "reload"
-    else
-      -- Keep the conflict prompt for locally-modified buffers (defining this
-      -- autocmd suppresses the default warning unless fcs_choice is set).
-      vim.v.fcs_choice = "ask"
-    end
-  end,
-  desc = "Auto reload unmodified files",
-})
-
--- More aggressive checking for Alacritty terminal users
-if vim.env.TERM_PROGRAM == "Alacritty" then
-  -- Check more frequently in terminal
-  vim.opt.updatetime = 1000 -- Trigger CursorHold after 1 second
-
-  -- Watch for changes using timer (checks every 2 seconds)
-  ---@diagnostic disable-next-line: undefined-field
-  local timer = (vim.uv or vim.loop).new_timer()
-  timer:start(
-    2000,
-    2000,
-    vim.schedule_wrap(function()
-      if vim.fn.mode() ~= "c" and vim.fn.getcmdwintype() == "" then
-        vim.cmd("silent! checktime")
-      end
-    end)
-  )
-
-  -- Clean up timer when Neovim exits
-  vim.api.nvim_create_autocmd("VimLeavePre", {
-    callback = function()
-      timer:stop()
-      timer:close()
-    end,
-  })
-elseif vim.env.TERM_PROGRAM == "WezTerm" then
+if vim.env.TERM_PROGRAM == "WezTerm" then
   -- WezTerm-specific settings to prevent hangs
   vim.opt.updatetime = 4000 -- Much less aggressive for WezTerm
   -- No automatic redraws or timers for WezTerm
 end
-
--- =============================================================================
--- LSP DOCUMENT HIGHLIGHT CONFIGURATION
--- =============================================================================
-
--- Configure LSP highlight groups for better visibility
-local lsp_highlight_group = augroup("LspDocumentHighlight", { clear = true })
-
-local function apply_lsp_highlights()
-  if vim.o.background == "dark" then
-    vim.api.nvim_set_hl(0, "LspReferenceText", { bg = "#3b3b3b", underline = false })
-    vim.api.nvim_set_hl(0, "LspReferenceRead", { bg = "#3b3b3b", underline = false })
-    vim.api.nvim_set_hl(0, "LspReferenceWrite", { bg = "#4b3b3b", underline = false })
-  else
-    vim.api.nvim_set_hl(0, "LspReferenceText", { bg = "#e8e8e8", underline = false })
-    vim.api.nvim_set_hl(0, "LspReferenceRead", { bg = "#e8e8e8", underline = false })
-    vim.api.nvim_set_hl(0, "LspReferenceWrite", { bg = "#e0d8d8", underline = false })
-  end
-end
-
-autocmd("ColorScheme", {
-  group = lsp_highlight_group,
-  pattern = "*",
-  callback = apply_lsp_highlights,
-  desc = "Set LSP reference highlight colors",
-})
-
--- Apply highlight groups immediately
-apply_lsp_highlights()
 
 -- =============================================================================
 -- VISUAL SELECTION HIGHLIGHT
@@ -767,12 +652,6 @@ vim.api.nvim_create_autocmd("FileType", {
   callback = function()
     vim.opt_local.spell = true
     vim.opt_local.spelllang = "en_us"
-    -- The default spelloptions=noplainbuffer only spell-checks regions that
-    -- syntax or treesitter marks as prose. ft=text has neither, so without
-    -- this the spell highlighting never renders in .txt files.
-    if vim.bo.filetype == "text" then
-      vim.opt_local.spelloptions = ""
-    end
   end,
   desc = "Enable spell checking for documentation files",
 })
@@ -782,7 +661,7 @@ vim.api.nvim_create_autocmd("FileType", {
 -- =============================================================================
 
 -- Comprehensive skeleton template system for automatic file initialization
--- Supports Python, Shell, HTML, JavaScript, C, Java, LaTeX, Markdown, React
+-- Supports Python, Shell, HTML, JavaScript, C, C++, Java, LaTeX, Markdown, React
 -- Features:
 -- • Professional headers with author, date, and license information
 -- • Language-specific imports and structure (e.g., if __name__ == '__main__')
@@ -790,6 +669,13 @@ vim.api.nvim_create_autocmd("FileType", {
 -- • Integration with Snacks.nvim for immediate indentation guides
 -- • Cursor positioning at first TODO or editable content
 local skeleton_group = augroup("skeleton_files", { clear = true })
+
+-- Turn a file name without its extension into a class or component name: "my-tool" -> "MyTool".
+-- The prefix goes in front of a name that would otherwise start with a digit or be empty.
+local function type_name(stem, prefix)
+  local name = stem:gsub("[^%w_]+(%w?)", string.upper):gsub("^%l", string.upper)
+  return name:match("^[%a_]") and name or prefix .. name
+end
 
 -- Helper function to get skeleton content directly
 local function get_skeleton_content(filetype, context)
@@ -812,13 +698,10 @@ local function get_skeleton_content(filetype, context)
       "import argparse",
       "import logging",
       "import sys",
-      "from typing import Optional",
-      "",
       "",
       "# Configure logging",
       "logging.basicConfig(",
-      "    level=logging.INFO,",
-      "    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'",
+      '    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"',
       ")",
       "logger = logging.getLogger(__name__)",
       "",
@@ -830,16 +713,13 @@ local function get_skeleton_content(filetype, context)
       "    Returns:",
       "        int: Exit code (0 for success, non-zero for failure)",
       '    """',
-      "    parser = argparse.ArgumentParser(",
-      "        description='" .. (context.description or "Script description") .. "'",
-      "    )",
+      '    parser = argparse.ArgumentParser(description="'
+        .. (context.description or "Script description")
+        .. '")',
       "",
       "    # Add command line arguments",
-      "    parser.add_argument(",
-      "        '-v', '--verbose',",
-      "        action='store_true',",
-      "        help='Enable verbose logging'",
-      "    )",
+      '    parser.add_argument("-v", "--verbose", action="store_true", '
+        .. 'help="Enable verbose logging")',
       "",
       "    args = parser.parse_args()",
       "",
@@ -849,23 +729,22 @@ local function get_skeleton_content(filetype, context)
       "",
       "    try:",
       "        # Main logic here",
-      "        logger.info('Starting...')",
+      '        logger.info("Starting...")',
       "        # TODO: Add your implementation here",
       "",
-      "        logger.info('Completed successfully')",
+      '        logger.info("Completed successfully")',
       "        return 0",
       "",
       "    except KeyboardInterrupt:",
-      "        logger.info('Interrupted by user')",
+      '        logger.info("Interrupted by user")',
       "        return 130",
       "    except Exception as e:",
-      "        logger.error('Error: %s', e)",
+      '        logger.error("Error: %s", e)',
       "        return 1",
       "",
       "",
-      "if __name__ == '__main__':",
+      'if __name__ == "__main__":',
       "    sys.exit(main())",
-      "",
     }
   elseif filetype == "shell" then
     return {
@@ -885,13 +764,13 @@ local function get_skeleton_content(filetype, context)
       "# Enable strict error handling",
       "set -euo pipefail",
       "",
-      "# Script metadata",
-      'readonly SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"',
-      'readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      "# Assigned before readonly, which would hide a failing command from set -e",
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      "readonly SCRIPT_DIR",
       "",
       "# Main function",
       "main() {",
-      "  echo 'Hello, World!'",
+      '  echo "Hello from ${SCRIPT_DIR}"',
       "  # TODO: Add your implementation here",
       "}",
       "",
@@ -899,7 +778,6 @@ local function get_skeleton_content(filetype, context)
       'if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then',
       '  main "$@"',
       "fi",
-      "",
     }
   elseif filetype == "html" then
     return {
@@ -1075,8 +953,34 @@ local function get_skeleton_content(filetype, context)
       "}",
       "",
     }
+  elseif filetype == "cpp" then
+    return {
+      "//",
+      "//  " .. filename,
+      "//  " .. project,
+      "//",
+      "//  Created by " .. (context.author or "Illya Starikov") .. " on " .. date .. ".",
+      "//  Copyright "
+        .. year
+        .. ". "
+        .. (context.author or "Illya Starikov")
+        .. ". All rights reserved.",
+      "//",
+      "",
+      "#include <iostream>",
+      "",
+      "int main() {",
+      "  // TODO: Program logic here",
+      '  std::cout << "Hello, World!\\n";',
+      "",
+      "  return 0;",
+      "}",
+    }
   elseif filetype == "java" then
-    local classname = filename:gsub("%.java$", ""):gsub("^%l", string.upper)
+    local stem = vim.fn.fnamemodify(filename, ":r")
+    local classname = type_name(stem, "Main")
+    -- Java allows a public class only in a file of the same name
+    local visibility = classname == stem and "public " or ""
     return {
       "/*",
       " * Copyright " .. year .. " " .. (context.author or "Illya Starikov"),
@@ -1103,7 +1007,7 @@ local function get_skeleton_content(filetype, context)
       " * @author " .. (context.author or "Illya Starikov"),
       " * @since " .. date,
       " */",
-      "public final class " .. classname .. " {",
+      visibility .. "final class " .. classname .. " {",
       "",
       "  private static final Logger logger = Logger.getLogger("
         .. classname
@@ -1129,7 +1033,6 @@ local function get_skeleton_content(filetype, context)
       "    }",
       "  }",
       "}",
-      "",
     }
   elseif filetype == "latex" then
     return {
@@ -1168,16 +1071,27 @@ local function get_skeleton_content(filetype, context)
       "",
     }
   elseif filetype == "react" then
-    return {
-      "import React, { useState, useEffect } from 'react';",
-      "import PropTypes from 'prop-types';",
+    local name = context.name or type_name(vim.fn.fnamemodify(filename, ":r"), "Component")
+    -- TypeScript declares the props as types instead
+    local typed = filename:match("%.tsx$") ~= nil
+    local lines = { "import React, { useState, useEffect } from 'react';" }
+    if not typed then
+      table.insert(lines, "import PropTypes from 'prop-types';")
+    end
+    vim.list_extend(lines, {
       "",
       "/**",
       " * " .. (context.description or "Component description"),
-      " * @param {Object} props - Component props",
-      " * @returns {JSX.Element} Rendered component",
+    })
+    if not typed then
+      vim.list_extend(lines, {
+        " * @param {Object} props - Component props",
+        " * @returns {JSX.Element} Rendered component",
+      })
+    end
+    vim.list_extend(lines, {
       " */",
-      "const " .. (context.name or "ComponentName") .. " = ({ }) => {",
+      "const " .. name .. " = ({ }) => {",
       "  // TODO: Component state and effects",
       "  const [state, setState] = useState(null);",
       "",
@@ -1193,13 +1107,17 @@ local function get_skeleton_content(filetype, context)
       "  );",
       "};",
       "",
-      (context.name or "ComponentName") .. ".propTypes = {",
-      "  // TODO: Define prop types",
-      "};",
-      "",
-      "export default " .. (context.name or "ComponentName") .. ";",
-      "",
-    }
+    })
+    if not typed then
+      vim.list_extend(lines, {
+        name .. ".propTypes = {",
+        "  // TODO: Define prop types",
+        "};",
+        "",
+      })
+    end
+    table.insert(lines, "export default " .. name .. ";")
+    return lines
   end
 
   return { "# TODO: Add skeleton for " .. filetype }
@@ -1239,46 +1157,23 @@ local function insert_skeleton(filetype, context)
       end
     end
 
-    -- Force proper filetype detection and trigger events to ensure indentation guides work
+    -- Neovim clears 'modified' once the BufNewFile autocommands have run. Without the flag, :x
+    -- would drop the template without a word. BufEnter is the first event after that.
+    local buf = vim.api.nvim_get_current_buf()
+    autocmd("BufEnter", {
+      group = skeleton_group,
+      buffer = buf,
+      once = true,
+      callback = function()
+        vim.bo[buf].modified = true
+      end,
+      desc = "Mark the inserted template as unsaved",
+    })
+
+    -- snacks.nvim enables its indent guides on the first BufReadPost, which a new file never
+    -- triggers. Pass the event to snacks alone; after the first time this does nothing.
     vim.schedule(function()
-      -- Ensure filetype is properly detected
-      vim.cmd("filetype detect")
-
-      -- Trigger events that plugins might be listening to
-      vim.cmd("doautocmd BufRead")
-      vim.cmd("doautocmd BufWinEnter")
-
-      -- Trigger specific events for Snacks.nvim
-      vim.cmd("doautocmd User SnacksIndentRefresh")
-      vim.cmd("doautocmd CursorMoved")
-      vim.cmd("doautocmd CursorMovedI")
-
-      -- Try to refresh Snacks indent if available
-      local ok, snacks = pcall(require, "snacks")
-      if ok and snacks.indent then
-        pcall(snacks.indent.refresh)
-      end
-
-      -- Force a redraw to ensure indentation guides appear
-      vim.cmd("redraw!")
-
-      -- Set buffer as modified initially, then unmodify to trigger proper state
-      vim.bo.modified = true
-      vim.bo.modified = false
-
-      -- Additional schedule to ensure everything is processed
-      vim.schedule(function()
-        -- Trigger a small cursor movement to activate indent guides
-        local current_pos = vim.api.nvim_win_get_cursor(0)
-        vim.api.nvim_win_set_cursor(0, { current_pos[1], current_pos[2] })
-
-        -- Final redraw
-        vim.cmd("redraw!")
-
-        -- Trigger buffer text changed events that Snacks might listen to
-        vim.cmd("doautocmd TextChanged")
-        vim.cmd("doautocmd TextChangedI")
-      end)
+      pcall(vim.api.nvim_exec_autocmds, "BufReadPost", { group = "snacks" })
     end)
   end
 end
@@ -1362,9 +1257,17 @@ autocmd("BufNewFile", {
 -- C/C++ files
 autocmd("BufNewFile", {
   group = skeleton_group,
-  pattern = { "*.c", "*.cpp", "*.cc", "*.cxx" },
+  pattern = "*.c",
   callback = function()
     insert_skeleton("c")
+  end,
+})
+
+autocmd("BufNewFile", {
+  group = skeleton_group,
+  pattern = { "*.cpp", "*.cc", "*.cxx" },
+  callback = function()
+    insert_skeleton("cpp")
   end,
 })
 
@@ -1390,11 +1293,10 @@ autocmd("BufNewFile", {
 -- LARGE FILE OPTIMIZATIONS
 -- =============================================================================
 
--- Optimize handling for large BUILD/Bazel files
+-- Generated BUILD/Bazel files can be very long: drop the display features that cost most there
 local large_file_group = augroup("large_file_handling", { clear = true })
 
--- Handle large BUILD files with proper syntax highlighting
-autocmd({ "BufReadPre", "FileReadPre" }, {
+autocmd("BufReadPost", {
   group = large_file_group,
   pattern = {
     "BUILD",
@@ -1405,89 +1307,31 @@ autocmd({ "BufReadPre", "FileReadPre" }, {
     "WORKSPACE",
     "WORKSPACE.bazel",
   },
-  callback = function()
-    local file = vim.fn.expand("<afile>")
-    local size = vim.fn.getfsize(file)
-
-    -- Quick line count check without reading entire file
-    local lines = 0
-    if vim.fn.filereadable(file) == 1 then
-      local line_count_str = vim.fn.system("wc -l < " .. vim.fn.shellescape(file))
-      -- Strip all whitespace and newlines
-      line_count_str = line_count_str:gsub("^%s*(.-)%s*$", "%1")
-      -- Safely convert to number, ensuring we only get digits
-      local num_str = line_count_str:match("^(%d+)")
-      if num_str then
-        lines = tonumber(num_str) or 0
-      end
+  callback = function(args)
+    local lines = vim.api.nvim_buf_line_count(args.buf)
+    if lines <= 20000 then
+      return
     end
 
-    -- For BUILD files over 20000 lines or 50MB, optimize settings
-    if lines > 20000 or size > 52428800 then
-      vim.notify(
-        "Large BUILD file detected (" .. lines .. " lines). Applying optimizations...",
-        vim.log.levels.INFO
-      )
+    vim.notify(
+      "Large BUILD file detected (" .. lines .. " lines). Applying optimizations...",
+      vim.log.levels.INFO
+    )
 
-      -- Set buffer-local variables to track large file
-      vim.b.large_build_file = true
-      vim.b.large_file_lines = lines
+    vim.opt_local.foldmethod = "manual"
+    vim.opt_local.undolevels = 5000
+    vim.opt_local.cursorline = false
+    vim.opt_local.relativenumber = false
+    vim.opt_local.spell = false
 
-      -- Performance optimizations
-      vim.opt_local.foldmethod = "manual"
-      vim.opt_local.undolevels = 5000 -- Default: 1000
-      vim.opt_local.swapfile = false -- Disable swap for large files
-      vim.opt_local.backup = false -- Disable backup
-      vim.opt_local.writebackup = false -- Disable write backup
-
-      -- Increase processing limits for large files
-      vim.opt.maxmempattern = 100000 -- Default: 1000
-      vim.opt.redrawtime = 30000 -- Default: 2000
-
-      -- Disable some expensive features for performance
-      vim.opt_local.cursorline = false -- Disable cursor line highlighting
-      vim.opt_local.relativenumber = false -- Disable relative numbers
-      vim.opt_local.spell = false -- Disable spell checking
+    -- Prefer treesitter to regex-based syntax, whatever the size
+    local ok = pcall(vim.treesitter.start, args.buf, "starlark")
+    if not ok then
+      vim.cmd("syntax on")
+      vim.cmd("syntax sync fromstart")
     end
   end,
   desc = "Optimize settings for large BUILD files",
-})
-
--- Ensure proper filetype and highlighting after file is loaded
-autocmd({ "BufReadPost", "FileReadPost" }, {
-  group = large_file_group,
-  pattern = {
-    "BUILD",
-    "BUILD.bazel",
-    "*.BUILD",
-    "*.bzl",
-    "*.bazel",
-    "WORKSPACE",
-    "WORKSPACE.bazel",
-  },
-  callback = function()
-    -- Always set filetype to bzl for BUILD files
-    if vim.bo.filetype ~= "bzl" and vim.bo.filetype ~= "starlark" then
-      vim.bo.filetype = "bzl"
-    end
-
-    -- For large files, ensure treesitter is used instead of regex-based syntax
-    if vim.b.large_build_file then
-      -- Try treesitter highlighting with starlark parser
-      local ok = pcall(vim.treesitter.start, 0, "starlark")
-      if not ok then
-        -- Fallback to traditional syntax if treesitter not available
-        vim.cmd("syntax on")
-        vim.cmd("syntax sync fromstart")
-      end
-
-      -- Trigger LSP attachment
-      vim.schedule(function()
-        vim.cmd("LspStart")
-      end)
-    end
-  end,
-  desc = "Setup highlighting for BUILD files",
 })
 
 -- =============================================================================
