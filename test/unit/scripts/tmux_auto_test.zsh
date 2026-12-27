@@ -3,6 +3,7 @@
 # the session a client really ends up in, against private tmux servers.
 
 source "$(dirname "$0")/../../lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
 SCRIPT_PATH="$DOTFILES_DIR/src/scripts/tmux-auto"
 
@@ -107,41 +108,40 @@ wait_for_client() {
 }
 
 # A pane of the outer server is the terminal in which a client of the inner server
-# runs. Both have their sockets in a directory with a short path, because a socket
-# path may be only about 100 characters long.
+# runs. The sandbox stops its servers in the order of their socket names, and "client"
+# comes before "default": without the inner server, a client that has only just been
+# started would start another one.
 test_the_client_lands_in_the_exact_session() {
   if ! command -v tmux >/dev/null; then
     skip "tmux is not installed"
     return
   fi
-  local sockets="$(mktemp -d /tmp/tmux-auto.XXXXXX)"
+  new_tmux_sandbox
   local -x SHELL=/bin/sh TERM="${TERM:-xterm}"
   [[ "$TERM" == dumb ]] && TERM=xterm
-  outer() { TMUX_TMPDIR="$sockets" tmux -L outer -f /dev/null "$@"; }
-  inner() { TMUX_TMPDIR="$sockets" tmux "$@"; }
+  outer() { tmux -S "${TMUX_SOCKET:h}/client" -f /dev/null "$@"; }
+  inner() { TMUX_TMPDIR="$TMUX_SANDBOX" sandbox_tmux "$@"; }
+  # For the panes with tmux-auto: the sandbox must outlive whatever looks for a server in it.
+  local keep_sandbox="exec 9>'$TMUX_SANDBOX/alive'"
 
-  {
-    mkdir -p "$WORK/foo" "$WORK/bar"
-    # Names that a prefix match would accept for foo and bar.
-    inner new-session -d -s foobar
-    inner new-session -d -s barbell
-    outer new-session -d -c "$WORK/foo" \
-      "env -u TMUX -u TMUX_PANE TMUX_TMPDIR='$sockets' '$SCRIPT_PATH'"
-    wait_for_client foo
-    assert_equals "$CLIENT" foo "from a plain terminal"
+  mkdir -p "$WORK/foo" "$WORK/bar"
+  # Names that a prefix match would accept for foo and bar.
+  inner new-session -d -s foobar
+  inner new-session -d -s barbell
+  outer new-session -d -c "$WORK/foo" \
+    "$keep_sandbox; env -u TMUX -u TMUX_PANE TMUX_TMPDIR='$TMUX_SANDBOX' '$SCRIPT_PATH'"
+  wait_for_client foo
+  assert_equals "$CLIENT" foo "from a plain terminal"
 
-    inner new-window -t "=foo:" -c "$WORK/bar" "'$SCRIPT_PATH' 2>'$WORK/inside.err'"
-    wait_for_client bar
-    assert_equals "$CLIENT" bar "from inside tmux: $(cat "$WORK/inside.err" 2>/dev/null)"
-    assert_equals "$(inner display-message -p -t "=bar:" '#{pane_current_path}')" "$WORK/bar"
-  } always {
-    # Name the sockets: tmux falls back to /tmp, the live server, once TMUX_TMPDIR is gone.
-    tmux -S "$sockets/tmux-$UID/default" kill-server 2>/dev/null
-    tmux -S "$sockets/tmux-$UID/outer" kill-server 2>/dev/null
-    rm -rf "$sockets"
-  }
+  inner new-window -t "=foo:" -c "$WORK/bar" \
+    "$keep_sandbox; '$SCRIPT_PATH' 2>'$WORK/inside.err'"
+  wait_for_client bar
+  assert_equals "$CLIENT" bar "from inside tmux: $(cat "$WORK/inside.err" 2>/dev/null)"
+  assert_equals "$(inner display-message -p -t "=bar:" '#{pane_current_path}')" "$WORK/bar"
+  stop_tmux_sandbox
 }
 
+trap stop_tmux_sandbox EXIT
 describe "tmux-auto"
 run_test_functions
 rm -rf "$WORK"
