@@ -53,11 +53,11 @@ need_nvim() {
 }
 
 test_check_reads_the_private_repo() {
-  mkdir -p "$PRIVATE"/{bin,lib,neovim}
+  mkdir -p "$PRIVATE"/{bin,lib}
   print -r -- '#!/bin/sh
 echo some-machine' >"$PRIVATE/bin/check-machine"
   chmod +x "$PRIVATE/bin/check-machine"
-  touch "$PRIVATE"/lib/{machine-detection,lsp-override}.lua "$PRIVATE/neovim/init.lua"
+  touch "$PRIVATE"/lib/{machine-detection,lsp-override}.lua
 
   nvim_debug --check
   assert_equals "$RC" 0 "$OUT"
@@ -67,7 +67,7 @@ echo some-machine' >"$PRIVATE/bin/check-machine"
 
   rm -r "$PRIVATE"/*
   nvim_debug --check
-  assert_equals "$(grep -c "not found" "$WORK/out")" 4 "Every missing file should be reported"
+  assert_equals "$(grep -c "not found" "$WORK/out")" 3 "Every missing file should be reported"
 }
 
 # Arch Linux does not install a hostname command.

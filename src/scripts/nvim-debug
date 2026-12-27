@@ -142,13 +142,6 @@ check_environment() {
         else
             echo "${YELLOW}⚠${NC} LSP override module not found"
         fi
-        
-        # Check for neovim/init.lua
-        if [[ -f "$private_dir/neovim/init.lua" ]]; then
-            echo "${GREEN}✓${NC} Private init.lua found"
-        else
-            echo "${YELLOW}⚠${NC} Private init.lua not found"
-        fi
     else
         echo "${RED}✗${NC} Private directory not found: $private_dir"
     fi
