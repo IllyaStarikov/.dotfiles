@@ -10,17 +10,18 @@ This directory contains the actual dotfiles, scripts, and configurations that ma
 src/
 ├── alacritty.toml         # Alacritty terminal configuration
 ├── editorconfig           # Universal editor configuration
-├── gitleaks.toml          # Secret detection configuration
 ├── i3_config              # i3 window manager (Linux)
 ├── ripgreprc              # Ripgrep search configuration
 ├── tmux.conf              # Tmux terminal multiplexer
+├── cortex/                # Cortex, the local AI assistant (Python)
 ├── git/                   # Git configuration and hooks
 ├── kitty/                 # Kitty terminal emulator
-├── language/              # Language-specific configs (7 files)
-├── neovim/                # Neovim editor (22 modules + 4 subdirectories)
-├── scripts/               # Utility scripts (11 tools)
+├── language/              # Language-specific configs
+├── lib/                   # Zsh library that the scripts share
+├── neovim/                # Neovim editor
+├── scripts/               # Utility scripts
 ├── setup/                 # Installation scripts
-├── theme/        # Dynamic theme system
+├── theme/                 # Dynamic theme system
 ├── wezterm/               # WezTerm terminal
 └── zsh/                   # Zsh shell configuration
 ```
@@ -31,7 +32,7 @@ src/
 
 **alacritty.toml** - GPU-accelerated terminal
 
-- Font: MesloLGS Nerd Font Mono
+- Font: JetBrainsMono Nerd Font
 - Dynamic theme switching via imports
 - Custom key bindings
 - macOS-specific decorations
@@ -41,7 +42,7 @@ src/
 - GPU rendering
 - Ligature support
 - Image protocol
-- Custom layouts
+- Splits (`Cmd+D`, `Cmd+Shift+D`) and further layouts (`Cmd+L`)
 
 **wezterm/** - Lua-configurable terminal
 
@@ -64,7 +65,7 @@ src/
 
 - Zinit plugin manager (turbo mode)
 - Starship prompt
-- 200+ aliases
+- Aliases
 - Vi mode with visual feedback
 - Smart completions
 
@@ -72,7 +73,7 @@ src/
 
 **neovim/** - Modern text editor
 
-- 500+ plugin references
+- Plugins managed by lazy.nvim
 - LSP for 20+ languages
 - AI integration (Avante, CodeCompanion)
 - Blink.cmp for ultra-fast completion
@@ -81,9 +82,9 @@ src/
 **git/** - Version control
 
 - Global configuration
-- 50+ aliases
+- Aliases
 - Delta for diffs
-- GPG signing
+- Commits signed with an SSH key
 - Pre-commit hooks
 - Gitleaks integration
 
@@ -104,7 +105,8 @@ src/
 - `clangd_config.yaml` - C/C++ LSP
 - `latexmkrc` - LaTeX compilation
 - `markdownlint.json` - Markdown linting
-- `pyproject.toml` - Python project
+- `isort.cfg` - Python import sorting
+- `pyproject.toml` - Black formatter
 - `ruff.toml` - Python formatting/linting
 - `stylua.toml` - Lua formatting
 
@@ -117,18 +119,18 @@ src/
 - Custom type definitions
 - Ignore patterns
 
-**gitleaks.toml** - Secret detection
+**Gitleaks** - Secret detection, configured in `.gitleaks.toml` at the root of the repository
 
 - Custom rules for dotfiles
 - Allow patterns for false positives
-- Pre-commit integration
+- Runs in the pre-commit hook
 
 **editorconfig** - Universal editor settings
 
 - Consistent indentation
 - Line endings
 - Charset settings
-- Works with all editors
+- The default for every project that has no `.editorconfig` of its own
 
 ## 📂 Key Subdirectories
 
@@ -141,7 +143,7 @@ Version control configuration and utilities:
 - `gitmessage` - Commit template
 - `install-git-hooks` - Hook installer
 - `pre-commit-hook` - Quality checks
-- `setup-git-signing` - GPG configuration
+- `setup-git-signing` - Commit signing with an SSH key
 
 ### /neovim
 
@@ -161,7 +163,6 @@ Utility scripts for productivity:
 
 - `fixy` - Universal code formatter (20+ languages)
 - `theme` - Quick theme switcher
-- `update-dotfiles` - System updater
 - `tmux-utils` - Status bar utilities
 - `scratchpad` - Temp file editor
 - `extract` - Archive extractor
@@ -181,9 +182,10 @@ Installation and configuration:
 Dynamic theme synchronization:
 
 - `switch-theme.sh` - Main switcher
+- `generate-theme.sh`, `regenerate-all.sh` - Build the theme files from `templates/`
 - `validate-themes.sh` - Theme validator
-- `tokyonight_day/`, `tokyonight_night/`, `tokyonight_moon/`, `tokyonight_storm/` - Theme configs
-- Syncs: Alacritty, tmux, Neovim, WezTerm, Starship
+- `tokyonight/` and the other families - One directory per variant, such as `tokyonight/day/`
+- Syncs: Alacritty, WezTerm, Kitty, tmux, Neovim, Starship, bat, delta
 - < 500ms switching time
 
 ### /zsh
@@ -191,24 +193,30 @@ Dynamic theme synchronization:
 Shell configuration:
 
 - `aliases.zsh` - Command shortcuts
-- `starship.toml` - Prompt configuration
 - `zshenv` - Environment variables
 - `zshrc` - Main configuration
+- `completions/` - Completions for the repository's own commands
+
+The Starship prompt is configured by the theme system, which writes `~/.config/starship.toml`.
 
 ## 🔗 Symlink Mapping
 
-Files are symlinked from `src/` to system locations:
+`setup/symlinks.sh` links these files. `setup/symlinks.sh --dry-run` prints the links that it would
+make.
 
 ```bash
 # Terminal configs
 src/alacritty.toml    → ~/.config/alacritty/alacritty.toml
 src/kitty/            → ~/.config/kitty/
 src/wezterm/          → ~/.config/wezterm/
+src/i3_config         → ~/.config/i3/config   (Linux only)
 
 # Shell configs
 src/zsh/zshrc         → ~/.zshrc
 src/zsh/zshenv        → ~/.zshenv
 src/tmux.conf         → ~/.tmux.conf
+src/ripgreprc         → ~/.ripgreprc
+src/scripts/*         → ~/.local/bin/
 
 # Editor configs
 src/neovim/           → ~/.config/nvim/
@@ -216,10 +224,17 @@ src/editorconfig      → ~/.editorconfig
 
 # Git configs
 src/git/gitconfig     → ~/.gitconfig
-src/git/gitignore     → ~/.gitignore_global
+src/git/gitignore     → ~/.gitignore
+src/git/gitmessage    → ~/.gitmessage
 
 # Language configs
-src/language/*        → ~/.config/*/
+src/language/.clang-format      → ~/.clang-format
+src/language/clangd_config.yaml → ~/.config/clangd/config.yaml
+src/language/isort.cfg          → ~/.isort.cfg
+src/language/latexmkrc          → ~/.latexmkrc
+src/language/markdownlint.json  → ~/.markdownlint.json
+src/language/pyproject.toml     → ~/.config/black
+src/language/ruff.toml          → ~/.ruff.toml
 ```
 
 ## 💡 Usage Guidelines
@@ -239,7 +254,7 @@ nvim ~/.dotfiles/src/zsh/aliases.zsh
 
 1. Create file in `src/` directory
 2. Add symlink logic to `setup/symlinks.sh`
-3. Run `./setup/symlinks.sh` to create link
+3. Run `./src/setup/symlinks.sh` to create link
 4. Test the configuration
 5. Commit changes
 
@@ -270,9 +285,8 @@ Validate configuration changes:
 ## 🔒 Security
 
 - Pre-commit hooks scan for secrets
-- Gitleaks configuration included
-- Private configs in separate submodule
-- GPG signing for commits
+- Private configs in a separate repository, cloned to the ignored `.dotfiles.private/`
+- Commits signed with an SSH key
 - No sensitive data in configs
 
 ## 📚 Related Documentation

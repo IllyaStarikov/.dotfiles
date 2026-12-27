@@ -5,21 +5,14 @@
 local wezterm = require("wezterm")
 local config = wezterm.config_builder()
 
--- FONT CONFIGURATION - JetBrainsMono with full ligature and variant support
+-- FONT CONFIGURATION
 -- Canonical values defined in config/standards.json
 
--- Primary font with extensive fallbacks for math and Unicode coverage
-config.font = wezterm.font_with_fallback({
-  {
-    family = "JetBrainsMono Nerd Font",
-    weight = "Regular",
-    stretch = "Normal",
-    style = "Normal",
-  },
-  "JetBrains Mono", -- Fallback to non-Nerd Font version
+-- Tried in order for a character that JetBrainsMono Nerd Font lacks
+local font_fallbacks = {
+  "JetBrains Mono", -- Non-Nerd Font version
   "Symbols Nerd Font Mono", -- Extra symbol coverage
   "DejaVu Sans Mono", -- Excellent math symbol coverage
-  "Cambria Math", -- Windows math font (if available)
   "STIX Two Math", -- Professional math font
   "Latin Modern Math", -- LaTeX-style math font
   "Noto Sans Math", -- Google's math font
@@ -27,94 +20,42 @@ config.font = wezterm.font_with_fallback({
   "Noto Sans Symbols 2", -- More symbols
   "Apple Symbols", -- macOS system symbols
   "Apple Color Emoji", -- Emoji support
-})
+}
 
+-- The font of one text style. A font rule replaces config.font and its fallbacks, so every
+-- style gets the whole list.
+local function jetbrains_mono(attributes)
+  attributes.family = "JetBrainsMono Nerd Font"
+  return wezterm.font_with_fallback({ attributes, table.unpack(font_fallbacks) })
+end
+
+config.font = jetbrains_mono({ weight = "Regular" })
 config.font_size = 18.0 -- Matching Alacritty
 
--- Comprehensive font rules for all text styles
+-- Without these rules WezTerm picks SemiBold for bold and ExtraLight for dim text.
 config.font_rules = {
-  -- Regular text (base style) with math fallbacks
-  {
-    intensity = "Normal",
-    italic = false,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", weight = "Regular" },
-      "JetBrains Mono",
-      "DejaVu Sans Mono",
-      "STIX Two Math",
-      "Noto Sans Math",
-      "Apple Symbols",
-    }),
-  },
-
-  -- Bold text
-  {
-    intensity = "Bold",
-    italic = false,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", weight = "Bold" },
-      "JetBrains Mono",
-    }),
-  },
-
-  -- Italic text
-  {
-    intensity = "Normal",
-    italic = true,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", style = "Italic" },
-      "JetBrains Mono",
-    }),
-  },
-
-  -- Bold italic text
+  { intensity = "Bold", italic = false, font = jetbrains_mono({ weight = "Bold" }) },
+  { intensity = "Normal", italic = true, font = jetbrains_mono({ style = "Italic" }) },
   {
     intensity = "Bold",
     italic = true,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", weight = "Bold", style = "Italic" },
-      "JetBrains Mono",
-    }),
+    font = jetbrains_mono({ weight = "Bold", style = "Italic" }),
   },
-
-  -- Half-bright/dim text (often used in terminal apps)
-  {
-    intensity = "Half",
-    italic = false,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", weight = "Light" },
-      "JetBrains Mono",
-    }),
-  },
-
-  -- Half-bright italic
+  { intensity = "Half", italic = false, font = jetbrains_mono({ weight = "Light" }) },
   {
     intensity = "Half",
     italic = true,
-    font = wezterm.font_with_fallback({
-      { family = "JetBrainsMono Nerd Font", weight = "Light", style = "Italic" },
-      "JetBrains Mono",
-    }),
+    font = jetbrains_mono({ weight = "Light", style = "Italic" }),
   },
 }
 
--- Enable ALL ligature features for JetBrainsMono
--- JetBrainsMono supports 142 code ligatures
+-- JetBrainsMono draws its ligatures with calt. The stylistic sets change letter shapes.
 config.harfbuzz_features = {
-  "calt=1", -- Contextual alternates (main ligature feature)
-  "clig=1", -- Contextual ligatures
-  "liga=1", -- Standard ligatures
-  "dlig=1", -- Discretionary ligatures
-  "ss01=1", -- Stylistic set 01 (alternative style)
-  "ss02=1", -- Stylistic set 02 (alternative style)
-  "ss03=1", -- Stylistic set 03 (alternative style)
-  "ss04=1", -- Stylistic set 04 (alternative style)
-  "ss05=1", -- Stylistic set 05 (alternative style)
-  "ss06=1", -- Stylistic set 06 (alternative style)
-  "ss07=1", -- Stylistic set 07 (alternative style)
-  "ss19=1", -- Stylistic set 19 (slashed zero)
-  "ss20=1", -- Stylistic set 20 (graphical control characters)
-  "onum=1", -- Oldstyle numbers
+  "calt=1", -- Ligatures such as -> and !=
+  "ss01=1", -- Other shapes for K f k l r u y
+  "ss02=1", -- Other shapes for W f l m t w y
+  "ss19=1", -- Gaps in the ligatures for == and !=
+  "ss20=1", -- Another crossbar for f
 }
 
 -- Additional font configuration for better math rendering
@@ -311,9 +252,14 @@ config.keys = {
   -- Clear terminal (Cmd+K like Alacritty)
   { key = "k", mods = "CMD", action = wezterm.action.SendString("\x0c") },
 
-  -- tmux integration (pass through for tmux windows)
+  -- tmux integration (pass through for tmux windows). macOS reports these keys as } and {,
+  -- which WezTerm binds to its own tabs, with and without SHIFT.
   { key = "]", mods = "CMD|SHIFT", action = wezterm.action.SendString("\x01n") }, -- Ctrl-A n
+  { key = "}", mods = "CMD|SHIFT", action = wezterm.action.SendString("\x01n") },
+  { key = "}", mods = "CMD", action = wezterm.action.SendString("\x01n") },
   { key = "[", mods = "CMD|SHIFT", action = wezterm.action.SendString("\x01p") }, -- Ctrl-A p
+  { key = "{", mods = "CMD|SHIFT", action = wezterm.action.SendString("\x01p") },
+  { key = "{", mods = "CMD", action = wezterm.action.SendString("\x01p") },
 
   -- Copy mode (better than tmux)
   { key = "Space", mods = "CTRL|SHIFT", action = wezterm.action.ActivateCopyMode },

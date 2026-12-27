@@ -1,416 +1,464 @@
 #!/usr/bin/env zsh
-# Integration Tests: Keybinding Conflict Detection
-# TEST_SIZE: small
-# Tests for key clashes in Neovim and Zsh configurations
+# Finds keys that are bound twice in one place: of two bindings for the same key, the one
+# that is set first never works, and nothing says so.
+#
+# - Neovim runs the real config and records who maps each key. Its own list of mappings
+#   cannot show a duplicate, because a later mapping replaces the earlier one.
+# - tmux.conf and the zsh files are read as text, for the same reason.
+#
+# Each check also runs on a small config with known duplicates, to show that it finds them.
 
-source "${TEST_DIR}/lib/framework.zsh"
+TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/test_helpers.zsh"
 
-# Skip this test in non-interactive CI mode if it causes issues
-if [[ "${CI_MODE:-0}" == "1" ]] || [[ "${NONINTERACTIVE:-0}" == "1" ]]; then
-  # Still run but with stricter timeouts and no interactive features
-  export SKIP_INTERACTIVE_TESTS=1
-fi
+SANDBOX="${TEST_TMP_DIR:A}/keybindings"
+PLUGIN_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
 
-# Test for Neovim keybinding conflicts
-test_neovim_keybinding_conflicts() {
-  log "TRACE" "Testing for Neovim keybinding conflicts"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Analyzing Neovim keymaps for conflicts"
+# --- Keys found in text files -----------------------------------------------
 
-  local conflicts_found=0
+typeset -A SEEN          # key -> the contexts it was bound in, separated by "|"
+typeset -a DUPLICATES    # keys that were bound twice
+typeset -i BINDING_COUNT # bindings read, duplicates included
 
-  # Extract keybindings using Neovim
-  local keymap_output=$(timeout 10 nvim --headless -c "
-    lua xpcall(function()
-      local keymaps = {}
-      local modes = {'n', 'i', 'v', 'x', 's', 'o', 'c', 't'}
-
-      for _, mode in ipairs(modes) do
-        local mode_maps = vim.api.nvim_get_keymap(mode)
-        for _, map in ipairs(mode_maps) do
-            local key = mode .. ':' .. map.lhs
-            if keymaps[key] then
-                print('CONFLICT:' .. key)
-            else
-                keymaps[key] = true
-            end
-        end
-      end
-
-      -- Count total mappings
-      local count = 0
-      for _ in pairs(keymaps) do count = count + 1 end
-      print('TOTAL_MAPPINGS:' .. count)
-    end, function(err)
-      print('ERROR:' .. tostring(err))
-    end)
-    vim.cmd('qa!')
-  " 2>&1)
-
-  # Parse output for conflicts
-  echo "$keymap_output" | while read -r line; do
-  if [[ "$line" == CONFLICT:* ]]; then
-    local conflict="${line#CONFLICT:}"
-    log "ERROR" "Keybinding conflict found: $conflict"
-    ((conflicts_found++))
-  elif [[ "$line" == TOTAL_MAPPINGS:* ]]; then
-    local total="${line#TOTAL_MAPPINGS:}"
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "Total Neovim keymappings: $total"
-  elif [[ "$line" == ERROR:* ]]; then
-    log "WARNING" "Error checking keymaps: ${line#ERROR:}"
+# Usage: record_binding <key> <context>
+record_binding() {
+  local earlier
+  (( ++BINDING_COUNT ))
+  if (( ${+SEEN[$1]} )); then
+    for earlier in "${(@s:|:)SEEN[$1]}"; do
+      exclude_each_other "$earlier" "$2" && continue
+      DUPLICATES+=("$1")
+      break
+    done
+    SEEN[$1]+="|$2"
+  else
+    SEEN[$1]="$2"
   fi
+}
+
+# A context lists the branches of conditions around a binding, such as "1a 2b" for the
+# first branch of condition 1 and the second branch of condition 2. Two contexts exclude
+# each other when they need different branches of one condition.
+exclude_each_other() {
+  local first second
+  for first in ${=1}; do
+    for second in ${=2}; do
+      [[ "${first%?}" == "${second%?}" && "$first" != "$second" ]] && return 0
+    done
   done
-
-  # Check for common problematic keybindings
-  local problematic_keys=(
-  "<C-w>" # Window management
-  "<C-c>" # Copy/Cancel
-  "<C-v>" # Visual block/Paste
-  "<C-x>" # Decrement/Cut
-  "<C-a>" # Increment/Select all
-  )
-
-  for key in "${problematic_keys[@]}"; do
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Checking for conflicts with: $key"
-
-    # Use printf and a single integer to avoid the multi-line `wc -l` /
-    # `grep -c` value that broke arithmetic comparisons. Default to 0
-    # when grep finds nothing.
-    local key_count
-    key_count=$(printf '%s\n' "$keymap_output" | grep -c ":$key" 2>/dev/null) || key_count=0
-    if (( key_count > 1 )); then
-      log "WARNING" "Multiple mappings for $key (count: $key_count)"
-    fi
-  done
-
-  # Check keymaps in config files directly. The Neovim config has a
-  # flat layout (src/neovim/keymaps.lua, src/neovim/keymaps/*.lua); the
-  # legacy `config/` subdirectory does not exist.
-  local keymap_files=(
-    "$DOTFILES_DIR/src/neovim/keymaps.lua"
-    "$DOTFILES_DIR/src/neovim/keymaps/"*.lua
-  )
-
-  local defined_keys=()
-  for file in "${keymap_files[@]}"; do
-  [[ -f "$file" ]] || continue
-
-  [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Scanning keymap file: $(basename "$file")"
-
-  # Extract vim.keymap.set calls
-  grep -o "vim.keymap.set.*['\"][^'\"]*['\"]" "$file" 2>/dev/null | while read -r mapping; do
-    # Try to extract the key
-    local key=$(echo "$mapping" | sed -n "s/.*['\"]\\([^'\"]*\\)['\"].*/\\1/p" | head -1)
-    if [[ -n "$key" ]]; then
-    if [[ " ${defined_keys[@]} " =~ " ${key} " ]]; then
-      log "WARNING" "Duplicate key definition: $key in $(basename "$file")"
-      ((conflicts_found++))
-    else
-      defined_keys+=("$key")
-    fi
-    fi
-  done
-  done
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Found ${#defined_keys[@]} unique key definitions"
-
-  if [[ $conflicts_found -gt 0 ]]; then
-  log "ERROR" "Found $conflicts_found keybinding conflicts"
   return 1
-  else
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No keybinding conflicts detected in Neovim"
-  fi
-
-  return 0
 }
 
-# Test for Zsh keybinding conflicts
-test_zsh_keybinding_conflicts() {
-  log "TRACE" "Testing for Zsh keybinding conflicts"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Analyzing Zsh keybindings for conflicts"
-
-  # Source Zsh config and extract bindings
-  local zshrc="$DOTFILES_DIR/src/zsh/zshrc"
-
-  if [[ ! -f "$zshrc" ]]; then
-  log "ERROR" "Zsh config not found"
-  return 1
-  fi
-
-  # Get all bindkey commands
-  local bindkeys=$(grep "^bindkey\|^[[:space:]]*bindkey" "$zshrc" 2>/dev/null)
-
-  if [[ -z "$bindkeys" ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "No explicit bindkey commands found in zshrc"
-  return 0
-  fi
-
-  # Track defined keys
-  local -A zsh_keys
-  local conflicts=0
-
-  # Process bindkeys without while read (for CI)
-  if [[ -n "$bindkeys" ]]; then
-  local IFS=$'\n'
-  for line in ${(f)bindkeys}; do
-    # Extract the key sequence
-    local key=$(echo "$line" | sed -n 's/.*bindkey[[:space:]]*['\''\"]*\([^'\''\"]*\).*/\1/p')
-
-    if [[ -n "$key" ]]; then
-    if [[ -n "${zsh_keys[$key]}" ]]; then
-      log "WARNING" "Duplicate Zsh binding: $key"
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "  Previous: ${zsh_keys[$key]}"
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "  Current: $line"
-      ((conflicts++))
-    else
-      zsh_keys[$key]="$line"
-    fi
-    fi
-  done
-  fi
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Found ${#zsh_keys[@]} Zsh keybindings"
-
-  # Check for vi mode conflicts
-  if grep -q "vi-mode\|bindkey -v" "$zshrc" 2>/dev/null; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Zsh uses vi mode"
-
-  # Common vi mode conflict keys
-  local vi_conflicts=(
-    "^[" # Escape
-    "jk" # Common escape mapping
-    "jj" # Another escape mapping
-  )
-
-  for key in "${vi_conflicts[@]}"; do
-    if [[ -n "${zsh_keys[$key]}" ]]; then
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Vi mode key defined: $key"
-    fi
-  done
-  fi
-
-  if [[ $conflicts -gt 0 ]]; then
-  log "WARNING" "Found $conflicts potential Zsh keybinding conflicts"
-  else
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No keybinding conflicts detected in Zsh"
-  fi
-
-  return 0
+reset_bindings() {
+  SEEN=()
+  DUPLICATES=()
+  BINDING_COUNT=0
 }
 
-# Test for conflicts between Neovim and terminal
-test_terminal_vim_conflicts() {
-  log "TRACE" "Testing for terminal/Neovim keybinding conflicts"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for conflicts between terminal and Neovim"
+# --- tmux -------------------------------------------------------------------
 
-  # Common terminal shortcuts that might conflict
-  local terminal_keys=(
-  "Ctrl+C" # Interrupt
-  "Ctrl+Z" # Suspend
-  "Ctrl+D" # EOF
-  "Ctrl+S" # Stop output
-  "Ctrl+Q" # Resume output
-  "Ctrl+W" # Delete word
-  "Ctrl+U" # Delete line
-  "Ctrl+R" # Reverse search
-  "Ctrl+L" # Clear screen
-  )
+typeset -i CONDITION_COUNT
 
-  local conflicts=0
-
-  for key in "${terminal_keys[@]}"; do
-  local vim_key="<C-${key: -1}>"
-
-  # Check if Neovim remaps this key
-  local nvim_check=$(timeout 5 nvim --headless -c "
-      lua xpcall(function()
-        local mappings = vim.api.nvim_get_keymap('n')
-        for _, map in ipairs(mappings) do
-            if map.lhs == '$vim_key' then
-                print('MAPPED:$vim_key')
-                break
-            end
-        end
-      end, function(err) end)
-      vim.cmd('qa!')
-    " 2>&1)
-
-  if [[ "$nvim_check" == *"MAPPED:$vim_key"* ]]; then
-    log "WARNING" "Terminal key $key is remapped in Neovim"
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "  This might cause conflicts in terminal Neovim"
-    ((conflicts++))
-  fi
-  done
-
-  if [[ $conflicts -gt 0 ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "$conflicts terminal keys are remapped (might be intentional)"
-  else
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No problematic terminal/Neovim conflicts"
-  fi
-
-  return 0
-}
-
-# Test for tmux keybinding conflicts
-test_tmux_keybinding_conflicts() {
-  log "TRACE" "Testing for tmux keybinding conflicts"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Analyzing tmux configuration for conflicts"
-
-  local tmux_conf="$DOTFILES_DIR/src/tmux.conf"
-
-  if [[ ! -f "$tmux_conf" ]]; then
-  log "INFO" "tmux config not found, skipping"
-  return 0
-  fi
-
-  # Extract bind-key commands
-  local bindkeys=$(grep "^bind\|^[[:space:]]*bind" "$tmux_conf" 2>/dev/null)
-
-  if [[ -z "$bindkeys" ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "No bind commands found in tmux.conf"
-  return 0
-  fi
-
-  # Track defined keys
-  local -A tmux_keys
-  local conflicts=0
-
-  echo "$bindkeys" | while read -r line; do
-  # Extract the key
-  local key=$(echo "$line" | awk '{print $2}')
-
-  if [[ -n "$key" ]]; then
-    if [[ -n "${tmux_keys[$key]}" ]]; then
-    log "WARNING" "Duplicate tmux binding: $key"
-    ((conflicts++))
-    else
-    tmux_keys[$key]="$line"
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "tmux binds: $key"
-    fi
-  fi
-  done
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Found ${#tmux_keys[@]} tmux keybindings"
-
-  # Check prefix key
-  local prefix=$(grep "^set.*prefix" "$tmux_conf" 2>/dev/null | awk '{print $NF}')
-  if [[ -n "$prefix" ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "tmux prefix key: $prefix"
-
-  if [[ "$prefix" != "C-b" ]]; then
-    log "INFO" "Non-default tmux prefix: $prefix (check for conflicts)"
-  fi
-  fi
-
-  if [[ $conflicts -gt 0 ]]; then
-  log "WARNING" "Found $conflicts tmux keybinding conflicts"
-  else
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No keybinding conflicts in tmux"
-  fi
-
-  return 0
-}
-
-# Test for leader key conflicts in Neovim
-test_leader_key_conflicts() {
-  log "TRACE" "Testing for leader key conflicts in Neovim"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking leader key mappings"
-
-  # Get leader key
-  local leader_output=$(timeout 5 nvim --headless -c "
-    lua print('LEADER:' .. (vim.g.mapleader or '\\\\'))
-    vim.cmd('qa!')
-  " 2>&1)
-
-  local leader=$(echo "$leader_output" | grep "^LEADER:" | cut -d: -f2)
-
-  if [[ -z "$leader" ]]; then
-  log "WARNING" "Could not determine leader key"
-  return 0
-  fi
-
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Neovim leader key: '$leader'"
-
-  # Count leader mappings
-  local leader_mappings=$(timeout 5 nvim --headless -c "
-    lua xpcall(function()
-      local count = 0
-      local mappings = vim.api.nvim_get_keymap('n')
-      for _, map in ipairs(mappings) do
-        if string.match(map.lhs, '^<leader>') then
-            count = count + 1
-        end
-      end
-      print('LEADER_COUNT:' .. count)
-    end, function(err) end)
-    vim.cmd('qa!')
-  " 2>&1)
-
-  local count=$(echo "$leader_mappings" | grep "^LEADER_COUNT:" | cut -d: -f2)
-
-  if [[ -n "$count" ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "Found $count leader key mappings"
-
-  if [[ $count -eq 0 ]]; then
-    log "WARNING" "No leader key mappings found (unusual)"
-  elif [[ $count -gt 50 ]]; then
-    log "WARNING" "Many leader mappings ($count), check for conflicts"
-  fi
-  fi
-
-  return 0
-}
-
-# Test for which-key integration
-test_which_key_integration() {
-  log "TRACE" "Testing which-key plugin integration"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if which-key helps prevent conflicts"
-
-  local which_key_check=$(timeout 5 nvim --headless -c "
-    lua xpcall(function()
-      local ok, wk = pcall(require, 'which-key')
-      if ok then
-        print('WHICH_KEY:installed')
+# Record the bindings in tmux configuration text. Usage: read_tmux <text> <context>
+read_tmux() {
+  local line word
+  local -a command
+  for line in "${(@f)1//\\$'\n'/ }"; do
+    command=()
+    for word in "${(@Z:C:)line}" ';'; do
+      if [[ "$word" == ';' ]]; then
+        read_tmux_command "$2" "${command[@]}"
+        command=()
       else
-        print('WHICH_KEY:not_found')
+        command+=("${(Q)word}")
+      fi
+    done
+  done
+}
+
+# Usage: read_tmux_command <context> <word>...
+read_tmux_command() {
+  local context="$1" name="${2:-}" table=prefix branch
+  shift $(( $# < 2 ? $# : 2 ))
+  case "$name" in
+    bind | bind-key)
+      while [[ "$1" == -?* ]]; do
+        case "$1" in
+          -n) table=root ;;
+          -*T) table="$2"; shift ;;
+          -*N) shift ;;
+        esac
+        shift
+      done
+      record_binding "$table $1" "$context"
+      ;;
+    if | if-shell)
+      while [[ "$1" == -?* ]]; do
+        [[ "$1" == -*t ]] && shift
+        shift
+      done
+      (( ++CONDITION_COUNT ))
+      local condition=$CONDITION_COUNT # nested conditions advance the counter
+      shift
+      for branch in a b; do
+        (( $# )) || break
+        read_tmux "$1" "$context ${condition}$branch"
+        shift
+      done
+      ;;
+  esac
+}
+
+test_tmux_check_finds_a_duplicate() {
+  reset_bindings
+  read_tmux "$(cat <<'CONF'
+bind -r H resize-pane -L 5
+bind H select-layout tiled \; display "bind x"   # the duplicate
+bind v split-window
+bind-key -T copy-mode-vi v send -X begin-selection
+bind -n v display root
+if-shell "uname | grep -q Darwin" \
+  "bind y run 'pbcopy'; \
+   bind Enter run 'pbcopy'" \
+  "bind y run 'xclip'"
+bind -N 'a note' Enter display hello
+CONF
+)" ""
+  assert_equals "$BINDING_COUNT" 9
+  assert_equals "${(j:, :)DUPLICATES}" "prefix H, prefix Enter"
+}
+
+test_tmux_keys_are_bound_once() {
+  reset_bindings
+  local config="$DOTFILES_DIR/src/tmux.conf"
+  read_tmux "$(<"$config")" ""
+  # Every bind command in the file was understood, also in a form this parser lacks.
+  assert_equals "$BINDING_COUNT" \
+    "$(grep -v '^[[:space:]]*#' "$config" | grep -oE '(^|[;"{])[[:space:]]*bind(-key)? ' \
+      | wc -l | tr -d ' ')" "bindings read"
+  assert_greater_than "$BINDING_COUNT" 0
+  assert_empty "${(j:, :)DUPLICATES}" "bound twice in tmux.conf"
+}
+
+# --- zsh --------------------------------------------------------------------
+
+# Record the bindkey commands in zsh code. Usage: read_zsh <text>
+read_zsh() {
+  local line word
+  local -a command
+  for line in "${(@f)1}"; do
+    [[ "$line" == *bindkey* ]] || continue
+    command=()
+    for word in "${(@Z:C:)line}" ';'; do
+      if [[ "$word" == (';'|'&&'|'||'|'|'|'{'|'}'|then|else|do) ]]; then
+        [[ "${command[1]:-}" == bindkey ]] && read_bindkey "${(@)command[2,-1]}"
+        command=()
+      else
+        command+=("${(Q)word}")
+      fi
+    done
+  done
+}
+
+# Usage: read_bindkey <argument>...
+read_bindkey() {
+  local keymap=viins key # zshrc selects vi mode, so "main" is viins
+  while [[ "${1:-}" == -?* ]]; do
+    case "$1" in
+      -M) keymap="${2/#%main/viins}"; shift ;;
+      -a) keymap=vicmd ;;
+      -s | -R) ;;
+      *) return ;; # selects or lists keymaps
+    esac
+    shift
+  done
+  while (( $# >= 2 )); do
+    key="${(g:ce:)1}" # '\e.' and '^[.' are the same key
+    record_binding "$keymap ${(V)key}" ""
+    shift 2
+  done
+}
+
+test_zsh_check_finds_a_duplicate() {
+  reset_bindings
+  read_zsh "$(cat <<'CONF'
+bindkey -v
+bindkey '^A' beginning-of-line
+bindkey -M vicmd '^A' beginning-of-line
+[[ -n "$EXTRA" ]] && bindkey -M viins '^A' kill-line  # the first duplicate
+bindkey -M viins '\e.' insert-last-word
+bindkey '^[.' kill-word
+# bindkey -M vicmd '^A' kill-line
+CONF
+)"
+  assert_equals "$BINDING_COUNT" 5
+  assert_equals "${(j:, :)DUPLICATES}" "viins ^A, viins ^[."
+}
+
+test_zsh_keys_are_bound_once() {
+  reset_bindings
+  local file
+  for file in "$DOTFILES_DIR"/src/zsh/{zshrc,*.zsh}; do
+    read_zsh "$(<"$file")"
+  done
+  assert_greater_than "$BINDING_COUNT" 0
+  assert_empty "${(j:, :)DUPLICATES}" "bound twice in src/zsh"
+}
+
+# --- Neovim -----------------------------------------------------------------
+
+# Create the home directory in which Neovim runs. Usage: prepare_nvim <config directory>
+prepare_nvim() {
+  local home="$SANDBOX/home"
+  rm -rf "$SANDBOX"
+  mkdir -p "$home"/{.config,.cache} "$home/.local/share/nvim" "$home/.local/state/nvim/lazy" \
+    "$SANDBOX/dotfiles" "$SANDBOX/files"
+  ln -s "$1" "$home/.config/nvim"
+  # The dotfiles without the private clone, which adds mappings on a work machine.
+  ln -s "$DOTFILES_DIR/src" "$SANDBOX/dotfiles/src"
+  [[ -d "$PLUGIN_DATA/lazy" ]] && ln -s "$PLUGIN_DATA/lazy" "$home/.local/share/nvim/lazy"
+  [[ -d "$PLUGIN_DATA/site" ]] && ln -s "$PLUGIN_DATA/site" "$home/.local/share/nvim/site"
+  # A fresh time of the last check keeps lazy.nvim from fetching updates.
+  print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$home/.local/state/nvim/lazy/state.json"
+  touch "$SANDBOX"/files/{code.py,note.md,paper.tex}
+
+  # Runs before the config.
+  cat >"$SANDBOX/record.lua" <<'LUA'
+local config = vim.uv.fs_realpath(vim.fn.stdpath("config"))
+local mode_groups = {
+  [""] = { "n", "x", "s", "o" },
+  v = { "x", "s" },
+  ["!"] = { "i", "c" },
+}
+
+local record = { owners = {}, files = {} }
+_G.keymap_record = record
+
+-- One spelling for each key. Neovim maps <C-i>, <C-m> and <C-[> apart from <Tab>, <CR> and
+-- <Esc>, but keytrans() does not, so those three go through it as plain text.
+local function key_name(lhs)
+  lhs = lhs:gsub("<[Cc]%-([IiMm%[])>", function(key)
+    return "<lt>C-" .. key:upper() .. ">"
+  end)
+  local name = vim.fn.keytrans(vim.api.nvim_replace_termcodes(lhs, true, true, true))
+  return (name:gsub("<lt>(C%-[IM%[]>)", "<%1"))
+end
+
+-- `owner` says where the mapping is made. The same place may run twice.
+function record.add(modes, lhs, owner)
+  local name = key_name(lhs)
+  for _, group in ipairs(type(modes) == "table" and modes or { modes }) do
+    for _, mode in ipairs(mode_groups[group] or { group }) do
+      local id = mode .. " " .. name
+      record.owners[id] = record.owners[id] or {}
+      if not vim.list_contains(record.owners[id], owner) then
+        table.insert(record.owners[id], owner)
       end
-    end, function(err) end)
-    vim.cmd('qa!')
-  " 2>&1)
+    end
+  end
+end
 
-  if [[ "$which_key_check" == *"WHICH_KEY:installed"* ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "which-key plugin is installed (helps prevent conflicts)"
-  else
-  [[ $VERBOSE -ge 1 ]] && log "INFO" "which-key not found (consider installing for better key management)"
-  fi
+-- Only calls made by the config itself count. Plugins and lazy.nvim, which first maps a key to
+-- a function that loads the plugin and then maps it again, are not in its directory.
+local set = vim.keymap.set
+---@diagnostic disable-next-line: duplicate-set-field
+vim.keymap.set = function(modes, lhs, rhs, opts)
+  local caller = debug.getinfo(2, "Sl")
+  local path = vim.uv.fs_realpath(caller.source:sub(2)) or ""
+  local buffer = opts and (opts.buffer or opts.buf)
+  if not buffer and vim.startswith(path, config .. "/") then
+    local file = path:sub(#config + 2)
+    record.files[file] = true
+    record.add(modes, lhs, file .. ":" .. caller.currentline)
+  end
+  return set(modes, lhs, rhs, opts)
+end
 
+-- Nothing here needs a language server or Mason, which would use the network.
+local function nothing() end
+vim.lsp.enable = nothing
+-- The byte-code cache puts a file's whole path in one file name, which gets too long here.
+vim.loader.enable = nothing
+for name, module in pairs({
+  ["mason"] = { setup = nothing },
+  ["mason-lspconfig"] = { setup = nothing },
+  ["mason-registry"] = {
+    refresh = nothing,
+    on = nothing,
+    sources = { append = nothing },
+    get_installed_package_names = function()
+      return {}
+    end,
+    has_package = function()
+      return false
+    end,
+  },
+}) do
+  package.preload[name] = function()
+    return module
+  end
+end
+LUA
+
+  # Runs after the config. Writes one line per finding to the file $REPORT.
+  cat >"$SANDBOX/report.lua" <<'LUA'
+local record = _G.keymap_record
+local report = {}
+
+-- Plugins whose spec names keys without an action. Such a key only loads the plugin, and the
+-- file given here maps it then.
+local mapped_by = { LuaSnip = "plugins/snippets.lua" }
+
+local function add_plugin_keys(plugins)
+  local values = require("lazy.core.plugin").values
+  for name, plugin in pairs(plugins) do
+    for index, key in ipairs(values(plugin, "keys", true)) do
+      key = type(key) == "string" and { key } or key
+      local owner = ("the spec of %s, key %d"):format(name, index)
+      if key[2] == nil and mapped_by[name] then
+        local id = "n " .. vim.fn.keytrans(vim.api.nvim_replace_termcodes(key[1], true, true, true))
+        local modes = type(key.mode) == "table" and key.mode or { key.mode or "n" }
+        id = modes[1] .. id:sub(2)
+        local mapped = vim.iter(record.owners[id] or {}):any(function(other)
+          return vim.startswith(other, mapped_by[name] .. ":")
+        end)
+        if not mapped then
+          table.insert(report, ("%s: %s is not mapped"):format(owner, key[1]))
+        end
+      elseif key[2] ~= false and key[2] ~= vim.NIL and not key.ft then
+        record.add(key.mode or "n", key[1], owner)
+      end
+    end
+  end
+end
+
+local function inspect()
+  vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
+  for file in vim.fs.dir(".") do
+    vim.cmd.edit(file) -- mappings that a FileType autocommand makes
+  end
+
+  local has_lazy, lazy = pcall(require, "lazy.core.config")
+  if has_lazy then
+    -- These map keys only once they are loaded, which happens on the first insert.
+    for _, name in ipairs({ "LuaSnip", "minuet-ai.nvim" }) do
+      if lazy.plugins[name] then
+        require("lazy").load({ plugins = { name } })
+      end
+    end
+    add_plugin_keys(lazy.plugins)
+  end
+
+  for id, owners in vim.spairs(record.owners) do
+    if #owners > 1 then
+      table.sort(owners)
+      table.insert(report, ("%s: %s"):format(id, table.concat(owners, " and ")))
+    end
+  end
+  vim.fn.writefile(vim.fn.sort(vim.tbl_keys(record.files)), vim.env.REPORT .. ".files")
+end
+
+local ok, err = xpcall(inspect, debug.traceback)
+table.insert(report, ok and "done" or err)
+vim.fn.writefile(vim.split(table.concat(report, "\n"), "\n"), vim.env.REPORT)
+vim.cmd("qall!")
+LUA
+}
+
+# Set NVIM_REPORT to the duplicates of a config, one per line, and then "done". Set
+# NVIM_FILES to the files that made a mapping.
+# Usage: check_nvim <config directory>
+check_nvim() {
+  local home="$SANDBOX/home" output
+  prepare_nvim "$1"
+  output="$(
+    cd "$SANDBOX/files" || exit 1
+    unset NVIM NVIM_APPNAME NVIM_DEBUG NVIM_DEBUG_WORK VIMRUNTIME TMUX KITTY_LISTEN_ON
+    # CI=true keeps lazy.nvim from installing anything.
+    HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache" \
+      XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
+      DOTFILES="$SANDBOX/dotfiles" REPORT="$SANDBOX/report" CI=true GIT_CONFIG_NOSYSTEM=1 \
+      timeout 90 nvim --headless -i NONE --cmd "luafile $SANDBOX/record.lua" \
+      -c "luafile $SANDBOX/report.lua" 2>&1 </dev/null
+  )"
+  NVIM_REPORT="Neovim wrote no report: $output"
+  NVIM_FILES=""
+  [[ -f "$SANDBOX/report" ]] && NVIM_REPORT="$(<"$SANDBOX/report")"
+  [[ -f "$SANDBOX/report.files" ]] && NVIM_FILES="$(<"$SANDBOX/report.files")"
   return 0
 }
 
-# Summary test for all keybinding conflicts
-test_keybinding_summary() {
-  log "TRACE" "Keybinding conflict detection summary"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Running comprehensive keybinding analysis"
-
-  local total_issues=0
-
-  # Run all sub-tests
-  test_neovim_keybinding_conflicts || ((total_issues++))
-  test_zsh_keybinding_conflicts || ((total_issues++))
-  test_terminal_vim_conflicts || ((total_issues++))
-  test_tmux_keybinding_conflicts || ((total_issues++))
-  test_leader_key_conflicts || ((total_issues++))
-  test_which_key_integration
-
-  if [[ $total_issues -eq 0 ]]; then
-  [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No critical keybinding conflicts detected"
-  return 0
-  else
-  log "WARNING" "Found $total_issues potential keybinding issues"
-  return 0 # Don't fail the test suite for conflicts
+test_nvim_check_finds_a_duplicate() {
+  if ! command -v nvim >/dev/null 2>&1; then
+    skip "nvim is not installed"
+    return
   fi
+  local config="${TEST_TMP_DIR:A}/fixture-nvim"
+  rm -rf "$config"
+  mkdir -p "$config"
+  cat >"$config/init.lua" <<'LUA'
+vim.g.mapleader = " "
+local map = vim.keymap.set
+map("n", "<leader>a", "1")
+map({ "n", "x" }, "<F5>", "2")
+map("v", "<F5>", "3") -- the first duplicate, in Visual mode only
+map("n", "<F5>", "4", { buffer = true }) -- not a duplicate: a buffer may have its own
+map("n", "<Tab>", "6")
+map("n", "<C-i>", "7") -- not a duplicate: Neovim tells the two apart
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "python",
+  callback = function()
+    map("n", "<Space>a", "5") -- the second duplicate, once a Python file is open
+  end,
+})
+LUA
+  check_nvim "$config"
+  assert_equals "$NVIM_REPORT" \
+    $'n <Space>a: init.lua:12 and init.lua:3\nx <F5>: init.lua:4 and init.lua:5\ndone'
 }
 
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
+test_nvim_check_finds_a_key_of_a_plugin_spec() {
+  if ! command -v nvim >/dev/null 2>&1 || [[ ! -d "$PLUGIN_DATA/lazy/lazy.nvim" ]]; then
+    skip "nvim or lazy.nvim is not installed"
+    return
+  fi
+  local config="${TEST_TMP_DIR:A}/fixture-lazy"
+  rm -rf "$config"
+  mkdir -p "$config/fixture"
+  cat >"$config/init.lua" <<'LUA'
+vim.g.mapleader = " "
+vim.opt.runtimepath:prepend(vim.fn.stdpath("data") .. "/lazy/lazy.nvim")
+vim.keymap.set("n", "<leader>a", "1")
+require("lazy").setup({
+  {
+    name = "fixture",
+    dir = vim.fn.stdpath("config") .. "/fixture",
+    keys = { { "<leader>a", "2" }, { "<leader>b", "3" }, { "<leader>c", false } },
+  },
+}, { lockfile = vim.fn.stdpath("state") .. "/lock.json" })
+LUA
+  check_nvim "$config"
+  assert_equals "$NVIM_REPORT" \
+    $'n <Space>a: init.lua:3 and the spec of fixture, key 1\ndone'
+}
+
+test_nvim_keys_are_mapped_once() {
+  if ! command -v nvim >/dev/null 2>&1 || ! nvim_plugins_synced; then
+    skip "nvim or its plugins are not installed"
+    return
+  fi
+  local file
+  check_nvim "$DOTFILES_DIR/src/neovim"
+  assert_equals "$NVIM_REPORT" "done" "mapped twice in src/neovim"
+  # The check saw the real config, including the files that load late.
+  for file in keymaps/{core,debug,editing,lsp,navigation,plugins}.lua plugins/snippets.lua; do
+    assert_contains "$NVIM_FILES" "$file"
+  done
+}
+
 run_test_functions
+run_tests
+rc=$?
+rm -rf "$SANDBOX" "${TEST_TMP_DIR:A}"/fixture-{nvim,lazy}
+exit $rc

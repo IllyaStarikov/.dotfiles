@@ -1,5 +1,9 @@
 # Ripgrep configuration file
 # https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#configuration-file
+#
+# Every rg reads this file, including the ones whose output Neovim and the shell aliases
+# parse line by line. Leave out flags that change the output (--context) or that force a
+# single thread (--sort).
 
 # Search hidden files/directories by default
 --hidden
@@ -60,9 +64,3 @@
 --colors=path:style:bold
 --colors=match:fg:red
 --colors=match:style:bold
-
-# Show context by default
---context=2
-
-# Sort by path
---sort=path

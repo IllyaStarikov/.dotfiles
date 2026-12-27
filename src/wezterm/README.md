@@ -6,7 +6,7 @@ GPU-accelerated terminal emulator with Lua configuration and built-in multiplexi
 
 - **GPU rendering** - WebGpu (Metal) acceleration at 120 FPS
 - **Multiplexing** - Built-in splits and tabs
-- **Ligatures** - Full JetBrainsMono programming font support (142 ligatures)
+- **Ligatures** - JetBrainsMono's code ligatures, such as `->` and `!=`
 - **Dynamic config** - Hot-reload Lua configuration with theme file watching
 - **Image support** - Inline image protocol
 
@@ -14,7 +14,6 @@ GPU-accelerated terminal emulator with Lua configuration and built-in multiplexi
 
 ```
 wezterm.lua           # Main configuration
-wezterm-minimal.lua   # Fallback config for debugging (Software renderer, no plugins)
 ```
 
 ## Configuration
@@ -22,15 +21,13 @@ wezterm-minimal.lua   # Fallback config for debugging (Software renderer, no plu
 ### Font & Appearance
 
 ```lua
-config.font = wezterm.font_with_fallback({
-  { family = "JetBrainsMono Nerd Font", weight = "Regular" },
-  "JetBrains Mono",
-  "Symbols Nerd Font Mono",
-  -- ... math/unicode fallbacks
-})
+config.font = jetbrains_mono({ weight = "Regular" })
 config.font_size = 18.0
 config.window_padding = { left = 8, right = 8, top = 8, bottom = 8 }
 ```
+
+`jetbrains_mono` adds the shared `font_fallbacks` (symbols, math, emoji) to a style. The bold,
+italic and dim styles in `config.font_rules` use it too, because a rule replaces `config.font`.
 
 ### Theme
 
@@ -71,8 +68,11 @@ Synced with system theme switcher.
 
 ## Troubleshooting
 
-**Config errors**: Check with `wezterm --config-file wezterm-minimal.lua`
+**Config errors**: `wezterm ls-fonts` prints them without opening a window. After an error
+WezTerm uses its defaults, so `wezterm show-keys` does not list the bindings above.
 
-**Performance issues**: Minimal config uses Software renderer for debugging
+**Is it the config?**: `wezterm -n` starts without one
+
+**Wrong glyph**: `wezterm ls-fonts --text '<glyph>'` shows the font that draws it
 
 **Theme not updating**: Ensure `~/.config/wezterm/theme.lua` exists (run `theme` command)

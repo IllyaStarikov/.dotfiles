@@ -1,4 +1,4 @@
-# EditorConfig for dotfiles repository
+# EditorConfig for every project without one of its own (linked to ~/.editorconfig)
 # https://editorconfig.org
 
 # Top-most EditorConfig file
@@ -70,9 +70,19 @@ indent_size = 4
 # max_line_length intentionally omitted - Go style guide has no limit
 
 # Makefiles (tabs required)
-[{Makefile,makefile,*.mk,*.mak}]
+[{Makefile,makefile,GNUmakefile,Makefile.*,*.mk,*.mak}]
 indent_style = tab
 indent_size = 4
+
+# Tab-separated values (a tab at the end of a line is an empty column)
+[*.tsv]
+indent_style = tab
+trim_trailing_whitespace = false
+
+# Patches (blanks at the end of a line and a missing last newline belong to the change)
+[*.{diff,patch}]
+trim_trailing_whitespace = false
+insert_final_newline = false
 
 # YAML files (2 spaces)
 [*.{yaml,yml}]

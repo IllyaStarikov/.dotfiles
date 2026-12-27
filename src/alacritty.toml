@@ -61,7 +61,7 @@ action = "SearchBackward"
 key = "B"
 mods = "Command|Shift"
 
-# Window/Tab management - Alacritty doesn't support tabs, only windows
+# Window/Tab management - new windows, not Alacritty's own tabs
 [[keyboard.bindings]]
 action = "CreateNewWindow"
 key = "T"
@@ -106,12 +106,12 @@ import = ["~/.config/alacritty/theme.toml"]
 
 [colors]
 draw_bold_text_with_bright_colors = true
-transparent_background_colors = true
 
 # ENVIRONMENT VARIABLES
 
 [env]
-TERM = "alacritty"      # Use alacritty terminfo for better compatibility
+# TERM is left to Alacritty: "alacritty" where the system has that terminfo entry (macOS does
+# not), and otherwise xterm-256color.
 COLORTERM = "truecolor"
 # Ensure UTF-8 locale for proper symbol rendering
 LANG = "en_US.UTF-8"
@@ -252,29 +252,9 @@ mods = "Control"
 mode = "Vi"
 action = "ScrollPageDown"
 
-[[keyboard.bindings]]
-key = "G"
-mode = "Vi"
-action = "ScrollToBottom"
-
-[[keyboard.bindings]]
-key = "G"
-mods = "Shift"
-mode = "Vi"
-action = "ScrollToTop"
-
 # SEARCH BINDINGS
-
-[[keyboard.bindings]]
-key = "Return"
-mode = "Search"
-action = "SearchFocusNext"
-
-[[keyboard.bindings]]
-key = "Return"
-mods = "Shift"
-mode = "Search"
-action = "SearchFocusPrevious"
+# A key bound here cannot be typed in a search. Alacritty binds Enter and Shift+Enter itself:
+# next and previous match, or in vi mode Enter confirms, and then n and N go through the matches.
 
 [[keyboard.bindings]]
 key = "Escape"
@@ -292,14 +272,3 @@ key = "U"
 mods = "Control"
 mode = "Search"
 action = "SearchClear"
-
-[[keyboard.bindings]]
-key = "N"
-mode = "Search"
-action = "SearchFocusNext"
-
-[[keyboard.bindings]]
-key = "N"
-mods = "Shift"
-mode = "Search"
-action = "SearchFocusPrevious"

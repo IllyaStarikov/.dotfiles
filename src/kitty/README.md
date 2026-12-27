@@ -41,7 +41,19 @@ Synced with system via `~/.config/kitty/theme.conf`
 | `Cmd+D`          | Split vertical    |
 | `Cmd+Shift+D`    | Split horizontal  |
 | `Cmd+[/]`        | Previous/Next tab |
+| `Cmd+1-8`        | Go to tab 1-8     |
+| `Cmd+9`          | Go to last tab    |
+| `Cmd+L`          | Next layout       |
+| `Cmd+F`          | Search scrollback |
+| `Cmd+Up/Down`    | Scroll by line    |
+| `Cmd+PgUp/PgDn`  | Scroll by page    |
 | `Cmd+Plus/Minus` | Font size         |
+
+`clear_all_shortcuts` removes kitty's own shortcuts, so only the ones in `kitty.conf` are
+bound. `Ctrl+Shift+C/V` copy and paste on Linux.
+
+New tabs start in the `splits` layout, which `Cmd+D` and `Cmd+Shift+D` need. `Cmd+L` cycles
+through the other layouts, and in those the two keys place the new pane as the layout does.
 
 ## Clipboard
 
