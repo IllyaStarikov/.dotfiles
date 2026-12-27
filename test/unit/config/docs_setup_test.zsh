@@ -1,31 +1,14 @@
 #!/usr/bin/env zsh
 # Test: the pages in doc/setup tell the reader to run commands that exist and that do what the
 # page says. The commands run in a sandbox, see test/lib/install_sandbox.zsh.
-# unit/nvim/setup_pages_test.zsh checks the commands and keys of Neovim, which need its plugins.
+# Two tests in unit/nvim that need the plugins check what the pages say about Neovim:
+# usage_pages_test.zsh the commands, and setup_pages_test.zsh the keys.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 source "$TEST_DIR/lib/install_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 readonly PAGES="$DOTFILES_DIR/doc/setup"
-readonly TAB=$'\t'
-
-# Print one section of a page, with its subsections. Usage: section <page> <title>
-section() {
-  awk -v wanted="$2" '
-    /^```/ { fenced = !fenced }
-    !fenced && /^#+ / {
-      level = index($0, " ") - 1
-      if (substr($0, level + 2) == wanted) { depth = level; next }
-      if (level <= depth) { depth = 0 }
-    }
-    depth
-  ' "$PAGES/$1"
-}
-
-# Print the shell code in standard input.
-shell_code() {
-  awk '/^```/ { code = /^```bash$/; next } code'
-}
 
 # Write a file and the directories above it. Usage: write_file <path> <content>
 write_file() {
@@ -56,39 +39,7 @@ repository_links() {
 
 # ---- Links ----
 
-# Print the anchor of each heading of a page, as GitHub makes it.
-anchors() {
-  awk '
-    /^```/ { fenced = !fenced }
-    !fenced && sub(/^#+ /, "") {
-      $0 = tolower($0)
-      gsub(/[^[:alnum:] _-]/, "")
-      gsub(/ /, "-")
-      print
-    }
-  ' "$1"
-}
-
-test_links_resolve() {
-  local page link target
-  local -i count=0
-  for page in "$PAGES"/*.md; do
-    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//' \
-      | while IFS= read -r link; do
-        [[ "$link" == (http|https):* ]] && continue
-        count+=1
-        target="$page"
-        [[ "$link" == \#* ]] || target="${page:h}/${link%%\#*}"
-        if [[ ! -e "$target" ]]; then
-          fail "${page:t} links to $link"
-        elif [[ "$link" == *\#* ]]; then
-          grep -qxF -- "${link#*\#}" <(anchors "$target") || fail "${page:t} links to $link"
-        fi
-      done
-  done
-  assert_greater_than $count 5 "the pages should have links"
-}
-
+# docs_links_test.zsh and docs_readme_test.zsh check that the links lead somewhere.
 test_the_first_page_links_the_others() {
   local page
   for page in "$PAGES"/*.md; do
@@ -143,10 +94,23 @@ test_linux_package_managers_are_those_that_install_supports() {
   assert_equals "$(first_column linux.md "Package manager" | sort)" "${(F)${(@o)supported}}"
 }
 
+# zypper stands for every package manager that install.sh does not know.
+test_other_linux_systems_get_the_links_with_the_command_on_the_page() {
+  local command
+  command="$(section "$PAGES/linux.md" "Supported Systems" \
+    | grep -oE '`install\.sh [^`]+`' | tr -d '`')"
+  assert_not_empty "$command" "the page should name a command" || return
+  new_sandbox
+  run_install_on zypper ${=command#install.sh}
+  assert_equals "$RC" 0 "$command: $OUT_END"
+  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc" "$command"
+}
+
 # A new Linux system has neither zsh nor jq.
 test_linux_quick_install_starts_without_zsh() {
   local code
-  code="$(section linux.md Installation | awk '/^```/ { if (++fence > 2) exit } 1' | shell_code)"
+  code="$(section "$PAGES/linux.md" Installation | awk '/^```/ { if (++fence > 2) exit } 1' \
+    | code_in bash)"
   assert_contains "$code" "git clone" "the block should be found" || return
   new_sandbox zsh jq
   fake id 'echo 1000'
@@ -169,7 +133,7 @@ test_linux_packages_to_install_by_hand_are_those_of_bootstrap() {
     in_sandbox sh "$SB_REPO/src/setup/bootstrap.sh"
     # Without the options, which differ: bootstrap.sh asks no questions.
     installed="$(calls | sed -n "/ zsh/s/^sudo $manager //p" | sed -E 's/(^| )-[^ ]+//g')"
-    documented="$(shell_code <"$PAGES/linux.md" | sed -n "/ zsh/s/^sudo $manager //p" \
+    documented="$(code_in bash <"$PAGES/linux.md" | sed -n "/ zsh/s/^sudo $manager //p" \
       | sed -E 's/(^| )-[^ ]+//g')"
     assert_not_empty "$installed" "$manager"
     assert_equals "$documented" "$installed" "$manager"
@@ -181,7 +145,7 @@ test_linux_packages_to_install_by_hand_are_those_of_bootstrap() {
 test_rollback_puts_the_old_files_back() {
   local code file
   local -a originals=(.zshrc .gitconfig .config/kitty/kitty.conf)
-  code="$(section migration.md "Rollback Plan" | shell_code)"
+  code="$(section "$PAGES/migration.md" "Rollback Plan" | code_in bash)"
   assert_not_empty "$code" "the commands should be found" || return
   new_sandbox
   for file in $originals .config/other/settings; do
@@ -201,7 +165,7 @@ test_rollback_puts_the_old_files_back() {
 
 test_linux_uninstall_leaves_no_links_and_keeps_the_private_clone() {
   local code
-  code="$(section linux.md Uninstallation | shell_code)"
+  code="$(section "$PAGES/linux.md" Uninstallation | code_in bash)"
   assert_not_empty "$code" "the commands should be found" || return
   new_sandbox
   fake uname 'echo Linux'
@@ -225,7 +189,7 @@ test_deleting_commands_keep_notes_sessions_and_undo_history() {
   local line word
   local -a lines words
   local data file
-  lines=(${(f)"$(cat "$PAGES"/*.md | shell_code | sed -E 's/ +#.*$//' \
+  lines=(${(f)"$(cat "$PAGES"/*.md | code_in bash | sed -E 's/ +#.*$//' \
     | grep -E '(^|&& *|; *)(rm|nvim-clean)( |$)')"})
   assert_greater_than $#lines 0 "the pages should delete something" || return
 
@@ -279,7 +243,7 @@ package_names() {
 test_migration_commands_are_there() {
   local line name
   local -a names=() packages=(${(f)"$(package_names)"})
-  shell_code <"$PAGES/migration.md" | grep -vE '^ *(#|$)' | while IFS= read -r line; do
+  code_in bash <"$PAGES/migration.md" | grep -vE '^ *(#|$)' | while IFS= read -r line; do
     names+=("${line%%[[:space:]]*}")
   done
   assert_greater_than $#names 2 "the page should show commands"
@@ -298,7 +262,7 @@ test_homebrew_packages_are_those_of_install() {
   local name
   local -a installed=(${(f)"$(jq -r '.brew[][]' "$DOTFILES_DIR/config/packages.json")"})
   local -a names=(${(uf)"$(
-    cat "$PAGES"/*.md | shell_code | sed -E 's/ +#.*$//' \
+    cat "$PAGES"/*.md | code_in bash | sed -E 's/ +#.*$//' \
       | sed -nE 's/^.*brew (re)?install( --cask)? +([^<].*)$/\3/p' | tr ' ' '\n'
     grep -ohE '\bfont-[a-z0-9-]+' "$PAGES"/*.md
   )"})
@@ -313,7 +277,7 @@ test_homebrew_packages_are_those_of_install() {
 # Commands are for the settings that install.sh leaves alone.
 test_settings_to_change_by_hand_are_not_those_of_install() {
   local code domain key
-  code="$(section macos.md "System Settings" | shell_code)"
+  code="$(section "$PAGES/macos.md" "System Settings" | code_in bash)"
   assert_contains "$code" "defaults write" "the commands should be found" || return
   new_sandbox
   fake defaults
@@ -331,7 +295,7 @@ test_settings_to_change_by_hand_are_not_those_of_install() {
 # 256 is what macOS gives to a program that asks for nothing else.
 test_open_files_fix_raises_the_limit() {
   local code
-  code="$(section macos.md Troubleshooting | shell_code | grep ulimit)"
+  code="$(section "$PAGES/macos.md" Troubleshooting | code_in bash | grep ulimit)"
   assert_not_empty "$code" "the commands should be found" || return
   new_sandbox
   in_sandbox zsh -f -c "ulimit -S -n 256; $code"$'\nprint -r -- "LIMIT $(ulimit -n)"'
@@ -342,7 +306,8 @@ test_open_files_fix_raises_the_limit() {
 # All of the prefix is too much: on an Intel Mac, /usr/local also has files of other programs.
 test_homebrew_fixes_change_no_owners_and_add_no_taps() {
   local code
-  code="$(section troubleshooting.md "Homebrew Problems" | shell_code | sed 's/<package>/fd/')"
+  code="$(section "$PAGES/troubleshooting.md" "Homebrew Problems" | code_in bash \
+    | sed 's/<package>/fd/')"
   assert_contains "$code" brew "the commands should be found" || return
   new_sandbox
   # For "brew --prefix": a directory that has something in it
@@ -356,7 +321,7 @@ test_homebrew_fixes_change_no_owners_and_add_no_taps() {
 test_dns_fix_goes_back_to_the_servers_of_the_network() {
   local code
   local -a changes
-  code="$(section troubleshooting.md "Network-Related Issues" | shell_code)"
+  code="$(section "$PAGES/troubleshooting.md" "Network-Related Issues" | code_in bash)"
   assert_contains "$code" networksetup "the commands should be found" || return
   new_sandbox
   local name
@@ -368,7 +333,7 @@ test_dns_fix_goes_back_to_the_servers_of_the_network() {
 
 test_shell_profile_lists_functions() {
   local code
-  code="$(section troubleshooting.md "Slow Shell Startup" | shell_code | grep zprof)"
+  code="$(section "$PAGES/troubleshooting.md" "Slow Shell Startup" | code_in bash | grep zprof)"
   assert_not_empty "$code" "the command should be found" || return
   new_sandbox
   in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
@@ -381,7 +346,7 @@ test_shell_profile_lists_functions() {
 # A directory that is not a clone, such as the content of a ZIP file, gets replaced by one.
 test_complete_reset_makes_a_clone_and_keeps_your_files() {
   local code file private
-  code="$(section troubleshooting.md "Complete Reset" | shell_code)"
+  code="$(section "$PAGES/troubleshooting.md" "Complete Reset" | code_in bash)"
   assert_contains "$code" "git clone" "the commands should be found" || return
   for private in with without; do
     new_sandbox
@@ -413,7 +378,7 @@ assert_sessions_survive() {
 
 test_tmux_fixes_keep_the_sessions() {
   local code
-  code="$(section troubleshooting.md "tmux Problems" | shell_code)"
+  code="$(section "$PAGES/troubleshooting.md" "tmux Problems" | code_in bash)"
   assert_contains "$code" tmux "the commands should be found" || return
   new_sandbox
   fake tmux
@@ -425,7 +390,7 @@ test_tmux_fixes_keep_the_sessions() {
 test_theme_fixes_repair_every_application() {
   local code file
   local -a files=(alacritty/theme.toml tmux/theme.conf theme/current-theme.sh)
-  code="$(section troubleshooting.md "Theme Switching Problems" | shell_code)"
+  code="$(section "$PAGES/troubleshooting.md" "Theme Switching Problems" | code_in bash)"
   assert_contains "$code" theme "the commands should be found" || return
   new_sandbox
   fake tmux
@@ -450,7 +415,7 @@ test_theme_fixes_repair_every_application() {
 
 test_partial_reset_repairs_the_links() {
   local code
-  code="$(section troubleshooting.md "Partial Reset" | shell_code)"
+  code="$(section "$PAGES/troubleshooting.md" "Partial Reset" | code_in bash)"
   assert_not_empty "$code" "the commands should be found" || return
   new_sandbox
   fake tmux
@@ -472,7 +437,8 @@ test_partial_reset_repairs_the_links() {
 
 test_local_files_are_read() {
   local file
-  local -a files=(${(f)"$(section README.md Customization | grep -oE '^- `~/[^`]+`' | tr -d '`')"})
+  local -a files=(${(f)"$(section "$PAGES/README.md" Customization \
+    | grep -oE '^- `~/[^`]+`' | tr -d '`')"})
   assert_greater_than $#files 1 "the page should name files" || return
   new_sandbox
   in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
@@ -506,7 +472,7 @@ test_theme_arguments_exist() {
   )"
   for page in README.md linux.md; do
     # In a sentence, only the command with an argument says enough on its own.
-    { shell_code <"$PAGES/$page"; grep -oE '`theme [^`]+`' "$PAGES/$page" | tr -d '`' } \
+    { code_in bash <"$PAGES/$page"; grep -oE '`theme [^`]+`' "$PAGES/$page" | tr -d '`' } \
       | grep -E '^theme( |$)' | while IFS= read -r line; do
         count+=1
         words=(${=line%%\#*})

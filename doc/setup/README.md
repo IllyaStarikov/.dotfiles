@@ -27,9 +27,10 @@ links. See [the setup scripts](../../src/setup/README.md) for all options.
 ## Prerequisites
 
 - **macOS** 15 or newer. Homebrew does not support older versions, and they lack the `jq` that
-  `install.sh` needs
+  `install.sh` needs. For Intel Macs Homebrew makes no new binary packages, so an install can take
+  much longer there, and nothing tests it
 - **Linux** with `apt`, `dnf` or `pacman`
-- An account that may use `sudo`
+- An account that may use `sudo`. On Linux it can also be root, which needs no `sudo` command
 
 ## What Gets Installed
 

@@ -4,7 +4,7 @@ What is different on Linux. The [Setup Guide](README.md) covers the rest.
 
 ## Supported Systems
 
-`install.sh` works with these package managers and stops on a system that has none of them:
+`install.sh` works with these package managers:
 
 | Package manager | Distributions  | Tested in CI |
 | --------------- | -------------- | ------------ |
@@ -12,8 +12,11 @@ What is different on Linux. The [Setup Guide](README.md) covers the rest.
 | `dnf`           | Fedora         | No           |
 | `pacman`        | Arch Linux     | Arch Linux   |
 
+On a system with none of them it installs nothing and stops with an error. To only make the links,
+run `install.sh --symlinks`, which needs no package manager.
+
 Some tools are downloaded as binaries for x86_64 and arm64. Other processors go without them. WSL is
-not tested.
+not tested. `install.sh` refuses systems without glibc, such as Alpine Linux.
 
 ## Installation
 
