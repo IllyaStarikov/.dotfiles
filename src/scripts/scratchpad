@@ -25,7 +25,7 @@
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
 # Source common library
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${0:A:h}"
 source "${SCRIPT_DIR}/common.sh"
 
 # No cleanup needed for this simple script

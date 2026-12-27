@@ -14,7 +14,7 @@ readonly SCRIPTS_DIR="${DOTFILES_DIR}/src/scripts"
 readonly SANDBOX="$(mktemp -d "${TEST_TMP_DIR}/scripts.XXXXXX")"
 readonly STUBS="${SANDBOX}/stubs"
 readonly STUB_CALLS="${SANDBOX}/calls"
-mkdir -p "${STUBS}" "${SANDBOX}/home" "${SANDBOX}/tmp"
+mkdir -p "${STUBS}" "${SANDBOX}/home" "${SANDBOX}/tmp" "${SANDBOX}/links"
 for _stub in gem brew npm pip pip3 curl tmux nvim editor pgrep kitty; do
   print -r -- "#!/bin/sh
 echo \"${_stub} \$*\" >>'${STUB_CALLS}'
@@ -109,20 +109,20 @@ test_tmux_utils() {
 # option they do not know.
 readonly STRICT_SCRIPTS=(
   bugreport disp extract fallback fetch-quotes install-ruby-lsp nvim-debug scratchpad
-  validate-configs wifi-debug
+  tmux-auto tmux-utils validate-configs wifi-debug
 )
 readonly HELP_ONLY_SCRIPTS=(censor-env fixy theme)
 # Not checked here:
-#   common.sh              a library, not a command
-#   cortex                 needs its Python packages; see src/cortex/tests
-#   tmux-auto, tmux-utils  have their own tests
-readonly OTHER_SCRIPTS=(common.sh cortex tmux-auto tmux-utils)
+#   common.sh  a library, not a command
+#   cortex     needs its Python packages; see src/cortex/tests
+readonly OTHER_SCRIPTS=(common.sh cortex)
 
 # Run a script with nothing from the user's environment.
-# Usage: _run_clean <script name> [argument]...
+# Usage: _run_clean <script name or absolute path> [argument]...
 # Sets OUT, ERR, RC and CALLS (what the script asked the stand-ins to do).
 _run_clean() {
-  local script="${SCRIPTS_DIR}/$1"
+  local script="$1"
+  [[ "${script}" == /* ]] || script="${SCRIPTS_DIR}/${script}"
   shift
   rm -f "${STUB_CALLS}"
   env -i HOME="${HOME}" ZDOTDIR="${HOME}" TMPDIR="${SANDBOX}/tmp" EDITOR="${EDITOR}" \
@@ -157,6 +157,20 @@ test_unknown_option() {
   (( FAILED > failed_before )) || pass
 }
 
+# symlinks.sh puts links to the scripts into ~/.local/bin. A script has to find the
+# library from where its link points: next to the link there is no library.
+test_symlink() {
+  local name="$1" failed_before=$FAILED
+  local link="${SANDBOX}/links/${name}"
+  test_case "${name}: runs through a symlink"
+  ln -s "${SCRIPTS_DIR}/${name}" "${link}"
+  _run_clean "${link}" --help
+  assert_equals "${RC}" 0 "${name} --help: ${ERR}"
+  assert_contains "${OUT:l}" "usage" "${name} --help"
+  assert_empty "${ERR}" "${name} --help should find everything it loads"
+  (( FAILED > failed_before )) || pass
+}
+
 test_shebang() {
   test_case "${1:t}: Has proper shebang"
   local first_line
@@ -179,8 +193,11 @@ for script in "${SCRIPTS_DIR}"/*(-.x); do
   if (( ${STRICT_SCRIPTS[(Ie)${script_name}]} )); then
     test_help_option "${script_name}"
     test_unknown_option "${script_name}"
+    test_symlink "${script_name}"
   elif (( ${HELP_ONLY_SCRIPTS[(Ie)${script_name}]} )); then
     test_help_option "${script_name}"
+    # theme looks for its switcher in ~/.dotfiles, and this HOME has none
+    [[ "${script_name}" == theme ]] || test_symlink "${script_name}"
   elif (( ! ${OTHER_SCRIPTS[(Ie)${script_name}]} )); then
     test_case "${script_name}: is listed in this file"
     fail "Add ${script_name} to STRICT_SCRIPTS, or to OTHER_SCRIPTS with a reason"

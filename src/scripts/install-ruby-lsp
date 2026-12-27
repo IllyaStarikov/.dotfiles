@@ -26,7 +26,7 @@
 set -euo pipefail
 
 # Source common library for colors and utilities
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${0:A:h}"
 source "${SCRIPT_DIR}/common.sh"
 
 usage() {

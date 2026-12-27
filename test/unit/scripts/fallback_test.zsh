@@ -15,15 +15,17 @@ setup_test
 FALLBACK="$DOTFILES_DIR/src/scripts/fallback"
 
 test_show_usage_with_help() {
-  local output
-  output=$("$FALLBACK" --help 2>&1)
+  local output rc=0
+  output=$("$FALLBACK" --help 2>&1) || rc=$?
+  assert_equals "$rc" 0
   assert_contains "$output" "Usage:"
   assert_contains "$output" "fallback"
 }
 
 test_error_when_no_commands_provided() {
-  local output
-  output=$("$FALLBACK" 2>&1 || true)
+  local output rc=0
+  output=$("$FALLBACK" 2>&1) || rc=$?
+  assert_equals "$rc" 1
   assert_contains "$output" "No commands provided"
 }
 
@@ -49,9 +51,16 @@ test_handle_verbose_mode() {
 }
 
 test_error_when_no_commands_are_found() {
-  local output
-  output=$("$FALLBACK" nonexistent1 nonexistent2 2>&1 || true)
+  local output rc=0
+  output=$("$FALLBACK" nonexistent1 nonexistent2 2>&1) || rc=$?
+  assert_equals "$rc" 1
   assert_contains "$output" "None of the following commands were found"
+}
+
+test_returns_the_status_of_the_command() {
+  local rc=0
+  "$FALLBACK" nonexistentcmd123 sh -- -c 'exit 3' || rc=$?
+  assert_equals "$rc" 3
 }
 
 test_pass_multiple_arguments_correctly() {
