@@ -54,7 +54,7 @@ mkdir "$NVIM_FULL_FILES/sub"
 # Vim script: aerial.nvim knows its functions, and no language server is configured for it.
 print -l 'function! One()' '  return 1 " TODO: more' 'endfunction' >"$NVIM_FULL_FILES/sub/a.vim"
 git init --quiet --initial-branch=main
-touch "$NVIM_FULL_FILES"/{b,c,d,e}.txt
+touch "$NVIM_FULL_FILES"/{b,c,d,e}.txt "$NVIM_FULL_FILES/.hidden"
 git add .
 git commit --quiet --message "add files"
 git remote add origin git@github.com:owner/repo.git
@@ -91,9 +91,11 @@ child.lua([[
   local items = { { bufnr = file, lnum = 1, text = "entry" } }
   vim.fn.setqflist(items)
   vim.fn.setloclist(0, items)
-  vim.diagnostic.set(vim.api.nvim_create_namespace("test"), file, {
-    { lnum = 0, col = 0, message = "wrong", severity = vim.diagnostic.severity.ERROR },
-  })
+  for _, buf in ipairs({ file, vim.fn.bufadd("b.txt") }) do
+    vim.diagnostic.set(vim.api.nvim_create_namespace("test"), buf, {
+      { lnum = 0, col = 0, message = "wrong", severity = vim.diagnostic.severity.ERROR },
+    })
+  end
   local function lines(first, last)
     return { start = { line = first, character = 0 }, ["end"] = { line = last, character = 0 } }
   end
@@ -136,6 +138,35 @@ child.lua([[
     end,
   })
 
+  -- Whether a picker lists a file whose name starts with a dot
+  local function lists_hidden(picker)
+    if picker.manager then -- there is none before the search has started
+      for entry in picker.manager:iter() do
+        if vim.startswith(vim.fs.basename(entry[1]), ".") then
+          return true
+        end
+      end
+    end
+    return false
+  end
+
+  -- The files that the entries of a symbol picker come from, each known by its first entry
+  local function symbol_files(picker)
+    local listed = {}
+    for _, entry in ipairs(picker.finder.results) do
+      listed[entry.ordinal] = true
+    end
+    local names = {}
+    for _, path in ipairs(vim.api.nvim_get_runtime_file("data/telescope-sources/*.json", true)) do
+      local first = vim.json.decode(vim.fn.readblob(path))[1]
+      if listed[table.concat(first, " ")] then
+        table.insert(names, vim.fn.fnamemodify(path, ":t:r"))
+      end
+    end
+    return table.concat(names, " and ")
+  end
+
+  -- Says what sets a window apart from those of the other keys.
   local function name_of(win)
     local buf = vim.api.nvim_win_get_buf(win)
     local name, kind = vim.api.nvim_buf_get_name(buf), vim.bo[buf].filetype
@@ -145,17 +176,23 @@ child.lua([[
     end):join(""))
     if kind == "TelescopePrompt" then
       local picker = require("telescope.actions.state").get_current_picker(buf)
-      if not picker or picker.prompt_title ~= "Find Files" then
-        return picker and picker.prompt_title
+      local what = picker and picker.prompt_title
+      if what == "Find Files" then
+        local directory = vim.fs.basename(picker.cwd or vim.fn.getcwd())
+        return "Find Files in " .. directory .. (lists_hidden(picker) and " with hidden ones" or "")
+      elseif what == "Symbols" then
+        return "Symbols of " .. symbol_files(picker)
       end
-      return "Find Files in " .. vim.fs.basename(picker.cwd or vim.fn.getcwd())
+      return what
     elseif kind == "snacks_picker_list" then
       local picker = Snacks.picker.get()[1]
       return picker and picker.opts.source .. " in " .. vim.fs.basename(picker:cwd())
     elseif kind == "snacks_terminal" then
       return title ~= "" and title or vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]
     elseif kind == "trouble" then
-      return "trouble " .. tostring((vim.w[win].trouble or {}).mode)
+      local mode = tostring((vim.w[win].trouble or {}).mode)
+      local count = mode == "diagnostics" and " " .. #require("trouble").get_items(mode) or ""
+      return "trouble " .. mode .. count
     elseif buf == file and Snacks.zen.win and Snacks.zen.win.win == win then
       return vim.api.nvim_win_get_width(win) == vim.o.columns and "zoom" or "zen"
     elseif vim.endswith(title, "Scratch") then
@@ -214,7 +251,7 @@ end
 report_windows("telescope", {
   { "<C-p>", "Find Files in files" },
   { "<Space>ff", "Find Files in files" },
-  { "<Space>fF", "Find Files in files" },
+  { "<Space>fF", "Find Files in files with hidden ones" },
   { "<Space>fd", "Find Files in nvim" },
   { "<Space>fp", "Find Files in lazy" },
   { "<Space>fr", "Oldfiles" },
@@ -233,9 +270,9 @@ report_windows("telescope", {
   { "<Space>fs", "LSP Document Symbols" },
   { "<Space>fS", "LSP Workspace Symbols" },
   { "<Space>cF", "Document Symbols" },
-  { "<Space>fie", "Symbols" },
-  { "<Space>fim", "Symbols" },
-  { "<Space>fig", "Symbols" },
+  { "<Space>fie", "Symbols of emoji" },
+  { "<Space>fim", "Symbols of latex and math" },
+  { "<Space>fig", "Symbols of gitmoji" },
   { "<Space>st", "Find Todo" },
   { "<Space>gf", "Git Files" },
   { "<Space>gS", "Git Status" },
@@ -254,8 +291,8 @@ report_windows("git", {
   { "<Space>gD", "diff with gitsigns" },
 })
 report_windows("lists", {
-  { "<Space>tt", "trouble diagnostics" },
-  { "<Space>tb", "trouble diagnostics" },
+  { "<Space>tt", "trouble diagnostics 2" },
+  { "<Space>tb", "trouble diagnostics 1" }, -- those of this buffer
   { "<Space>tq", "trouble qflist" },
   { "<Space>tl", "trouble loclist" },
   { "<Space>tr", "trouble lsp_references" },

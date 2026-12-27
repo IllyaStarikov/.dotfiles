@@ -5,7 +5,8 @@ local M = {}
 
 -- Long, because a busy machine needs it. A wait ends as soon as its condition holds.
 local WAIT_MS = 20000
-local RUN_LIMIT_MS = 150000
+-- nvim_full_run sets the limit of the whole session.
+local RUN_LIMIT_MS = assert(tonumber(vim.env.NVIM_FULL_LIMIT)) * 1000
 
 -- A child that waits at a prompt answers no request, and the test would wait for ever.
 vim.uv.new_timer():start(RUN_LIMIT_MS, 0, function()

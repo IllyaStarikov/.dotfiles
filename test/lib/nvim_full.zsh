@@ -15,6 +15,27 @@
 
 typeset -gA fact
 
+# Make a directory with the installed plugins that can be written to, for a test which checks that
+# nothing is: blink.cmp gets a matcher that belongs to another release. It would download the right
+# one into its directory, and note in the file `version` there that it did.
+# Usage: link_nvim_plugins <directory of the installed plugins> <new directory>
+link_nvim_plugins() {
+  local plugin matcher="$2/blink.cmp/target/release"
+  local -a links
+  mkdir -p "$matcher" || return 1
+  touch "$matcher"/libblink_cmp_fuzzy.{dylib,so}
+  print -n v1.0.0 >"$matcher/version"
+  # lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
+  for plugin in "$1"/*(N-/); do
+    mkdir -p "$2/${plugin:t}"
+    links=("$plugin"/*(DN))
+    links=("${(@)links:#*/blink.cmp/target}")
+    if (( ${#links} )); then
+      ln -s "${links[@]}" "$2/${plugin:t}/" || return 1
+    fi
+  done
+}
+
 # Move HOME into a private directory that has the configuration and the installed plugins. Sets
 # NVIM_FULL (that directory) and NVIM_FULL_FILES (where Neovim runs). Returns 77, after calling
 # skip, when Neovim or the plugins are missing.
@@ -31,6 +52,11 @@ nvim_full_setup() {
   local data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim" config entry
   # The shims of pyenv, among them formatters, look for their installation in HOME.
   [[ -z "${PYENV_ROOT:-}" && -d "$HOME/.pyenv" ]] && export PYENV_ROOT="$HOME/.pyenv"
+
+  # The runner stops a file with SIGTERM, and zsh runs the EXIT trap only when it exits by itself.
+  # timeout(1) sends the signal twice. The second one must not end the EXIT trap.
+  trap 'trap "" INT TERM; exit 130' INT
+  trap 'trap "" INT TERM; exit 143' TERM
 
   # Short on purpose: the name of an undo file is the whole path of the edited file.
   NVIM_FULL="$(mktemp -d /tmp/nvim-full.XXXXXX)" || return 1
@@ -75,6 +101,12 @@ nvim_full_cleanup() {
 # Usage: nvim_full_run <file>...
 nvim_full_run() {
   local script="$NVIM_FULL/script.lua" output line rc
+  # What the code reports is printed after the session, so that has to end before the runner stops
+  # the file (time_limit in test/runner.zsh). SECONDS counts from the start of the file, which may
+  # have had a session before.
+  local limit=$(( (${TEST_TIMEOUT:-120} - SECONDS) * 4 / 5 ))
+  (( limit > 0 )) || limit=96 # The file has been started without the runner.
+
   {
     print -r -- "local child = dofile([[$DOTFILES_DIR/test/lib/nvim_full.lua]]).start(arg)"
     cat
@@ -82,7 +114,8 @@ nvim_full_run() {
   } >"$script"
 
   fact=()
-  output="$(cd "$NVIM_FULL_FILES" && nvim -i NONE -n -u NONE -l "$script" "$@" 2>&1 </dev/null)"
+  output="$(cd "$NVIM_FULL_FILES" && NVIM_FULL_LIMIT="$limit" \
+    nvim -i NONE -n -u NONE -l "$script" "$@" 2>&1 </dev/null)"
   rc=$?
   for line in "${(f)output}"; do
     [[ "$line" == *=* ]] && fact[${line%%=*}]="${line#*=}"
