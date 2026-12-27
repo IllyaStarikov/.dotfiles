@@ -128,6 +128,23 @@ test_unknown_placeholder_is_an_error() {
   assert_tree_unchanged "$before" "The half-rendered file replaced the good one"
 }
 
+# Without a name for the app, all files are replaced; with one, the result is printed.
+test_missing_color_is_an_error() {
+  copy_theme_tree
+  local colors="$THEME_COPY/nord/default/colors.json" before app output rc
+  jq 'del(.accent_alt)' "$colors" >"$colors.new"
+  mv "$colors.new" "$colors"
+  before="$(tree_state)"
+  for app in all tmux; do
+    rc=0
+    output="$("$THEME_COPY/generate-theme.sh" nord default "$app" 2>"$WORK/errors")" || rc=$?
+    assert_failure "$rc" "$app: a color that is missing should be reported"
+    assert_contains "$(<"$WORK/errors")" "{{accent_alt}}" "$app"
+    assert_empty "$output" "$app: half a config was printed"
+    assert_tree_unchanged "$before" "$app: files changed"
+  done
+}
+
 # sed runs in the middle of every render, so what it sees of the destination is
 # what a Neovim that starts at that moment would read.
 test_readers_never_see_a_partial_file() {

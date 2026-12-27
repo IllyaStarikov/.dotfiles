@@ -36,7 +36,9 @@ theme -v storm       # Print each file written
 
 ```
 switch-theme.sh         # Main switching script (zsh)
-validate-themes.sh      # Checks that every theme is complete and readable
+validate-themes.sh      # Checks that every theme is complete and readable: all of
+                        #   its files and no others, valid colors, an entry in
+                        #   config/themes.json, and enough contrast
 check-contrast.lua      # Minimum contrast of each kind of text, of borders and of
                         #   the selected row, and the light palettes that stay
                         #   below it; run by validate-themes.sh
@@ -54,7 +56,8 @@ templates/              # Template files for each app
   tmux.conf, alacritty.toml, kitty.conf, wezterm.lua
                         #   tmux.conf: width-responsive status-right (drops
                         #   cpu/memory/battery on narrow widths, clock always
-                        #   shown). After editing thresholds here, run
+                        #   shown). Menus and popups look like Neovim's floats.
+                        #   After editing thresholds here, run
                         #   regenerate-all.sh. See doc/usage/tools/tmux.md.
 tokyonight/storm/       # Each theme directory has:
   colors.json           #   Source of truth for all colors

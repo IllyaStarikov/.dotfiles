@@ -1,8 +1,13 @@
 #!/usr/bin/env zsh
-# Theme validation script - ensures all themes have required files and are readable
-# Validates theme completeness and symlink integrity for theme switcher, and the
-# contrast of text in Neovim and the terminals (needs nvim and jq)
-# JSON-driven: reads theme list from config/themes.json
+# validate-themes.sh - Check that every theme is complete and readable
+#
+# The themes are those of config/themes.json. Each one needs all of its files, with nothing
+# left to fill in, and valid colors. Text needs enough contrast in Neovim and the terminals,
+# which is only checked where nvim is installed.
+#
+# EXIT STATUS:
+#   0  every theme is valid
+#   1  a theme has a problem, or the themes could not be checked
 
 set -euo pipefail
 
@@ -11,46 +16,23 @@ SCRIPT_DIR="${0:A:h}"
 
 # Source color definitions from lib
 source "$SCRIPT_DIR/../lib/colors.zsh"
-THEMES_JSON="${SCRIPT_DIR}/../../config/themes.json"
+THEMES_JSON="${SCRIPT_DIR:h:h}/config/themes.json"
 
-# Core files that every theme must provide
-REQUIRED_FILES=(
+# The files of a theme: its colors, and what generate-theme.sh makes from them
+THEME_FILES=(
+  "colors.json"
   "alacritty.toml"
+  "kitty.conf"
   "tmux.conf"
   "starship.toml"
   "wezterm.lua"
   "colors.sh"
 )
 
-# Additional files that enhance theme functionality
-OPTIONAL_FILES=(
-  "vim.vim"
-  "kitty.conf"
-)
-
-# Check if jq is available
-has_jq() {
-  command -v jq &>/dev/null
-}
-
-# Get all theme names from JSON (family_variant format)
-get_all_themes_from_json() {
-  if ! has_jq; then
-    echo "tokyonight_day tokyonight_night tokyonight_moon tokyonight_storm"
-    return
-  fi
-
-  jq -r '.families | to_entries[] | .key as $family | .value.variants | keys[] | "\($family)_\(.)"' "$THEMES_JSON" 2>/dev/null | tr '\n' ' '
-}
-
-# Get family names from JSON
-get_families_from_json() {
-  if ! has_jq; then
-    echo "tokyonight"
-    return
-  fi
-
-  jq -r '.families | keys[]' "$THEMES_JSON" 2>/dev/null | tr '\n' ' '
+# Stop when the themes cannot be checked at all
+stop() {
+  echo -e "${RED}[ERROR]${NC} $1" >&2
+  exit 1
 }
 
 # Convert theme name (family_variant) to directory path (family/variant)
@@ -59,6 +41,44 @@ get_theme_path() {
   local family="${theme_name%%_*}"
   local variant="${theme_name#*_}"
   echo "$SCRIPT_DIR/$family/$variant"
+}
+
+# Print the names of the colors that the templates use. The other names in them are filled
+# in from themes.json.
+get_color_names() {
+  grep -ohE '\{\{[a-z_]+\}\}' "$SCRIPT_DIR"/templates/* | tr -d '{}' \
+    | grep -vxE 'mode|directory_style' | sort -u
+}
+
+# Print what is wrong with the files of a theme, one problem per line
+# Usage: find_problems <theme directory> <color name>...
+find_problems() {
+  local dir="$1" file content placeholder
+  shift
+
+  for file in "${THEME_FILES[@]}"; do
+    if [[ ! -f "$dir/$file" ]]; then
+      echo "$file is missing"
+      continue
+    fi
+    content="$(<"$dir/$file")"
+    if [[ -z "$content" ]]; then
+      echo "$file is empty"
+    elif [[ "$content" == *'{{'* ]]; then
+      placeholder="{{${content#*\{\{}"
+      echo "$file contains ${placeholder%%\}\}*}}}"
+    fi
+  done
+
+  for file in "$dir"/*(N:t); do
+    (( ${THEME_FILES[(Ie)$file]} )) || echo "$file is not a file of a theme"
+  done
+
+  [[ -s "$dir/colors.json" ]] || return 0
+  jq -r --args '. as $colors | $ARGS.positional[]
+    | select($colors[.] | type != "string" or (test("^#[0-9a-fA-F]{6}$") | not))
+    | "colors.json: \(.) is \($colors[.] | if . == null then "missing" else tojson end)"' \
+    "$@" <"$dir/colors.json" 2>/dev/null || echo "colors.json cannot be read"
 }
 
 # Measure the contrast of the given themes and print what is too faint. The
@@ -86,36 +106,32 @@ echo "Validating theme configurations..."
 echo "===================================="
 echo ""
 
-# Check JSON config
-if [[ -f "$THEMES_JSON" ]]; then
-  echo -e "${GREEN}[OK]${NC} themes.json found at $THEMES_JSON"
-  if has_jq; then
-    FAMILY_COUNT=$(jq '.families | length' "$THEMES_JSON" 2>/dev/null || echo "?")
-    THEME_COUNT=$(jq '[.families[].variants | length] | add' "$THEMES_JSON" 2>/dev/null || echo "?")
-    echo -e "     Families: ${CYAN}$FAMILY_COUNT${NC}, Total variants: ${CYAN}$THEME_COUNT${NC}"
-  fi
-else
-  echo -e "${RED}[ERROR]${NC} themes.json not found at $THEMES_JSON"
-fi
+command -v jq &>/dev/null || stop "jq is required to check the themes"
+[[ -f "$THEMES_JSON" ]] || stop "themes.json not found at $THEMES_JSON"
+
+# Theme names in family_variant format
+names="$(jq -r '.families | to_entries[] | .key as $family | .value.variants | keys[]
+  | "\($family)_\(.)"' "$THEMES_JSON")" || stop "cannot read $THEMES_JSON"
+[[ -n "$names" ]] || stop "no themes in $THEMES_JSON"
+EXPECTED_THEMES=("${(f)names}")
+names="$(get_color_names)" || stop "no colors in $SCRIPT_DIR/templates"
+COLOR_NAMES=("${(f)names}")
+
+echo -e "${GREEN}[OK]${NC} themes.json found at $THEMES_JSON"
+echo -e "     Families: ${CYAN}${#${(u)EXPECTED_THEMES[@]%%_*}}${NC}," \
+  "Total variants: ${CYAN}${#EXPECTED_THEMES}${NC}"
 echo ""
 
 # Counters for validation summary statistics
-TOTAL_THEMES=0
-VALID_THEMES=0
 INVALID_THEMES=0
 MISSING_THEMES=0
-COMPLETE_THEMES=()
-
-# Get expected themes from JSON
-EXPECTED_THEMES=($(get_all_themes_from_json))
+VALID_THEMES=()
 
 echo "Checking theme directories..."
 echo "-----------------------------"
 
-# Process each expected theme from JSON
 for theme_name in "${EXPECTED_THEMES[@]}"; do
   theme_dir="$(get_theme_path "$theme_name")"
-  TOTAL_THEMES=$((TOTAL_THEMES + 1))
 
   if [[ ! -d "$theme_dir" ]]; then
     echo -e "${RED}[MISSING]${NC} $theme_name - directory not found"
@@ -123,74 +139,26 @@ for theme_name in "${EXPECTED_THEMES[@]}"; do
     continue
   fi
 
-  THEME_VALID=true
-  MISSING_FILES=()
-
-  # Verify all required configuration files exist
-  for file in "${REQUIRED_FILES[@]}"; do
-    if [[ ! -f "$theme_dir/$file" ]]; then
-      THEME_VALID=false
-      MISSING_FILES+=("$file")
-    fi
-  done
-
-  # Display results
-  if [[ "$THEME_VALID" == true ]]; then
+  problems="$(find_problems "$theme_dir" "${COLOR_NAMES[@]}")"
+  if [[ -z "$problems" ]]; then
     echo -e "${GREEN}[OK]${NC} $theme_name"
-    VALID_THEMES=$((VALID_THEMES + 1))
-    COMPLETE_THEMES+=("$theme_name")
-
-    # Report presence of optional enhancements
-    for file in "${OPTIONAL_FILES[@]}"; do
-      if [[ -f "$theme_dir/$file" ]]; then
-        echo -e "     ${GREEN}+${NC} Has optional $file"
-      fi
-    done
+    VALID_THEMES+=("$theme_name")
   else
     echo -e "${RED}[INVALID]${NC} $theme_name"
     INVALID_THEMES=$((INVALID_THEMES + 1))
-
-    echo -e "     ${RED}Missing files:${NC}"
-    for file in "${MISSING_FILES[@]}"; do
-      echo -e "       ${RED}- $file${NC}"
-    done
+    print -r -- "${RED}       - ${problems//$'\n'/$'\n'       - }${NC}"
   fi
 done
 
-# Check for orphaned directories (not in JSON)
+# Without an entry in themes.json, a theme is in no list and has no light or dark mode
 echo ""
 echo "Checking for orphaned theme directories..."
 echo "-------------------------------------------"
 ORPHANED=0
-# Check family/variant structure
-for family_dir in "$SCRIPT_DIR"/*/; do
-  if [[ -d "$family_dir" ]]; then
-    family=$(basename "$family_dir")
-    # Skip non-family items
-    [[ "$family" == *.sh ]] && continue
-    [[ "$family" == *.md ]] && continue
-    [[ "$family" == "templates" ]] && continue
-
-    for variant_dir in "$family_dir"/*/; do
-      if [[ -d "$variant_dir" ]]; then
-        variant=$(basename "$variant_dir")
-        theme_name="${family}_${variant}"
-
-        # Check if this theme is in expected list
-        is_expected=false
-        for expected in "${EXPECTED_THEMES[@]}"; do
-          if [[ "$theme_name" == "$expected" ]]; then
-            is_expected=true
-            break
-          fi
-        done
-
-        if [[ "$is_expected" == false ]]; then
-          echo -e "${YELLOW}[ORPHAN]${NC} $family/$variant - not in themes.json"
-          ORPHANED=$((ORPHANED + 1))
-        fi
-      fi
-    done
+for theme_dir in "$SCRIPT_DIR"/*/*(N/); do
+  if (( ! ${EXPECTED_THEMES[(Ie)${theme_dir:h:t}_${theme_dir:t}]} )); then
+    echo -e "${RED}[ORPHAN]${NC} ${theme_dir:h:t}/${theme_dir:t} - not in themes.json"
+    ORPHANED=$((ORPHANED + 1))
   fi
 done
 
@@ -202,36 +170,32 @@ echo ""
 echo "Checking the contrast of text..."
 echo "--------------------------------"
 UNREADABLE=false
-if ! has_jq; then
-  echo -e "${YELLOW}[WARN]${NC} Contrast not checked: jq is not installed"
-elif ! command -v nvim &>/dev/null; then
+if ! command -v nvim &>/dev/null; then
   echo -e "${YELLOW}[WARN]${NC} Contrast not checked: nvim is not installed"
-elif check_contrast "${COMPLETE_THEMES[@]}"; then
+elif check_contrast "${VALID_THEMES[@]}"; then
   echo -e "${GREEN}[OK]${NC} All text is readable"
 else
   echo -e "${RED}[ERROR]${NC} The themes above have text that is hard to read"
   UNREADABLE=true
 fi
 
+# Print a line of the summary, in red when it counts problems
+# Usage: summary_line <label> <number of problems>
+summary_line() {
+  local color="$GREEN"
+  [[ $2 -eq 0 ]] || color="$RED"
+  echo -e "  $1 ${color}$2${NC}"
+}
+
 # Display validation summary
 echo ""
 echo "===================================="
 echo "Summary:"
-echo "  Total themes in JSON: $TOTAL_THEMES"
-echo -e "  Valid themes:         ${GREEN}$VALID_THEMES${NC}"
-if [[ $INVALID_THEMES -gt 0 ]]; then
-  echo -e "  Invalid themes:       ${RED}$INVALID_THEMES${NC}"
-else
-  echo -e "  Invalid themes:       ${GREEN}0${NC}"
-fi
-if [[ $MISSING_THEMES -gt 0 ]]; then
-  echo -e "  Missing directories:  ${YELLOW}$MISSING_THEMES${NC}"
-else
-  echo -e "  Missing directories:  ${GREEN}0${NC}"
-fi
-if [[ $ORPHANED -gt 0 ]]; then
-  echo -e "  Orphaned directories: ${YELLOW}$ORPHANED${NC}"
-fi
+echo "  Total themes in JSON: ${#EXPECTED_THEMES}"
+echo -e "  Valid themes:         ${GREEN}${#VALID_THEMES}${NC}"
+summary_line "Invalid themes:      " "$INVALID_THEMES"
+summary_line "Missing directories: " "$MISSING_THEMES"
+summary_line "Orphaned directories:" "$ORPHANED"
 
 # Verify active theme config files are in place
 echo ""
@@ -249,12 +213,9 @@ else
 fi
 
 # Exit with status code indicating validation results
-if [[ $INVALID_THEMES -gt 0 || $MISSING_THEMES -gt 0 || "$UNREADABLE" == true ]]; then
-  echo ""
+echo ""
+if (( INVALID_THEMES || MISSING_THEMES || ORPHANED )) || [[ "$UNREADABLE" == true ]]; then
   echo -e "${RED}Validation failed. Some themes need attention.${NC}"
   exit 1
-else
-  echo ""
-  echo -e "${GREEN}All themes validated successfully!${NC}"
-  exit 0
 fi
+echo -e "${GREEN}All themes validated successfully!${NC}"

@@ -922,11 +922,12 @@ if [[ "${1:-}" == "--local" ]]; then
     if [[ ! -f "$theme_file" ]]; then
       return 1
     fi
-    # Strip -g flag to make settings session-local, remove comments/empty lines
+    # Without -g the settings are for this session only. The path in @dotfiles, set with -goq,
+    # is not part of the look: a value for this session would hide the one of tmux.conf.
     local tmp_file
     tmp_file=$(mktemp)
     {
-      sed -e 's/^set -g /set /g' -e 's/^setw -g /setw /g' \
+      sed -e 's/^set -g /set /' -e 's/^setw -g /setw /' -e 's/^setw -gq /setw -q /' \
           -e '/^#/d' -e '/^$/d' "$theme_file" > "$tmp_file"
       tmux source-file "$tmp_file" 2>/dev/null || true
       tmux refresh-client -S 2>/dev/null || true

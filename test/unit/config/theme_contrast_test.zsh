@@ -93,13 +93,19 @@ test_unreadable_terminal_colors_are_rejected() {
   copy_theme_tree
   local dir="$THEME_COPY/tokyonight/night"
   print -r -- 'inactive_tab_foreground #414868' >>"$dir/kitty.conf"
-  print -r -- 'set -g mode-style "fg=#414868,bg=#3b4261"' >>"$dir/tmux.conf"
+  print -r -- 'set -g mode-style "fg=#414868,bg=#3b4261"
+setw -gq menu-style "fg=#414868,bg=#3b4261"
+setw -gq popup-border-style "fg=#414868,bg=#3b4261"' >>"$dir/tmux.conf"
   rm "$dir/wezterm.lua"
   print -r -- 'return { colors = { tab_bar = { inactive_tab = {} } } }' >"$dir/wezterm.lua"
   validate_copy
   assert_equals "$STATUS" 1
   assert_contains "$REPLY" "tokyonight_night: kitty inactive_tab has contrast"
-  assert_contains "$REPLY" "tokyonight_night: tmux mode-style has contrast"
+  local option
+  for option in mode-style menu-style popup-border-style; do
+    assert_contains "$REPLY" "tokyonight_night: tmux $option has contrast"
+  done
+  assert_not_contains "$REPLY" "tokyonight_night: tmux popup-style"
   assert_contains "$REPLY" "tokyonight_night: wezterm inactive_tab has no text color"
 }
 
@@ -136,7 +142,7 @@ test_validator_works_without_neovim() {
   copy_theme_tree
   local tool
   mkdir -p "$WORK/no-nvim"
-  for tool in zsh jq tr basename dirname; do
+  for tool in zsh jq grep sort tr basename dirname; do
     ln -sf "$(command -v "$tool")" "$WORK/no-nvim/$tool"
   done
   STATUS=0

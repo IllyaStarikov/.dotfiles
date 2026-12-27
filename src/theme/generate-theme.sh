@@ -48,14 +48,26 @@ build_substitutions() {
     | to_entries[] | "s|{{\(.key)}}|\(.value)|g"' "$1"
 }
 
-# Print a template with its {{variables}} replaced
+# Print a template with its {{variables}} replaced. Prints nothing and returns 1 when the
+# result is empty or still has {{variables}} in it.
 # Usage: generate_from_template <template> <substitutions>
 generate_from_template() {
+  local rendered
   if [[ ! -f "$1" ]]; then
     echo "Error: Template not found: $1" >&2
     return 1
   fi
-  sed "$2" "$1"
+  rendered="$(sed "$2" "$1")" || return 1
+  if [[ -z "$rendered" ]]; then
+    echo "Error: nothing was generated from $1" >&2
+    return 1
+  fi
+  if [[ "$rendered" == *'{{'* ]]; then
+    echo "Error: no value for these placeholders in $1:" >&2
+    print -r -- "$rendered" | grep -o '{{[^}]*}}' | sort -u >&2
+    return 1
+  fi
+  print -r -- "$rendered"
 }
 
 # Render a template into a file: render_to <dest> <generate_from_template args>
@@ -69,27 +81,11 @@ render_to() {
 
   # No always block here: under errexit a failing return leaves the script
   # without running it.
-  if generate_from_template "$@" > "$tmp" && check_render "$tmp" "$1" \
-    && mv -f "$tmp" "$dest"; then
+  if generate_from_template "$@" > "$tmp" && mv -f "$tmp" "$dest"; then
     return 0
   fi
   rm -f "$tmp"
   return 1
-}
-
-# Reject output that is empty or still has {{variables}} in it.
-check_render() {
-  local file="$1" template="$2"
-
-  if [[ ! -s "$file" ]]; then
-    echo "Error: nothing was generated from $template" >&2
-    return 1
-  fi
-  if grep -q '{{' "$file"; then
-    echo "Error: no value for these placeholders in $template:" >&2
-    grep -o '{{[^}]*}}' "$file" | sort -u >&2
-    return 1
-  fi
 }
 
 # Main function

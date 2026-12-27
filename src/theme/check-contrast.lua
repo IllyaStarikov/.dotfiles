@@ -81,6 +81,20 @@ local BACKGROUNDS = {
   { 1.13, "TelescopeSelection", "TelescopeNormal" },
 }
 
+-- { minimum, option } of tmux, whose value starts with fg=...,bg=...
+local TMUX_STYLES = {
+  -- Copy mode and the choose-tree list take their selection from mode-style.
+  { 2.9, "mode-style" },
+  { 2.9, "message-style" },
+  { 2.9, "message-command-style" },
+  { 2.9, "window-status-current-style" },
+  { 3.5, "menu-style" },
+  { 2.9, "menu-selected-style" },
+  { 2.2, "menu-border-style" },
+  { 3.5, "popup-style" },
+  { 2.2, "popup-border-style" },
+}
+
 -- These light palettes have weak accents of their own. The values are what they
 -- reach today: a theme may stay below the minimum, but not get worse.
 local EXCEPTIONS = {
@@ -96,6 +110,8 @@ local EXCEPTIONS = {
     MatchParen = 2.18,
     Search = 2.18,
     CurSearch = 2.72,
+    ["window-status-current-style"] = 2.72,
+    ["menu-selected-style"] = 2.72,
   },
   catppuccin_latte = {
     Keyword = 2.34,
@@ -169,6 +185,12 @@ local function check(theme, name, text, background, minimum)
   end
 end
 
+-- The minimum for a theme. The listed values are rounded.
+local function minimum_for(theme, name, minimum)
+  local reached = (EXCEPTIONS[theme] or {})[name]
+  return reached and reached - 0.005 or minimum
+end
+
 local function highlight_color(group, key)
   local color = vim.api.nvim_get_hl(0, { name = group, link = false })[key]
   return color and ("#%06x"):format(color)
@@ -179,11 +201,9 @@ local function check_colorscheme(theme, file)
     problem(theme, "the Neovim colorscheme does not load")
     return
   end
-  local reached = EXCEPTIONS[theme] or {}
   for _, rule in ipairs(GROUPS) do
     local minimum, text, background = unpack(rule)
-    -- The listed values are rounded.
-    minimum = reached[text] and reached[text] - 0.005 or minimum
+    minimum = minimum_for(theme, text, minimum)
     local name = text == background and text or (text .. " on " .. background)
     check(theme, name, highlight_color(text, "fg"), highlight_color(background, "bg"), minimum)
   end
@@ -231,17 +251,17 @@ local function check_terminals(theme, dir)
   check(theme, "wezterm inactive_tab", tab.fg_color, tab.bg_color, 3.0)
   check(theme, "wezterm selection", colors.selection_fg, colors.selection_bg, 2.9)
 
-  -- Copy mode and the choose-tree list take their selection from mode-style.
   local tmux = {}
   for _, line in ipairs(read_lines(dir .. "/tmux.conf")) do
-    local option, fg, bg = line:match('^set %-g (%S+) "fg=(#%x+),bg=(#%x+)"$')
+    local option, fg, bg = line:match('^setw? %-gq? (%S+) "fg=(#%x+),bg=(#%x+)[,"]')
     if option then
       tmux[option] = { fg, bg }
     end
   end
-  for _, option in ipairs({ "mode-style", "message-style", "message-command-style" }) do
+  for _, rule in ipairs(TMUX_STYLES) do
+    local minimum, option = unpack(rule)
     local pair = tmux[option] or {}
-    check(theme, "tmux " .. option, pair[1], pair[2], 2.9)
+    check(theme, "tmux " .. option, pair[1], pair[2], minimum_for(theme, option, minimum))
   end
 end
 

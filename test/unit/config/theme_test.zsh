@@ -257,7 +257,8 @@ test_tmux_only() {
     PATH="$TEST_TMP_DIR/tmux:$PATH" switch_theme --local --tmux ${=name}
     assert_equals "$STATUS" 0 "--local --tmux $name: $REPLY"
     assert_contains "$(<"$TMUX_LOG")" "set status-style" "--local --tmux $name"
-    assert_not_contains "$(<"$TMUX_LOG")" "set -g" "--local --tmux $name"
+    assert_equals "$(grep -E '^setw? -[a-z]*g' "$TMUX_LOG")" 'set -goq @dotfiles "~/.dotfiles"' \
+      "--local --tmux $name: options of the server"
     : >"$TMUX_LOG"
   done
   assert_equals "$(config_state)" "$before" "The saved theme must not change"
@@ -515,23 +516,12 @@ test_help_and_list() {
   assert_not_contains "$REPLY" "tokyonight"
 }
 
+# theme_validator_test.zsh covers what it rejects.
 test_validator_accepts_the_committed_themes() {
   local output rc=0
   output="$("$DOTFILES_DIR/src/theme/validate-themes.sh" 2>&1)" || rc=$?
   assert_equals "$rc" 0 "$output"
   assert_contains "$output" "No orphaned directories"
-}
-
-test_validator_reports_a_missing_file() {
-  local copy="$TEST_TMP_DIR/copy" output rc=0
-  mkdir -p "$copy/src" "$copy/config"
-  cp -R "$DOTFILES_DIR/src/theme" "$DOTFILES_DIR/src/lib" "$copy/src/"
-  cp "$DOTFILES_DIR/config/themes.json" "$copy/config/"
-  rm "$copy/src/theme/nord/default/tmux.conf"
-  output="$("$copy/src/theme/validate-themes.sh" 2>&1)" || rc=$?
-  assert_equals "$rc" 1
-  assert_contains "$output" "nord_default"
-  assert_contains "$output" "- tmux.conf"
 }
 
 # tmux only accepts lowercase hex colors in every place the theme uses them.

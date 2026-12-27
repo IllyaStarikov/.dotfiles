@@ -53,6 +53,29 @@ test_running_tmux_server_is_reloaded() {
   done
 }
 
+# --local --tmux is for one session: the options of the server, which the other sessions use,
+# stay as they are. So does the path that tmux.conf has set for the scripts of the status bar.
+test_local_tmux_theme_changes_one_session() {
+  command -v tmux >/dev/null 2>&1 || { skip "tmux is not installed"; return; }
+  local -x TMUX_TMPDIR="$TMUX_SANDBOX"
+  local dark="$DOTFILES_DIR/src/theme/github/dark/colors.json" before style
+  sandbox_tmux -f /dev/null new-session -d -s local || { fail "tmux did not start"; return; }
+  sandbox_tmux source-file "$DOTFILES_DIR/src/theme/catppuccin/latte/tmux.conf"
+  sandbox_tmux set-option -g @dotfiles /elsewhere/dotfiles
+  before="$(sandbox_tmux show-options -g; sandbox_tmux show-options -gw)"
+  local -x TMUX="$(sandbox_tmux display-message -p -t local \
+    '#{socket_path},#{pid},#{s/.//:session_id}')"
+  switch_theme --local --tmux github_dark
+  assert_equals "$STATUS" 0 "$REPLY"
+  assert_empty "$(diff <(print -r -- "$before") \
+    <(sandbox_tmux show-options -g; sandbox_tmux show-options -gw))" "Options of the server"
+  style="bg=$(jq -r '.bg | ascii_downcase' "$dark")"
+  assert_contains "$(sandbox_tmux show-options -t local -v status-style)" "$style" "Session"
+  assert_contains "$(sandbox_tmux show-options -t local -wv window-status-current-style)" \
+    "$style" "Window"
+  assert_equals "$(sandbox_tmux display-message -p -t local '#{@dotfiles}')" /elsewhere/dotfiles
+}
+
 # Every file that a switch writes, and all of them have to differ between themes.
 test_switch_replaces_every_file() {
   switch_theme tokyonight_storm
