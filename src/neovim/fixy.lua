@@ -42,7 +42,9 @@ local function read_file(path)
 end
 
 -- Load the file from disk into an unmodified buffer with `command`. That is one undoable change
--- and keeps marks; every window that shows the buffer keeps its cursor and scroll position.
+-- and keeps marks. Neovim keeps the line of the cursor by itself, but :edit! can scroll the current
+-- window, and both commands forget the column that j and k aim for, such as the end of the line
+-- after $. So save the view of every window that shows the buffer.
 local function reload(bufnr, command)
   local views = {}
   for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do

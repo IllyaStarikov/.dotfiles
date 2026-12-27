@@ -9,33 +9,13 @@
 
 source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
+source "$TEST_DIR/lib/nvim_probe.zsh"
 
-if ! command -v nvim >/dev/null 2>&1; then
-  print "SKIP: nvim is not installed"
-  exit 77
-fi
-
-# Find the installed plugins before HOME moves into the sandbox.
-export PLUGIN_ROOT=""
-for candidate in \
-  "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy" \
-  "${REAL_HOME:-$HOME}/.local/share/nvim/lazy"; do
-  if [[ -d "$candidate/nvim-lspconfig/lsp" ]]; then
-    PLUGIN_ROOT="$candidate"
-    break
-  fi
-done
-if [[ -z "$PLUGIN_ROOT" ]]; then
-  print "SKIP: nvim-lspconfig is not installed"
-  exit 77
-fi
+nvim_embed_setup nvim-lspconfig snacks.nvim || exit 77
+export PLUGIN_ROOT="$NVIM_TEST_DATA/lazy"
 
 SANDBOX="$(mktemp -d "${TEST_TMP_DIR:A}/nvim_lsp.XXXXXX")" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-export HOME="$SANDBOX/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
-export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
-mkdir -p "$HOME"
 
 cat >"$SANDBOX/harness.lua" <<'LUA'
 vim.g.dotfiles = vim.env.CASE_DIR -- a case can put a private override here
@@ -183,19 +163,6 @@ local ok, result = pcall(dofile, vim.env.CASE_DIR .. "/case.lua")
 vim.fn.writefile({ (ok and "" or "error: ") .. tostring(result) }, vim.env.CASE_DIR .. "/result")
 vim.cmd("qa!")
 LUA
-
-# Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
-# PROBE_LIMIT is the time in seconds that Neovim gets, 20 without it. A case with a real server
-# sets one that is longer than all its waits, so that it can still say what it was waiting for.
-probe() {
-  local case_dir limit="${PROBE_LIMIT:-20}"
-  case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
-  cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout "$limit" nvim --clean --headless -i NONE \
-    -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
-  (( $? == 124 )) && print "Neovim was stopped after $limit seconds" >>"$case_dir/output"
-  REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
-}
 
 # plugins.lua loads Mason after startup, where it does not hold up the first screen.
 test_setup_does_not_load_mason() {
@@ -388,17 +355,10 @@ LUA
 # Snacks.words asks for the references of the word under the cursor. A second source would double
 # the requests, and one that clears on every move would make the highlights flicker.
 test_references_are_requested_once_and_stay_while_the_cursor_is_on_the_word() {
-  if [[ ! -d "$PLUGIN_ROOT/snacks.nvim" ]]; then
-    skip "snacks.nvim is not installed"
-    return 0
-  fi
   # The cursor events need the main loop and a UI, which the probe does not have. CursorHold comes
   # later than the pause that Snacks.words waits for, so once it fires both have had their turn.
   local out
-  out="$(
-    unset NVIM NVIM_APPNAME
-    export NVIM_TEST_DATA="${PLUGIN_ROOT:h}" TEST_TMP_DIR="$SANDBOX"
-    nvim_embed_run <<'LUA'
+  out="$(nvim_embed_run <<'LUA'
 local child = embed.start({ "nvim-lspconfig", "snacks.nvim" })
 child.lua([[
   vim.o.updatetime = 500
@@ -769,7 +729,7 @@ LUA
 
 # ShellCheck does not support zsh and reports SC1071 for its shebang.
 test_shellcheck_reports_on_bash_but_not_on_the_zsh_shebang() {
-  local mason_bin="${PLUGIN_ROOT:h}/mason/bin"
+  local mason_bin="$NVIM_TEST_DATA/mason/bin"
   if ! PATH="$PATH:$mason_bin" command -v bash-language-server >/dev/null \
     || ! PATH="$PATH:$mason_bin" command -v shellcheck >/dev/null; then
     skip "bash-language-server or shellcheck is not installed"
@@ -804,7 +764,7 @@ LUA
 
 # A TOML server for the two cases below: the real one, found on PATH or where Mason installs it.
 require_taplo() {
-  if ! command -v taplo >/dev/null && [[ ! -x "${PLUGIN_ROOT:h}/mason/bin/taplo" ]]; then
+  if ! command -v taplo >/dev/null && [[ ! -x "$NVIM_TEST_DATA/mason/bin/taplo" ]]; then
     skip "taplo is not installed"
     return 1
   fi
@@ -814,10 +774,11 @@ require_taplo() {
 # lists its diagnostics.
 #
 # When it starts, before it has any settings, taplo downloads a catalog of schemas and answers
-# nothing until that has ended. The proxy is a closed port, so the download fails at once.
+# nothing until that has ended. The proxy is a closed port, so the download fails at once and
+# nothing leaves this machine. ALL_PROXY counts more than HTTPS_PROXY for taplo 0.10.0.
 probe_taplo() {
-  PATH="$PATH:${PLUGIN_ROOT:h}/mason/bin" PREPARE="$1" PROBE_LIMIT=45 \
-    https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 probe <<'LUA'
+  PATH="$PATH:$NVIM_TEST_DATA/mason/bin" PREPARE="$1" PROBE_LIMIT=45 \
+    HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 probe <<'LUA'
 -- taplo checks the syntax, the keys and the schema of a file. It publishes the result of each
 -- check, and stops at the first one that finds something.
 local published, found = 0, false
@@ -844,11 +805,21 @@ return table.concat(result, ", ")
 LUA
 }
 
-# taplo calls every file excluded that is not below the root it was given.
+# Without a root, taplo calls every file excluded until it is sent settings.
 test_a_toml_file_outside_a_repository_has_no_diagnostics() {
   require_taplo || return 0
   probe_taplo 'write("a.toml", { "a = 1" }) return "a.toml", false'
   assert_equals "$REPLY" ""
+}
+
+test_toml_files_outside_a_repository_share_one_server() {
+  probe <<'LUA'
+write("one/a.toml")
+write("two/b.toml")
+local first, second = open("one/a.toml", "taplo"), open("two/b.toml", "taplo")
+return first.id == second.id and "shared" or ("%s, %s"):format(first.root_dir, second.root_dir)
+LUA
+  assert_equals "$REPLY" "shared"
 }
 
 # taplo reports nothing about a file while it downloads a catalog, which can take 10 seconds.

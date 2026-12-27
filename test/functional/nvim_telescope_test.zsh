@@ -6,40 +6,21 @@
 # directory. Neovim's own directory is a different one, as with the pickers that search elsewhere.
 
 source "${0:A:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_embed.zsh"
+source "$TEST_DIR/lib/nvim_probe.zsh"
 
-for tool in nvim rg; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    print "SKIP: $tool is not installed"
-    exit 77
-  fi
-done
-
-# Find the installed plugins before HOME moves into the sandbox.
-export PLUGIN_ROOT=""
-for candidate in \
-  "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy" \
-  "${REAL_HOME:-$HOME}/.local/share/nvim/lazy"; do
-  if [[ -d "$candidate/telescope.nvim" && -d "$candidate/plenary.nvim" ]]; then
-    PLUGIN_ROOT="$candidate"
-    break
-  fi
-done
-if [[ -z "$PLUGIN_ROOT" ]]; then
-  print "SKIP: telescope.nvim is not installed"
-  exit 77
-fi
+command -v rg >/dev/null || skip_file "rg is not installed"
+nvim_embed_setup telescope.nvim plenary.nvim || exit 77
+export PLUGIN_ROOT="$NVIM_TEST_DATA/lazy"
 
 SANDBOX="$(mktemp -d "${TEST_TMP_DIR:A}/nvim_telescope.XXXXXX")" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-export HOME="$SANDBOX/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
-export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
 export RIPGREP_CONFIG_PATH="$SANDBOX/ripgreprc"
 print -l -- "--hidden" "--context=2" >"$RIPGREP_CONFIG_PATH"
 
 # Two files with one match each, on line 3 from column 7.
 export PROJECT="$SANDBOX/project"
-mkdir -p "$HOME" "$PROJECT/sub"
+mkdir -p "$PROJECT/sub"
 print -l "one" "two" "alpha needle" "four" "five" >"$PROJECT/one.txt"
 cp "$PROJECT/one.txt" "$PROJECT/sub/two.txt"
 
@@ -108,16 +89,6 @@ local ok, result = pcall(dofile, vim.env.CASE_DIR .. "/case.lua")
 vim.fn.writefile({ (ok and "" or "error: ") .. tostring(result) }, vim.env.CASE_DIR .. "/result")
 vim.cmd("qa!")
 LUA
-
-# Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
-probe() {
-  local case_dir
-  case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
-  cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE \
-    -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
-  REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
-}
 
 # Without a ripgreprc, because that can turn --hidden on for every search.
 test_a_search_for_hidden_files_does_not_change_the_next_one() {

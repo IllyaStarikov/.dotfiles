@@ -5,6 +5,7 @@
 # fixy script. It needs no plugins and no network.
 
 source "${0:A:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_probe.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then
   print "SKIP: nvim is not installed"
@@ -79,6 +80,13 @@ function undo()
   return text()
 end
 
+-- The cursor and scroll position of every window, and the column that j and k aim for
+function views()
+  return vim.tbl_map(function(win)
+    return vim.api.nvim_win_call(win, vim.fn.winsaveview)
+  end, vim.api.nvim_tabpage_list_wins(0))
+end
+
 function jobs_started()
   return #vim.fn.readfile(vim.env.STUB_LOG)
 end
@@ -145,16 +153,6 @@ vim.api.nvim_create_autocmd("VimEnter", {
 })
 LUA
 
-# Run the Lua chunk on stdin in a fresh Neovim. $REPLY is what it returns, or its error.
-probe() {
-  local case_dir
-  case_dir="$(mktemp -d "$SANDBOX/case.XXXXXX")" || return 1
-  cat >"$case_dir/case.lua"
-  CASE_DIR="$case_dir" timeout 20 nvim --clean --headless -i NONE \
-    -c "luafile $SANDBOX/harness.lua" >"$case_dir/output" 2>&1 </dev/null
-  REPLY="$(cat "$case_dir/result" 2>/dev/null || cat "$case_dir/output")"
-}
-
 test_unsaved_edit_is_saved_and_formatted() {
   probe <<'LUA'
 edit("f", { "a=1" })
@@ -206,25 +204,25 @@ vim.cmd("split")
 vim.api.nvim_win_set_cursor(0, { 150, 1 })
 vim.cmd("wincmd p")
 vim.api.nvim_win_set_cursor(0, { 60, 1 })
+vim.cmd("normal! zb$")
 vim.api.nvim_buf_set_mark(0, "m", 42, 1, {})
+local before = views()
 local during = {}
 format_in_steps(function()
   vim.cmd("checktime")
   table.insert(during, vim.fn.getline(1))
 end)
-local other = vim.fn.line(".", vim.fn.win_getid(vim.fn.winnr("#")))
-return ("during: %s, after: %s, lines=%d,%d mark=%d modified=%s, undone: %s"):format(
+return ("during: %s, after: %s, same views=%s mark=%d modified=%s, undone: %s"):format(
   table.concat(during, " "),
   vim.fn.getline(1),
-  vim.fn.line("."),
-  other,
+  vim.deep_equal(views(), before),
   vim.api.nvim_buf_get_mark(0, "m")[1],
   vim.bo.modified,
   vim.split(undo(), "|")[1]
 )
 LUA
   assert_equals "$REPLY" \
-    "during: a=1 a=1, after: a = 1;, lines=60,150 mark=42 modified=false, undone: a=1"
+    "during: a=1 a=1, after: a = 1;, same views=true mark=42 modified=false, undone: a=1"
 }
 
 # There is nothing to load then, and the buffer has the only copy.
@@ -335,18 +333,16 @@ vim.cmd("split")
 vim.api.nvim_win_set_cursor(0, { 150, 1 })
 vim.cmd("wincmd p")
 vim.api.nvim_win_set_cursor(0, { 60, 1 })
+vim.cmd("normal! $")
 vim.api.nvim_buf_set_mark(0, "m", 42, 1, {})
+local before = views()
 fixy.format_buffer()
 wait_idle()
-local rows = {}
-for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-  table.insert(rows, vim.api.nvim_win_get_cursor(win)[1])
-end
-table.sort(rows)
 local mark = vim.api.nvim_buf_get_mark(0, "m")[1]
-return ("%s mark=%d %s"):format(table.concat(rows, ","), mark, vim.fn.getline(1))
+local same = vim.deep_equal(views(), before)
+return ("same views=%s mark=%d %s"):format(same, mark, vim.fn.getline(1))
 LUA
-  assert_equals "$REPLY" "60,150 mark=42 a = 1"
+  assert_equals "$REPLY" "same views=true mark=42 a = 1"
 }
 
 test_format_ends_in_a_buffer_that_is_no_longer_current() {

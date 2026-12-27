@@ -537,13 +537,8 @@ local function setup_lsp()
       }
     end)(),
     taplo = {
-      -- Without a root taplo reports every file as excluded, so a file outside a repository gets
-      -- its own directory.
-      root_dir = function(bufnr, on_dir)
-        local name = vim.api.nvim_buf_get_name(bufnr)
-        local root = vim.fs.root(bufnr, { ".taplo.toml", "taplo.toml", ".git" })
-        on_dir(root or (name ~= "" and vim.fs.dirname(name) or nil))
-      end,
+      -- Without a root, as for a file outside a repository, taplo calls every file excluded until
+      -- it is sent settings.
       settings = {
         evenBetterToml = {
           schema = {

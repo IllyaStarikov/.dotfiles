@@ -5,36 +5,16 @@
 # repository.
 
 source "${0:A:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_embed.zsh"
 
-for tool in nvim git; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    print "SKIP: $tool is not installed"
-    exit 77
-  fi
-done
-
-# Find the installed plugins before HOME moves into the sandbox.
-export PLUGIN_ROOT=""
-for candidate in \
-  "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy" \
-  "${REAL_HOME:-$HOME}/.local/share/nvim/lazy"; do
-  if [[ -d "$candidate/gitsigns.nvim" ]]; then
-    PLUGIN_ROOT="$candidate"
-    break
-  fi
-done
-if [[ -z "$PLUGIN_ROOT" ]]; then
-  print "SKIP: gitsigns.nvim is not installed"
-  exit 77
-fi
+command -v git >/dev/null || skip_file "git is not installed"
+nvim_embed_setup gitsigns.nvim || exit 77
+export PLUGIN_ROOT="$NVIM_TEST_DATA/lazy"
 
 SANDBOX="$(mktemp -d "${TEST_TMP_DIR:A}/nvim_gitsigns.XXXXXX")" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-export HOME="$SANDBOX/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
-export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-mkdir -p "$HOME" "$SANDBOX/repo"
+mkdir -p "$SANDBOX/repo"
 
 # $1 is the message; the file is committed as it is.
 commit_file() {
