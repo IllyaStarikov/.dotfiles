@@ -27,6 +27,14 @@ test_zshenv_keeps_the_inherited_path_order() {
   assert_equals "$(sandbox_zsh -c 'print -r -- $PATH')" "$SANDBOX_PATH"
 }
 
+# PATH=/usr/bin:$PATH <script> is how to run a script with the git of the system.
+test_zshenv_keeps_one_system_directory_in_front() {
+  [[ -d "$BREW_BIN" ]] || { skip "no $BREW_BIN on this machine"; return; }
+  new_sandbox path_system_first
+  local SANDBOX_PATH="/usr/bin:$BREW_BIN:/usr/local/bin:/bin:/usr/sbin:/sbin"
+  assert_equals "$(sandbox_zsh -c 'print -r -- $PATH')" "$SANDBOX_PATH"
+}
+
 test_zshenv_puts_personal_directories_before_system_ones() {
   new_sandbox path_bare
   mkdir -p "$SANDBOX/bin" "$SANDBOX/.local/bin"
@@ -78,7 +86,7 @@ test_scripts_of_a_login_shell_find_our_directories_first() {
   local SANDBOX_PATH="$SYSTEM_PATH" directory
   local script="zsh -c ${(qq):-print -r -- \"RESULT \$PATH\"}"
   local -a lines entries
-  lines=("${(@f)$(sandbox_zsh -lc "$script; path=(/custom/first \$path); $script")}")
+  lines=("${(@f)$(sandbox_zsh -lc "$script; path=(/usr/local/go/bin \$path); $script")}")
   lines=("${(@)${(@M)lines:#RESULT *}#RESULT }")
 
   assert_equals "${#lines}" 2 || return
@@ -90,7 +98,7 @@ test_scripts_of_a_login_shell_find_our_directories_first() {
       "/usr/bin comes before $directory"
   done
   # What the login shell itself puts in front, such as a stand-in for a tool, stays there.
-  assert_equals "${lines[2]}" "/custom/first:${lines[1]}"
+  assert_equals "${lines[2]}" "/usr/local/go/bin:${lines[1]}"
 }
 
 test_go_tools_are_found_after_all_others() {

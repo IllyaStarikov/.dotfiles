@@ -37,6 +37,19 @@ test_sourcing_prints_no_errors() {
   assert_empty "$(<"$SANDBOX/stderr")"
 }
 
+# Installers run commands such as `echo ... >>~/.zshrc`.
+test_a_line_that_is_appended_runs() {
+  new_sandbox zshrc_appended
+  local file
+  for file in zshenv zshrc; do
+    rm "$SANDBOX/.$file"
+    cp "$DOTFILES_DIR/src/zsh/$file" "$SANDBOX/.$file"
+    echo "APPENDED+=($file)" >>"$SANDBOX/.$file"
+  done
+  assert_contains "$(source_zshrc 'print -r -- "RESULT appended $APPENDED"')" \
+    "RESULT appended zshenv zshrc"
+}
+
 test_environment_is_exported() {
   new_sandbox zshrc_environment
   make_stub "$STUBS/nvim" ''

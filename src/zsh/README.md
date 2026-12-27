@@ -160,7 +160,8 @@ This is the zsh equivalent of vim's `set backspace=indent,eol,start`.
 
 **Script runs another version than the prompt**: `zshenv` adds a directory to `PATH`
 only when it is missing, so scripts inherit the order that `zshrc` set up. Compare
-`print -l $path` with `zsh -c 'print -l $path'`; they must match. A login shell that is not
+`print -l $path` with `zsh -c 'print -l $path'`; they must match. To run one script with the
+tools of the system, use `PATH=/usr/bin:$PATH <script>`. A login shell that is not
 interactive does not read `zshrc`. Its scripts get Homebrew and our other directories in
 front of the system ones from `zshenv`, but no pyenv or fnm.
 
