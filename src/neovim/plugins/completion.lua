@@ -1,7 +1,80 @@
 -- Optimized blink.cmp configuration
 -- Based on best practices for performance and functionality
 
-local has_minuet = vim.fn.isdirectory(vim.fn.stdpath("data") .. "/lazy/minuet-ai.nvim") == 1
+-- Whether Minuet can be loaded. Its directory alone does not tell: it stays behind on a machine
+-- where the plugin is disabled, and a source without its module breaks insert mode.
+local function has_minuet()
+  local ok, lazy = pcall(require, "lazy.core.config")
+  local minuet = ok and lazy.plugins["minuet-ai.nvim"]
+  return minuet and minuet._.installed or false
+end
+
+-- Snippet triggers include plain words (test, with, if), so a snippet offered in a comment or a
+-- string is one Enter away from replacing the last word. Only the innermost node counts: code
+-- interpolated into a string still gets snippets.
+local function in_comment_or_string(ctx)
+  -- Highlighted buffers already keep a syntax tree; do not start parsing the others.
+  local highlighter = vim.treesitter.highlighter.active[ctx.bufnr]
+  if not highlighter then
+    return false
+  end
+
+  local row, col = ctx.cursor[1] - 1, math.max(ctx.cursor[2] - 1, 0)
+  local range = { row, col, row, col }
+
+  -- Every language at the cursor is asked: a comment in embedded code is one only to that code's
+  -- parser, and its text may in turn belong to the "comment" parser.
+  local function is_prose(tree)
+    local node = tree:node_for_range(range, { ignore_injections = true })
+    local node_type = node and node:type() or ""
+    if node_type:find("comment", 1, true) or node_type:find("string", 1, true) then
+      return true
+    end
+    for _, child in pairs(tree:children()) do
+      if child:contains(range) and is_prose(child) then
+        return true
+      end
+    end
+    return false
+  end
+
+  highlighter.tree:parse({ row, row + 1 })
+  return is_prose(highlighter.tree)
+end
+
+-- TeX is prose, and snippet triggers such as "it" and "sum" end sentences. There Enter takes a
+-- snippet only after it was chosen from the menu; Tab still takes the first entry.
+local function accept_with_enter(cmp)
+  local item = cmp.get_selected_item()
+  if
+    vim.bo.filetype == "tex"
+    and item
+    and item.source_id == "snippets"
+    and not require("blink.cmp.completion.list").is_explicitly_selected
+  then
+    return
+  end
+  return cmp.accept()
+end
+
+local function previous_snippet_choice()
+  local luasnip = require("luasnip")
+  if luasnip.choice_active() then
+    -- blink.cmp maps its keys as expressions, which must not change the text themselves.
+    vim.schedule(function()
+      luasnip.change_choice(-1)
+    end)
+    return true
+  end
+end
+
+-- blink.cmp's own command takes the key even where nothing can answer it. Without a server that
+-- has signature help, <C-k> starts a digraph as usual.
+local function show_signature(cmp)
+  if #vim.lsp.get_clients({ bufnr = 0, method = "textDocument/signatureHelp" }) > 0 then
+    return cmp.show_signature()
+  end
+end
 
 return {
   -- Enable blink.cmp
@@ -9,15 +82,28 @@ return {
     return true
   end,
   -- Configure snippet preset for LuaSnip
-  snippets = { preset = "luasnip" },
+  snippets = {
+    preset = "luasnip",
+    -- The preset asks whether any snippet can be jumped in, which stays true after leaving one
+    -- half filled in. Tab would then move the cursor back there instead of indenting.
+    active = function(filter)
+      return require("luasnip").locally_jumpable(filter and filter.direction or 1)
+    end,
+  },
   -- Keymap preset with custom Tab handling
   keymap = {
     preset = "default",
     ["<C-Space>"] = { "show", "show_documentation", "hide_documentation" },
     ["<C-e>"] = { "hide", "fallback" },
-    ["<Tab>"] = { "accept", "fallback" },
+    ["<Tab>"] = { "accept", "snippet_forward", "fallback" },
     ["<S-Tab>"] = { "snippet_backward", "fallback" },
-    ["<CR>"] = { "accept", "fallback" },
+    ["<CR>"] = { accept_with_enter, "fallback" },
+    ["<C-k>"] = {
+      previous_snippet_choice,
+      show_signature,
+      "hide_signature",
+      "fallback",
+    },
     ["<C-p>"] = { "select_prev", "fallback" },
     ["<C-n>"] = { "select_next", "fallback" },
     ["<Up>"] = { "select_prev", "fallback" },
@@ -110,7 +196,7 @@ return {
     end,
 
     -- Default sources for all filetypes
-    default = has_minuet and { "lsp", "path", "snippets", "buffer", "minuet" }
+    default = has_minuet() and { "lsp", "path", "snippets", "buffer", "minuet" }
       or { "lsp", "path", "snippets", "buffer" },
 
     -- Markdown drops the minuet AI source: prose completion interruptions
@@ -135,6 +221,11 @@ return {
         opts = {
           -- Specific options for LSP source
         },
+      },
+      snippets = {
+        should_show_items = function(ctx)
+          return not in_comment_or_string(ctx)
+        end,
       },
       buffer = {
         name = "Buffer",
@@ -172,6 +263,13 @@ return {
       minuet = {
         name = "minuet",
         module = "minuet.blink",
+        -- Ghost text and this source would cancel each other's requests, so buffers with ghost
+        -- text leave it out.
+        enabled = function()
+          return not vim.b.minuet_virtual_text_auto_trigger
+            and not require("plugins.minuet").is_sensitive_buffer()
+            and require("minuet.blink"):enabled()
+        end,
         async = true,
         timeout_ms = 5000,
         score_offset = 50,

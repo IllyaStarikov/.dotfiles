@@ -1,0 +1,43 @@
+#!/usr/bin/env zsh
+# Helpers for tests that drive a real Neovim through its RPC interface.
+#
+# Usage: source it after test_helpers.zsh, then
+#   nvim_embed_setup blink.cmp LuaSnip || exit 77
+#   output="$(nvim_embed_run <<<"$lua_code")"
+# The Lua code gets `embed`, the module in nvim_embed.lua.
+
+# Find the installed plugins, then move HOME and the XDG directories below
+# TEST_TMP_DIR. Returns 77, after calling skip, when a plugin is missing.
+nvim_embed_setup() {
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim" plugin
+
+  if ! command -v nvim >/dev/null 2>&1; then
+    skip "nvim is not installed"
+    return 77
+  fi
+  for plugin in "$@"; do
+    if [[ ! -d "$data/lazy/$plugin" ]]; then
+      skip "Neovim plugin $plugin is not installed"
+      return 77
+    fi
+  done
+
+  export NVIM_TEST_DATA="$data"
+  export HOME="$TEST_TMP_DIR/nvim-embed-home"
+  export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+  export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
+  unset NVIM NVIM_APPNAME
+  mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+  ln -sfn "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
+}
+
+# Run the Lua code on stdin in a driving Neovim and print what it prints.
+nvim_embed_run() {
+  local script
+  script="$(mktemp "$TEST_TMP_DIR/nvim-embed.XXXXXX")" || return 1
+  {
+    print -r -- "local embed = dofile([[${DOTFILES_DIR}/test/lib/nvim_embed.lua]])"
+    cat
+  } >"$script"
+  (cd "$HOME" && nvim -i NONE -n -u NONE -l "$script" 2>&1)
+}

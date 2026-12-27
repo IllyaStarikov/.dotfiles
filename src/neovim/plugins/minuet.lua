@@ -1,15 +1,92 @@
 --
 -- minuet.lua
 -- AI inline completion with dual providers: Ollama (local) + Claude (cloud)
--- Virtual text (ghost text) as primary frontend, blink.cmp as secondary
+-- Virtual text (ghost text) is the primary frontend. The blink.cmp source serves the buffers
+-- without it (see completion.lua): a request from one frontend cancels the other's.
 --
 
 local M = {}
+
+local OLLAMA_URL = "http://localhost:11434"
+local PROBE_INTERVAL_MS = 10000
+
+-- What the last probe found: nil until the first one has answered.
+local ollama = { up = nil, probed_at = nil }
+
+-- Ask the local server whether it is running, without blocking. Says so once when it is not.
+function M.probe_ollama()
+  ollama.probed_at = vim.uv.now()
+
+  local function finish(up)
+    if not up and ollama.up ~= false then
+      vim.notify(
+        "Minuet: Ollama is not running at " .. OLLAMA_URL .. ", so AI completion is paused",
+        vim.log.levels.WARN
+      )
+    end
+    ollama.up = up
+  end
+
+  local started = pcall(
+    vim.system,
+    { "curl", "-sf", "-m", "1", OLLAMA_URL .. "/api/version" },
+    {},
+    vim.schedule_wrap(function(result)
+      finish(result.code == 0)
+    end)
+  )
+  if not started then -- no curl
+    finish(false)
+  end
+end
+
+-- Minuet reports every failed request, and it sends one for each pause in typing. Automatic
+-- requests to Ollama therefore wait until the server is known to be up.
+local function provider_is_reachable()
+  if require("minuet").config.provider ~= "openai_fim_compatible" then
+    return true
+  end
+  if not ollama.probed_at or vim.uv.now() - ollama.probed_at > PROBE_INTERVAL_MS then
+    M.probe_ollama()
+  end
+  return ollama.up == true
+end
+
+local SENSITIVE_NAMES = {
+  "^%.env",
+  "%.env$",
+  "%.pem$",
+  "%.key$",
+  "^id_[%w_-]+$", -- SSH keys, but not a source file such as id_map.py
+  "^credentials",
+  "^%.netrc",
+  "^%.npmrc",
+}
+
+--- Whether the text of this buffer must stay out of AI requests: a file that usually holds
+--- secrets, or a buffer that is not a file.
+---@param buf? integer defaults to the current buffer
+function M.is_sensitive_buffer(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if vim.bo[buf].buftype ~= "" then
+    return true
+  end
+  local name = vim.fs.basename(vim.api.nvim_buf_get_name(buf))
+  return vim.iter(SENSITIVE_NAMES):any(function(pattern)
+    return name:find(pattern) ~= nil
+  end)
+end
 
 function M.setup()
   require("minuet").setup({
     -- Default to local Ollama (switch to Claude with <leader>mc)
     provider = "openai_fim_compatible",
+    enable_predicates = {
+      function()
+        return not M.is_sensitive_buffer()
+      end,
+      provider_is_reachable,
+    },
 
     -- Global settings
     n_completions = 1,
@@ -32,8 +109,7 @@ function M.setup()
         accept = nil,
         accept_line = "<A-a>",
         accept_n_lines = "<A-z>",
-        prev = "<A-[>",
-        next = "<A-]>",
+        -- prev and next are mapped below
         dismiss = "<A-e>",
       },
       show_on_completion_menu = false,
@@ -50,7 +126,7 @@ function M.setup()
       openai_fim_compatible = {
         api_key = "TERM",
         name = "Ollama",
-        end_point = "http://localhost:11434/v1/completions",
+        end_point = OLLAMA_URL .. "/v1/completions",
         model = "qwen2.5-coder:7b",
         stream = true,
         optional = {
@@ -83,7 +159,7 @@ function M.setup()
           openai_fim_compatible = {
             api_key = "TERM",
             name = "Ollama",
-            end_point = "http://localhost:11434/v1/completions",
+            end_point = OLLAMA_URL .. "/v1/completions",
             model = "qwen2.5-coder:7b",
             stream = true,
             optional = {
@@ -114,6 +190,19 @@ function M.setup()
       },
     },
   })
+
+  M.probe_ollama()
+
+  -- These keys send a request when there is no suggestion yet, without asking enable_predicates.
+  for key, action in pairs({ ["<A-[>"] = "prev", ["<A-]>"] = "next" }) do
+    vim.keymap.set("i", key, function()
+      if M.is_sensitive_buffer() then
+        vim.notify("Minuet: no AI requests from this buffer", vim.log.levels.WARN)
+        return
+      end
+      require("minuet.virtualtext").action[action]()
+    end, { desc = "AI suggestion: " .. action, silent = true })
+  end
 
   -- Smart Tab: accept ghost text if visible, otherwise normal Tab
   vim.keymap.set("i", "<Tab>", function()

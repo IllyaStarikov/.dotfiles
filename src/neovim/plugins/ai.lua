@@ -8,6 +8,8 @@ local M = {}
 -- Detect operating system
 local is_macos = vim.fn.has("mac") == 1 or vim.fn.has("macunix") == 1
 
+local MLX_URL = "http://localhost:8080" -- The default port of mlx_lm.server
+
 -- MLX model configurations for macOS (optimized for Apple Silicon)
 -- Using American tech company models only
 local mlx_models = {
@@ -101,7 +103,7 @@ function M.setup()
           },
         },
         env = {
-          url = "http://localhost:8080", -- MLX server default port
+          url = MLX_URL,
           api_key = "mlx-local", -- MLX doesn't need a real key
           chat_url = "/v1/chat/completions",
         },
@@ -135,15 +137,27 @@ function M.setup()
     -- Adapter configuration
     adapters = adapters,
 
-    -- Strategy configuration (use MLX on macOS, Ollama on Linux)
-    strategies = {
+    -- Every interaction stays local (MLX on macOS, Ollama on Linux). One that is not named here
+    -- would use the plugin's default adapter, which is a hosted service.
+    interactions = {
       chat = {
         adapter = vim.g.codecompanion_adapter,
+        opts = {
+          system_prompt = [[You are an AI programming assistant. Follow these guidelines:
+- Be concise and direct in your responses
+- Provide code examples when helpful
+- Explain complex concepts clearly
+- Focus on best practices and clean code
+- Suggest improvements when you see potential issues]],
+        },
       },
       inline = {
         adapter = vim.g.codecompanion_adapter,
       },
-      agent = {
+      cmd = {
+        adapter = vim.g.codecompanion_adapter,
+      },
+      background = {
         adapter = vim.g.codecompanion_adapter,
       },
     },
@@ -163,32 +177,57 @@ function M.setup()
     opts = {
       log_level = "ERROR", -- TRACE, DEBUG, ERROR, INFO
       send_code = true, -- Send code context to the LLM
-      use_default_actions = true, -- Use the default actions in the action palette
-      use_default_prompts = true, -- Use the default prompts from the plugin
-      system_prompt = [[You are an AI programming assistant. Follow these guidelines:
-- Be concise and direct in your responses
-- Provide code examples when helpful
-- Explain complex concepts clearly
-- Focus on best practices and clean code
-- Suggest improvements when you see potential issues]],
     },
   })
 end
 
--- Helper function to switch models
+-- Helper function to switch models. Without an adapter, the one that can serve the model is used.
 function M.switch_model(model_name, adapter)
-  vim.g.codecompanion_model = model_name
-  if adapter then
-    vim.g.codecompanion_adapter = adapter
+  if not adapter then
+    adapter = is_macos and vim.startswith(model_name, "mlx-community/") and "mlx" or "ollama"
   end
+  vim.g.codecompanion_model = model_name
+  vim.g.codecompanion_adapter = adapter
 
   -- Reload CodeCompanion with new model
   local ok, codecompanion = pcall(require, "codecompanion")
   if ok then
     M.setup() -- Reinitialize with new model
-    local adapter_str = adapter and (" (" .. adapter .. ")") or ""
-    vim.notify("CodeCompanion switched to: " .. model_name .. adapter_str, vim.log.levels.INFO)
+    vim.notify(
+      "CodeCompanion switched to: " .. model_name .. " (" .. adapter .. ")",
+      vim.log.levels.INFO
+    )
   end
+end
+
+-- The server started from here while it runs, so that a second start cannot load the model twice.
+local mlx_job
+
+-- Tell `callback` whether a server answers on the MLX port.
+local function check_mlx_server(callback)
+  vim.system(
+    { "curl", "-s", "-m", "2", MLX_URL .. "/health" },
+    {},
+    vim.schedule_wrap(function(result)
+      callback(result.code == 0)
+    end)
+  )
+end
+
+-- The server answers only after it has loaded the model, and downloaded it if need be, so this
+-- has no time limit. It ends when the server does.
+local function report_when_ready(job)
+  check_mlx_server(function(up)
+    if mlx_job ~= job then
+      return
+    elseif up then
+      vim.notify("MLX server is ready", vim.log.levels.INFO)
+    else
+      vim.defer_fn(function()
+        report_when_ready(job)
+      end, 1000)
+    end
+  end)
 end
 
 -- Helper to start MLX server if on macOS
@@ -198,28 +237,33 @@ function M.start_mlx_server()
     return
   end
 
-  -- Check if server is already running
-  local handle = io.popen("curl -s http://localhost:8080/health 2>/dev/null")
-  local result = handle:read("*a")
-  handle:close()
+  check_mlx_server(function(up)
+    if up then
+      vim.notify("MLX server is already running", vim.log.levels.INFO)
+      return
+    end
+    if mlx_job then
+      vim.notify("MLX server is still starting", vim.log.levels.INFO)
+      return
+    end
+    if vim.fn.executable("mlx_lm.server") == 0 then
+      vim.notify("mlx_lm.server is not installed (pip install mlx-lm)", vim.log.levels.WARN)
+      return
+    end
 
-  if result and result ~= "" then
-    vim.notify("MLX server is already running", vim.log.levels.INFO)
-    return
-  end
-
-  -- Start the server in background
-  vim.notify("Starting MLX server...", vim.log.levels.INFO)
-  vim.fn.jobstart({ "mlx_lm.server", "--model", vim.g.codecompanion_model }, {
-    detach = true,
-    on_exit = function(_, code)
-      if code == 0 then
-        vim.notify("MLX server started successfully", vim.log.levels.INFO)
-      else
-        vim.notify("Failed to start MLX server", vim.log.levels.ERROR)
-      end
-    end,
-  })
+    vim.notify("Starting MLX server...", vim.log.levels.INFO)
+    mlx_job = vim.fn.jobstart({ "mlx_lm.server", "--model", vim.g.codecompanion_model }, {
+      detach = true, -- The server outlives this Neovim
+      on_exit = function(_, code)
+        mlx_job = nil
+        vim.notify(
+          "MLX server stopped (exit code " .. code .. ")",
+          code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR
+        )
+      end,
+    })
+    report_when_ready(mlx_job)
+  end)
 end
 
 -- Helper function to list available models

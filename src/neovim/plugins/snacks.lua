@@ -6,6 +6,29 @@
 
 local M = {}
 
+-- Run the selected lines, or the whole buffer without a selection. The range goes through the
+-- API because :SnipRun takes a selection from the '< and '> marks, which are not set yet while
+-- it is active.
+local function run_scratch()
+  local first, last = 1, vim.fn.line("$")
+  if vim.fn.mode() ~= "n" then
+    first, last = vim.fn.line("v"), vim.fn.line(".")
+    vim.cmd.normal({ vim.keycode("<Esc>"), bang = true })
+  end
+  require("sniprun.api").run_range(math.min(first, last), math.max(first, last))
+end
+
+--- Scratch window options that map <cr> to run_scratch, for each filetype.
+local function scratch_run_keys(filetypes)
+  local win_by_ft = {}
+  for _, ft in ipairs(filetypes) do
+    win_by_ft[ft] = {
+      keys = { source = { "<cr>", run_scratch, desc = "Run code", mode = { "n", "x" } } },
+    }
+  end
+  return win_by_ft
+end
+
 function M.setup()
   -- Enable Snacks.nvim with file explorer support
   local ok, snacks = pcall(require, "snacks")
@@ -113,80 +136,7 @@ function M.setup()
       },
       -- Add <cr> to run code with sniprun for non-Lua filetypes
       -- (Lua already has built-in Snacks.debug.run() on <cr>)
-      win_by_ft = {
-        python = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-        javascript = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-        typescript = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-        sh = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-        go = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-        rust = {
-          keys = {
-            ["source"] = {
-              "<cr>",
-              function()
-                vim.cmd("SnipRun")
-              end,
-              desc = "Run code",
-              mode = { "n", "x" },
-            },
-          },
-        },
-      },
+      win_by_ft = scratch_run_keys({ "python", "javascript", "typescript", "sh", "go", "rust" }),
     },
     lazygit = { enabled = true },
 

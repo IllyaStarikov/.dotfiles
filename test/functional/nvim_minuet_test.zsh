@@ -1,0 +1,150 @@
+#!/usr/bin/env zsh
+# Checks plugins/minuet.lua: when typing sends completion requests, and what it
+# says when the local Ollama server is not running. No request leaves the
+# machine: `curl` is a stand-in that records what it was asked for.
+
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_embed.zsh"
+
+nvim_embed_setup minuet-ai.nvim plenary.nvim || exit 77
+
+# The server is up while this file exists.
+export SERVER_UP="$TEST_TMP_DIR/server-up"
+export REQUESTS="$TEST_TMP_DIR/requests"
+export ANTHROPIC_API_KEY="test-key"
+mkdir -p "$TEST_TMP_DIR/bin"
+cat >"$TEST_TMP_DIR/bin/curl" <<'SH'
+#!/bin/sh
+case "$*" in
+  *11434/api/version*) ;;
+  *11434*) echo ollama >>"$REQUESTS" ;;
+  *anthropic*) echo claude >>"$REQUESTS" ;;
+esac
+[ -e "$SERVER_UP" ] || exit 7
+SH
+chmod +x "$TEST_TMP_DIR/bin/curl"
+export PATH="$TEST_TMP_DIR/bin:$PATH"
+
+# Usage: run_with_server <up|down>, with the Lua to run on stdin.
+run_with_server() {
+  rm -f "$SERVER_UP" "$REQUESTS"
+  [[ "$1" == up ]] && : >"$SERVER_UP"
+  {
+    cat <<'LUA'
+local child = embed.start({ "plenary.nvim", "minuet-ai.nvim" })
+child.lua([[
+  vim.cmd.edit("a.py")
+
+  -- Minuet asks its predicates once for each pause in typing.
+  local utils = require("minuet.utils")
+  local run_hooks = utils.run_hooks_until_failure
+  _G.pauses = 0
+  utils.run_hooks_until_failure = function(...)
+    local result = run_hooks(...)
+    _G.pauses = _G.pauses + 1
+    return result
+  end
+  _G.skipped_ms = 0
+  local now = vim.uv.now
+  vim.uv.now = function()
+    return now() + _G.skipped_ms
+  end
+  -- How often the config has said that the server is down.
+  function _G.notices()
+    return #vim.tbl_filter(function(message)
+      return message:find("Ollama is not running", 1, true) ~= nil
+    end, _G.messages)
+  end
+  function _G.requests()
+    local ok, lines = pcall(vim.fn.readfile, vim.env.REQUESTS)
+    return ok and table.concat(lines, " ") or ""
+  end
+
+  require("plugins.minuet").setup()
+]])
+child.keys("i")
+child.wait_for([[vim.fn.mode() == "i"]])
+
+local function type_and_pause()
+  local pauses = child.lua("return _G.pauses")
+  -- A pause right after a request is throttled and does not count: type again.
+  for _ = 1, 20 do
+    child.keys("ab ")
+    local counted = vim.wait(1000, function()
+      return child.lua("return _G.pauses") > pauses
+    end, 10)
+    if counted then
+      return
+    end
+  end
+  print("Minuet did not react to typing")
+  os.exit(1)
+end
+
+local function type_until(expr)
+  for _ = 1, 20 do
+    type_and_pause()
+    if child.lua("return " .. expr) then
+      return
+    end
+  end
+  print("typing did not lead to: " .. expr)
+end
+LUA
+    cat
+  } | nvim_embed_run
+}
+
+test_a_stopped_server_is_reported_once() {
+  local out="$(run_with_server down <<'LUA'
+for _ = 1, 3 do
+  type_and_pause()
+end
+child.report("messages", "#_G.messages", 1)
+child.report("notices", "notices()", 1)
+child.report("requests", "requests()", "")
+LUA
+)"
+  assert_equals "$out" $'messages=1\nnotices=1\nrequests='
+}
+
+test_a_running_server_gets_requests() {
+  local out="$(run_with_server up <<'LUA'
+type_until([[requests():find("ollama") ~= nil]])
+child.report("messages", "_G.messages", {})
+LUA
+)"
+  assert_equals "$out" "messages=[]"
+}
+
+test_a_server_started_or_stopped_later_is_noticed() {
+  local out="$(run_with_server down <<'LUA'
+child.report("notices while down", "notices()", 1)
+vim.fn.writefile({}, os.getenv("SERVER_UP"))
+child.lua("_G.skipped_ms = 60000")
+type_until([[requests():find("ollama") ~= nil]])
+
+os.remove(os.getenv("SERVER_UP"))
+child.lua([[require("plugins.minuet").probe_ollama()]])
+-- A request may still be under way, and Minuet reports its failure as well.
+child.report("notices after a stop", "notices()", 2)
+LUA
+)"
+  assert_equals "$out" $'notices while down=1\nnotices after a stop=2'
+}
+
+test_claude_does_not_need_the_local_server() {
+  local out="$(run_with_server down <<'LUA'
+child.lua([[vim.cmd("Minuet change_preset claude")]])
+type_until([[requests():find("claude") ~= nil]])
+child.report("requests", [[requests():match("^claude")]], "claude")
+LUA
+)"
+  assert_equals "$out" "requests=claude"
+}
+
+run_test_functions
+run_tests

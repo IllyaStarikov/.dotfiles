@@ -4,8 +4,8 @@
 --
 
 require("markdown").setup({
-  -- Inline style toggling (gs + key)
-  -- gsb = bold, gsi = italic, gsc = code, gss = strikethrough
+  -- Inline styles: b = bold, i = italic, c = code, s = strikethrough. The style comes last:
+  -- gsiwb toggles bold on a word, gssb on the line, and gsb on a visual selection.
   inline_surround = {
     emphasis = { key = "i", txt = "*" },
     strong = { key = "b", txt = "**" },

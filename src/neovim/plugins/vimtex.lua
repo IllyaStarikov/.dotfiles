@@ -21,19 +21,25 @@ function M.setup()
   -- Use latexmk as the default compiler (most reliable)
   vim.g.vimtex_compiler_method = "latexmk"
 
-  -- Advanced latexmk configuration
+  -- Neovim may start without MacTeX's directory in PATH, for example from the Dock.
+  local latexmk, mactex_latexmk = "latexmk", "/Library/TeX/texbin/latexmk"
+  if vim.fn.executable(latexmk) == 0 and vim.fn.executable(mactex_latexmk) == 1 then
+    latexmk = mactex_latexmk
+  end
+
+  -- Advanced latexmk configuration. Shell escape stays off, because with it any document can run
+  -- commands. src/language/README.md shows how a project turns it on.
   vim.g.vimtex_compiler_latexmk = {
     aux_dir = "", -- Keep aux files in same directory
     out_dir = "", -- Keep output files in same directory
     callback = 1,
     continuous = 1, -- Enable continuous compilation
-    executable = "/Library/TeX/texbin/latexmk",
+    executable = latexmk,
     options = {
       "-verbose",
       "-file-line-error",
       "-synctex=1",
       "-interaction=nonstopmode",
-      "-shell-escape", -- Enable shell escape for advanced packages
     },
   }
 
@@ -50,16 +56,19 @@ function M.setup()
   -- VIEWER CONFIGURATION
   -- Detect and configure the best available PDF viewer
   local function setup_viewer()
-    -- macOS: Use native Preview or Skim
+    -- macOS: Use Skim or native Preview. Skim is an app bundle without a command in PATH.
     if vim.fn.has("mac") == 1 then
-      if vim.fn.executable("skim") == 1 then
+      if
+        vim.fn.isdirectory("/Applications/Skim.app") == 1
+        or vim.fn.isdirectory(vim.fn.expand("~/Applications/Skim.app")) == 1
+      then
         vim.g.vimtex_view_method = "skim"
         vim.g.vimtex_view_skim_sync = 1
         vim.g.vimtex_view_skim_activate = 1
       else
         vim.g.vimtex_view_method = "general"
         vim.g.vimtex_view_general_viewer = "open"
-        vim.g.vimtex_view_general_options = "-a Preview"
+        vim.g.vimtex_view_general_options = "-a Preview @pdf"
       end
     -- Linux: Use zathura or evince
     elseif vim.fn.has("unix") == 1 then
@@ -119,10 +128,6 @@ function M.setup()
     styles = 1,
   }
 
-  -- FILE DETECTION AND FORMATS
-  -- Recognize additional LaTeX file types
-  vim.g.vimtex_filetypes = { "tex", "latex", "plaintex" }
-
   -- Enable subfile support for large documents
   vim.g.vimtex_subfile_start_local = 1
 
@@ -145,15 +150,11 @@ function M.setup()
   -- Disable default imaps (we'll use snippets instead)
   vim.g.vimtex_imaps_enabled = 0
 
-  -- Disable default text objects (we'll define custom ones)
-  vim.g.vimtex_text_obj_enabled = 1
-
   -- Disable matchparen for performance
   vim.g.vimtex_matchparen_enabled = 0
 
-  -- INTEGRATION SETTINGS
-  -- Configure for use with modern completion engines
-  vim.g.vimtex_compiler_progname = "nvim"
+  -- Keep the default text objects, such as ae (environment) and i$ (math)
+  vim.g.vimtex_text_obj_enabled = 1
 
   -- Set up format options for LaTeX
   vim.api.nvim_create_autocmd("FileType", {
@@ -180,33 +181,6 @@ function M.setup()
       vim.opt_local.foldtext = "vimtex#fold#text()"
       vim.opt_local.fillchars:append("fold: ")
       vim.opt_local.foldlevel = 99 -- Start with all folds open
-      vim.opt_local.foldlevelstart = 99 -- Always start unfolded
-    end,
-  })
-
-  -- CUSTOM SYNTAX HIGHLIGHTING
-  -- Enhance syntax highlighting for common LaTeX packages
-  vim.api.nvim_create_autocmd("FileType", {
-    pattern = { "tex", "latex", "plaintex" },
-    callback = function()
-      -- Additional syntax groups for popular packages
-      vim.cmd([[
-        " Highlight TODO comments
-        syntax match texTodo /TODO\|FIXME\|NOTE\|XXX/ containedin=texComment
-        highlight link texTodo Todo
-
-        " Highlight custom commands
-        syntax match texUserCommand /\\[a-zA-Z@]\+/ containedin=ALL
-        highlight link texUserCommand Function
-
-        " Highlight equation labels
-        syntax match texLabel /\\label{[^}]*}/ containedin=ALL
-        highlight link texLabel Label
-
-        " Highlight references
-        syntax match texRef /\\[a-zA-Z]*ref{[^}]*}/ containedin=ALL
-        highlight link texRef PreProc
-      ]])
     end,
   })
 
@@ -220,10 +194,6 @@ function M.setup()
     vim.cmd("VimtexClean!")
   end, { desc = "Clean all LaTeX auxiliary files" })
 
-  vim.api.nvim_create_user_command("VimtexStatus", function()
-    vim.cmd("VimtexInfo")
-  end, { desc = "Show VimTeX status information" })
-
   -- ERROR HANDLING
   -- Configure error handling and quickfix behavior
   vim.g.vimtex_quickfix_ignore_filters = {
@@ -235,37 +205,10 @@ function M.setup()
     "Package hyperref Warning: Token not allowed in a PDF string",
   }
 
-  -- NOTIFICATIONS
-  -- Set up compilation notifications
-  if vim.fn.executable("notify-send") == 1 then
-    vim.g.vimtex_compiler_latexmk.callback_hooks = {
-      function(status)
-        if status == 0 then
-          vim.fn.system('notify-send "LaTeX" "Compilation successful"')
-        else
-          vim.fn.system('notify-send "LaTeX" "Compilation failed"')
-        end
-      end,
-    }
-  end
-
   -- PERFORMANCE OPTIMIZATION
   -- Optimize for large documents
   vim.g.vimtex_cache_root = vim.fn.stdpath("cache") .. "/vimtex"
   vim.g.vimtex_cache_persistent = 1
-
-  -- Set up buffer-local completion for blink.cmp integration
-  vim.api.nvim_create_autocmd("FileType", {
-    pattern = { "tex", "latex", "plaintex" },
-    callback = function()
-      -- Configure blink.cmp sources for LaTeX
-      local ok, blink = pcall(require, "blink.cmp")
-      if ok and blink.setup then
-        -- Add vimtex-specific completion sources
-        vim.b.blink_cmp_sources = { "lsp", "path", "buffer", "vimtex" }
-      end
-    end,
-  })
 end
 
 return M

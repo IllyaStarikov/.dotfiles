@@ -16,30 +16,35 @@ function M.setup()
     return
   end
 
-  -- Setup jsregexp for transform snippets (if available)
-  -- Load jsregexp module (for snippet transformations)
-  local jsregexp_ok = pcall(function()
-    luasnip.setup_jsregexp()
-  end)
-  if not jsregexp_ok then
-    -- Try alternate method if first fails
-    pcall(require, "luasnip.jsregexp")
-  end
-
   -- Configure LuaSnip
   luasnip.config.set_config({
-    -- Keep snippets around after leaving snippet region
-    history = true,
+    -- Keep a snippet after leaving it, so that <C-h> can go back into it
+    keep_roots = true,
+    link_roots = true,
+    link_children = true,
+    exit_roots = false,
 
     -- Dynamic snippets update as you type
-    updateevents = "TextChanged,TextChangedI",
+    update_events = "TextChanged,TextChangedI",
 
     -- Autosnippets
     enable_autosnippets = true,
 
-    -- Use Tab to expand and jump in snippets
+    -- Leave a snippet when the cursor moves out of it
     region_check_events = "CursorMoved",
   })
+
+  -- Filetypes that also use the snippets of a related one. typescriptreact leaves out
+  -- "typescript": friendly-snippets already gives it that set.
+  for ft, related in pairs({
+    bash = "sh",
+    zsh = "sh",
+    javascriptreact = "javascript",
+    typescript = "javascript",
+    typescriptreact = "javascript",
+  }) do
+    luasnip.filetype_extend(ft, { related })
+  end
 
   -- Load snippets from friendly-snippets
   -- Exclude languages where we have custom snippets to avoid duplicates
@@ -52,9 +57,9 @@ function M.setup()
       "javascript",
       "html",
       "sh",
+      "zsh",
       "markdown",
       "tex",
-      "todo",
     },
   })
 
@@ -70,7 +75,14 @@ function M.setup()
   -- NOTE: Tab/S-Tab are now handled by blink.cmp to avoid conflicts
   -- Blink.cmp will call LuaSnip for snippet expansion/jumping automatically
 
-  -- Alternative keys for snippet navigation
+  -- The original meaning of a key. It goes before keys that are already waiting, such as the
+  -- rest of a macro.
+  local function feed_original(key)
+    vim.api.nvim_feedkeys(vim.keycode(key), "in", false)
+  end
+
+  -- Alternative keys for snippet navigation. Outside a snippet <C-l> does nothing: the original
+  -- key would insert a form feed.
   vim.keymap.set({ "i", "s" }, "<C-l>", function()
     if luasnip.expand_or_jumpable() then
       luasnip.expand_or_jump()
@@ -80,21 +92,20 @@ function M.setup()
   vim.keymap.set({ "i", "s" }, "<C-h>", function()
     if luasnip.jumpable(-1) then
       luasnip.jump(-1)
+    else
+      feed_original("<C-h>")
     end
   end, { silent = true, desc = "Jump backward in snippet" })
 
-  -- Choice selection
+  -- Choice selection. <C-k>, the previous choice, is shared with signature help and mapped in
+  -- plugins/completion.lua.
   vim.keymap.set({ "i", "s" }, "<C-j>", function()
     if luasnip.choice_active() then
       luasnip.change_choice(1)
+    else
+      feed_original("<C-j>")
     end
-  end, { silent = true })
-
-  vim.keymap.set({ "i", "s" }, "<C-k>", function()
-    if luasnip.choice_active() then
-      luasnip.change_choice(-1)
-    end
-  end, { silent = true })
+  end, { silent = true, desc = "Next choice in snippet" })
 
   -- Snippet list (LuaSnip's built-in browser; the telescope-luasnip
   -- extension this used to call was never installed, so the old mapping
