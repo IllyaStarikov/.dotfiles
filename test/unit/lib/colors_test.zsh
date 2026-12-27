@@ -3,12 +3,10 @@
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
-# Source the library under test, with colors even when the test run has them off
-unset NO_COLOR
-source "${DOTFILES_DIR}/src/lib/colors.zsh"
-
 # Run code in a clean zsh, in a script file as the callers do. None of the variables and
 # functions of this process reach it. The code finds the library in $LIB.
+# This process has the library too, but the helpers loaded it: with NO_COLOR in the
+# environment of the test run, all its codes are empty, and they stay so if it is loaded again.
 run_child() {
   print -r -- "$1" >"$TEST_TMP_DIR/child.zsh"
   env -i PATH="$PATH" HOME="$TEST_TMP_DIR" LIB="$DOTFILES_DIR/src/lib" "${@:2}" \
@@ -19,75 +17,34 @@ run_child() {
 # Color Constants
 # ============================================================================
 
-test_colors_assoc_array_defined() {
-  test_case "COLORS associative array is defined"
-  if (( ${+COLORS} )); then
-    pass
-  else
-    fail "COLORS not defined"
-  fi
+# Print the codes that a table has for the names, with "^[" for the escape character.
+# Usage: codes_of <COLORS|STYLES> <name>...
+codes_of() {
+  run_child 'source $LIB/colors.zsh
+    for name in ${=NAMES}; do
+      entry="${TABLE}[$name]"
+      print -rn -- "${(V)${(P)entry}}"
+    done' TABLE="$1" NAMES="${*:2}"
 }
 
 test_colors_basic_foreground() {
-  test_case "COLORS contains basic foreground colors"
-  local missing=()
-  for c in BLACK RED GREEN YELLOW BLUE MAGENTA CYAN WHITE; do
-    [[ -z "${COLORS[$c]:-}" ]] && missing+=("$c")
-  done
-  if (( ${#missing[@]} == 0 )); then
-    pass
-  else
-    fail "Missing foreground colors: ${missing[*]}"
-  fi
+  assert_equals "$(codes_of COLORS BLACK RED GREEN YELLOW BLUE MAGENTA CYAN WHITE)" \
+    "$(printf '^[[%dm' {30..37})"
 }
 
 test_colors_bright_foreground() {
-  test_case "COLORS contains bright foreground colors"
-  local missing=()
-  for c in BRIGHT_BLACK BRIGHT_RED BRIGHT_GREEN BRIGHT_YELLOW \
-    BRIGHT_BLUE BRIGHT_MAGENTA BRIGHT_CYAN BRIGHT_WHITE; do
-    [[ -z "${COLORS[$c]:-}" ]] && missing+=("$c")
-  done
-  if (( ${#missing[@]} == 0 )); then
-    pass
-  else
-    fail "Missing bright foreground colors: ${missing[*]}"
-  fi
+  assert_equals "$(codes_of COLORS BRIGHT_{BLACK,RED,GREEN,YELLOW,BLUE,MAGENTA,CYAN,WHITE})" \
+    "$(printf '^[[%dm' {90..97})"
 }
 
 test_colors_background() {
-  test_case "COLORS contains background colors"
-  local missing=()
-  for c in BG_BLACK BG_RED BG_GREEN BG_YELLOW BG_BLUE BG_MAGENTA BG_CYAN BG_WHITE; do
-    [[ -z "${COLORS[$c]:-}" ]] && missing+=("$c")
-  done
-  if (( ${#missing[@]} == 0 )); then
-    pass
-  else
-    fail "Missing background colors: ${missing[*]}"
-  fi
-}
-
-test_styles_assoc_array_defined() {
-  test_case "STYLES associative array is defined"
-  if (( ${+STYLES} )); then
-    pass
-  else
-    fail "STYLES not defined"
-  fi
+  assert_equals "$(codes_of COLORS BG_{BLACK,RED,GREEN,YELLOW,BLUE,MAGENTA,CYAN,WHITE})" \
+    "$(printf '^[[%dm' {40..47})"
 }
 
 test_styles_essential() {
-  test_case "STYLES contains essential text styles"
-  local missing=()
-  for s in RESET BOLD DIM ITALIC UNDERLINE; do
-    [[ -z "${STYLES[$s]:-}" ]] && missing+=("$s")
-  done
-  if (( ${#missing[@]} == 0 )); then
-    pass
-  else
-    fail "Missing styles: ${missing[*]}"
-  fi
+  assert_equals "$(codes_of STYLES RESET BOLD DIM ITALIC UNDERLINE)" \
+    "$(printf '^[[%dm' {0..4})"
 }
 
 # ============================================================================
