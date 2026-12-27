@@ -30,7 +30,7 @@ Advanced Neovim configurations that go beyond standard setups:
 
 Shell and terminal customizations:
 
-- **[Zinit Setup](terminal/zinit-setup.md)** - Modern plugin manager replacing Oh My Zsh
+- **[Zinit Setup](terminal/zinit-setup.md)** - The zsh plugins, and how to add one
 - **[Theme System](terminal/theme-system.md)** - One command for the colors of every application
 
 ### [Development Standards](development/)

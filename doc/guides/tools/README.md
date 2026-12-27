@@ -1,190 +1,68 @@
-# Tool Configuration Guides
+# Tool Guides
 
-> **Guides for tools with unique configurations in this setup**
+> **The code formatter, the files with the shell settings, and how to add a tool**
 
-## Available Guides
+[Tool References](../../usage/tools/README.md) has a page for each larger tool.
+[Modern CLI Tools](../../usage/commands/modern-cli.md) lists the ones that replace traditional
+commands.
 
-### Background Services
+## Universal Code Formatter (fixy)
 
-The services manager and its service definitions live in a separate private repo at `~/services/` (github.com/IllyaStarikov/services). See `~/services/doc/services.md` for the manager reference and `~/services/README.md` for the repo overview.
-
-### Development Tools
-
-Tool-specific configurations are documented in usage guides:
-
-- **[Git Configuration](../../usage/tools/git.md)** - Extensive aliases, delta diff, and workflows
-- **[Modern CLI Tools](../../usage/commands/modern-cli.md)** - Rust-based replacements (ripgrep, fd, bat, eza)
-
-## Tool Integration
-
-### Universal Code Formatter (fixy)
-
-The `fixy` script provides unified formatting across 20+ languages:
+`fixy` cleans up the whitespace of a file and runs the formatter for its language.
 
 ```bash
-# Format any file
-fixy file.py
-fixy file.lua
-fixy file.ts
-
-# Dry run
-fixy --dry-run file.py
-
-# Format multiple files
-fixy *.py
+fixy file.py main.lua     # Format files
+fixy src/                 # Format the files in a directory, without those that Git ignores
+fixy --dry-run file.py    # Show what it would do
+fixy --help               # List all options and file types
 ```
 
-**Configuration**: `~/.dotfiles/config/fixy.json`
+Without a file, `fixy` formats every file that the current repository tracks.
 
-**Supported formatters:**
-| Language | Formatters (priority order) |
-|----------|----------------------------|
-| Python | yapf, ruff, black |
-| Lua | stylua |
-| JavaScript/TypeScript | prettier, eslint |
-| C/C++ | clang-format |
-| Shell | shfmt |
-| Go | gofmt |
-| Rust | rustfmt |
+It uses the first of these formatters that is installed:
 
-### AI Model Management (Cortex)
+| Language               | Formatters                                            |
+| ---------------------- | ----------------------------------------------------- |
+| Python                 | `yapf`, `ruff`, `black`, `autopep8`, and then `isort` |
+| Lua                    | `stylua`                                              |
+| JavaScript, TypeScript | `prettier`, `eslint`                                  |
+| C, C++                 | `clang-format`, `astyle`                              |
+| Shell, Bash, Zsh       | `shfmt`, `beautysh`                                   |
+| Go                     | `goimports`, `gofmt`                                  |
+| Rust                   | `rustfmt`                                             |
 
-See **[Cortex Guide](../editor/cortex.md)** for the unified AI model management system.
+`config/fixy.json` sets them, also for the other languages, and which files `fixy` leaves alone.
 
-## Tool Philosophy
+## Shell Settings
 
-Our tool configurations prioritize:
+| What                                         | File                  |
+| -------------------------------------------- | --------------------- |
+| Aliases and functions                        | `src/zsh/aliases.zsh` |
+| Options, keys, plugins, `EDITOR`             | `src/zsh/zshrc`       |
+| Variables that scripts also need             | `src/zsh/zshenv`      |
+| Anything for this machine only               | `~/.zshrc.local`      |
+| API keys and other secrets, also for scripts | `~/.env.zsh`          |
 
-### 1. Consistency
+The last two are not in this repository. [Shell Commands](../../usage/commands/shell.md) and
+[Git Commands](../../usage/commands/git.md) list the aliases.
 
-Similar patterns across tools:
+## Adding a Tool
 
-- Vi-style keybindings where possible
-- Consistent theme colors
-- Unified leader key concepts
+1. Add its package to `config/packages.json`, where `install.sh` looks for it.
+2. Put its config into `src/`, add a `create_link` line for it to `src/setup/symlinks.sh`, and add
+   the link to the list in `src/README.md`.
+3. If it can take its colors from the theme, see
+   [Adding an Application](../terminal/theme-system.md#adding-an-application).
+4. Write a page for it in `doc/usage/tools/`, and link the page from the README there and from
+   `doc/usage/README.md`.
 
-### 2. Performance
+The tests compare the links and the pages with these lists.
 
-Fast startup and operation:
+## Other Tools
 
-- Lazy loading where applicable
-- Minimal dependencies
-- GPU acceleration for terminals
-
-### 3. Integration
-
-Tools work together seamlessly:
-
-- Theme switching affects all applications
-- Shell aliases for common operations
-- Shared configuration patterns
-
-### 4. Simplicity
-
-Easy to understand and modify:
-
-- Well-documented configurations
-- Modular file organization
-- Clear naming conventions
-
-## Common Configurations
-
-### Shell Aliases
-
-Defined in `~/.dotfiles/src/zsh/aliases.zsh`:
-
-```bash
-# Git shortcuts
-alias gs="git status"
-alias ga="git add"
-alias gc="git commit"
-alias gp="git push"
-
-# Modern replacements
-alias ls="eza --icons"
-alias cat="bat"
-alias find="fd"
-alias grep="rg"
-
-# Utilities
-alias update="update-dotfiles"
-alias ff="fzf-file"
-alias fg="fzf-grep"
-```
-
-### Environment Variables
-
-Set in `~/.dotfiles/src/zsh/zshrc`:
-
-```bash
-export EDITOR="nvim"
-export VISUAL="nvim"
-export PAGER="less"
-export MANPAGER="nvim +Man!"
-```
-
-### Path Configuration
-
-Tools are available via PATH additions:
-
-```bash
-# In .zshrc
-export PATH="$HOME/.dotfiles/src/scripts:$PATH"
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-## Utility Scripts
-
-Located in `~/.dotfiles/src/scripts/`:
-
-| Script            | Description                     |
-| ----------------- | ------------------------------- |
-| `fixy`            | Universal code formatter        |
-| `theme`           | Theme switching                 |
-| `update-dotfiles` | Update all packages and plugins |
-| `extract`         | Universal archive extractor     |
-| `cortex`          | AI model management             |
-| `scratchpad`      | Quick temporary file editing    |
-
-## Adding New Tools
-
-### Integration Checklist
-
-When adding a new tool:
-
-1. **Configuration file** - Add to appropriate `src/` directory
-2. **Symlink** - Update `src/setup/symlinks.sh`
-3. **Theme support** - Add to theme switcher if applicable
-4. **Documentation** - Add usage guide in `doc/usage/tools/`
-5. **Aliases** - Add common aliases to `src/zsh/aliases.zsh`
-
-### Documentation Template
-
-```markdown
-# Tool Name Reference
-
-> **Brief description**
-
-## Quick Start
-
-\`\`\`bash
-
-# Basic usage examples
-
-\`\`\`
-
-## Configuration
-
-### File Location
-
-### Key Settings
-
-## Keyboard Shortcuts
-
-## Integration
-
-## Troubleshooting
-```
+- [Cortex](../editor/cortex.md) downloads, serves and chats with local AI models.
+- The background services have a private repository of their own, in `~/services`. Its
+  `doc/services.md` describes the services manager.
 
 ---
 

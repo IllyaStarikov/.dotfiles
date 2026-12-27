@@ -2,17 +2,20 @@
 # Unit tests for doc/guides: the commands of the theme guide run as they are typed, its recipe for
 # a new theme works, a theme switch writes the files that it lists, and the settings, keys and
 # formatters on the other pages are the ones of this repository.
+# docs_zinit_test.zsh checks the Zinit guide.
 # unit/nvim/editor_guides_test.zsh checks doc/guides/editor.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/zsh_sandbox.zsh"
 
 setopt extended_glob
 
 GUIDES="$DOTFILES_DIR/doc/guides"
 THEMES="$GUIDES/terminal/theme-system.md"
 TERMINALS="$GUIDES/terminal/README.md"
+TOOLS="$GUIDES/tools/README.md"
 INDENTATION="$GUIDES/development/indentation_guide.md"
 SRC="$DOTFILES_DIR/src"
 TAB=$'\t'
@@ -451,6 +454,70 @@ test_style_guide_files_exist() {
   done
 }
 
+# ---- Tools ----
+
+test_formatters_on_the_tools_page_are_those_that_fixy_runs() {
+  require_jq || return 0
+  local languages formatters language
+  local -i count=0
+  section "Universal Code Formatter (fixy)" "$TOOLS" | grep '^|' | sed 's/`//g' | table_rows \
+    | while IFS=$TAB read -r languages formatters; do
+      for language in "${(@s:, :)languages}"; do
+        count+=1
+        assert_equals "$formatters" "$(jq -r --arg language "$language" '
+          [.extensions[] | select(.language == $language)
+            | [(.formatters, .additional // empty) | join(", ")] | join(", and then ")]
+          | unique[]' "$DOTFILES_DIR/config/fixy.json")" "$language"
+      done
+    done
+  assert_greater_than $count 5 "the page should list languages"
+}
+
+# In a directory with the files of the examples, and always as a dry run
+test_fixy_commands_run_as_typed() {
+  require_jq || return 0
+  local line output project="${TEST_TMP_DIR:A}/fixy_project"
+  local -i count=0
+  mkdir -p "$project/src"
+  touch "$project"/{file.py,main.lua,src/file.py}
+  git init -q "$project"
+  section "Universal Code Formatter (fixy)" "$TOOLS" | code_in bash | grep '^fixy ' \
+    | while IFS= read -r line; do
+      count+=1
+      output="$(cd "$project" && fixy() { zsh "$SRC/scripts/fixy" --dry-run "$@"; } \
+        && eval "$line" 2>&1)" || fail "$line fails: $output"
+      [[ "$line" == *--help* ]] || assert_match "$output" '\.(py|lua)' "$line"
+    done
+  assert_greater_than $count 2 "the page should show commands"
+}
+
+# Add a variable to each file of the table, and see which shells have it.
+test_settings_files_reach_the_shells_that_the_page_says() {
+  local SANDBOX STUBS file text content
+  local -a files scripts
+  local -i number=0
+  new_sandbox tool_settings
+  while IFS=$TAB read -r text file; do
+    number+=1
+    files+=("$number")
+    [[ "$text" == *script* ]] && scripts+=("$number")
+    file="$SANDBOX/${${file/#src\//.dotfiles/src/}#\~/}"
+    if [[ "${file:h:A}/" != "${SANDBOX:A}"/* ]]; then
+      fail "$file is not in the sandbox"
+      return
+    fi
+    content=""
+    [[ ! -e "$file" ]] || content="$(<"$file")"
+    # The files of this repository are links here. mv replaces the link, and not what it leads to.
+    print -r -- "$content"$'\n'"export FROM_TABLE=\"\$FROM_TABLE $number\"" >"$SANDBOX/changed"
+    mv -f "$SANDBOX/changed" "$file"
+  done < <(section "Shell Settings" "$TOOLS" | table_rows)
+  assert_greater_than $number 3 "the page should list files" || return 0
+  local probe='print -r -- RESULT ${(on)=FROM_TABLE}'
+  assert_contains "$(sandbox_zsh -ic "$probe")" "RESULT $files" "the prompt"
+  assert_equals "$(sandbox_zsh -c "$probe")" "RESULT $scripts" "scripts"
+}
+
 # ---- Links ----
 
 # Print the anchors that GitHub gives the headings of a page.
@@ -463,7 +530,7 @@ anchors_of() {
 test_links_resolve() {
   local page link target
   local -i count=0
-  for page in "$GUIDES"/README.md "$GUIDES"/{development,terminal}/*.md; do
+  for page in "$GUIDES"/README.md "$GUIDES"/{development,terminal,tools}/*.md; do
     grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//' \
       | while IFS= read -r link; do
         [[ "$link" == [a-z]##:* ]] && continue

@@ -6,7 +6,7 @@
 
 - **[Theme System](theme-system.md)** - One command for the colors of all terminals, tmux, the
   prompt and Neovim
-- **[Zinit Setup](zinit-setup.md)** - Fast Zsh plugin manager configuration
+- **[Zinit Setup](zinit-setup.md)** - The zsh plugins, and how to add one
 
 ## Terminal Emulators
 
