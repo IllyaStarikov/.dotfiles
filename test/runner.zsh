@@ -284,6 +284,9 @@ ${BOLD}Environment Variables:${NC}
                   (default: /tmp)
   TEST_TIMEOUT    Time limit for each test file, in seconds
   NETWORK_TESTS   Set to 1 to run optional_plugin_test
+  REQUIRE_NVIM_PLUGINS
+                  Set to 1 to fail, not skip, a test that needs Neovim plugins
+                  when they are not installed
   CI              Set to 1 for CI mode: plain output, longer time limits
   DEBUG, VERBOSE  Set to 1 for debug or detailed output
   NO_COLOR        Set to 1 to disable colors
@@ -429,6 +432,12 @@ time_limit() {
 
   # Runs this runner about a hundred times.
   [[ "$file" == unit/framework/runner_test.zsh ]] && limit=180
+
+  # Runs six test files, each with a terminal and a tmux server of its own.
+  [[ "$file" == unit/config/theme_isolation_test.zsh ]] && limit=120
+
+  # Starts bugreport or parts of it about fifty times.
+  [[ "$file" == unit/scripts/bugreport_test.zsh ]] && limit=180
 
   # Stress tests run long on purpose: huge files, memory pressure, load.
   [[ "$file" == stress/* ]] && limit=300

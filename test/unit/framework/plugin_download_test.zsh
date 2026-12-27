@@ -31,8 +31,7 @@ recorder() {
   local name
   mkdir -p "$1"
   for name in "${@:2}"; do
-    print -r -- "#!/bin/sh"$'\n'"echo ${name} \"\$@\" >>${(q)STARTED}" >"$1/$name"
-    chmod +x "$1/$name"
+    stand_in "$1/$name" <<<"echo $name \"\$@\" >>${(q)STARTED}"
   done
 }
 

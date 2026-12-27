@@ -20,11 +20,7 @@ ERRORS=""
 
 # The recorder that stands in for the real tmux. One line for each argument.
 mkdir -p "$WORK/bin" "$WORK/sockets" "$WORK/tools"
-cat >"$WORK/bin/tmux" <<SCRIPT
-#!/bin/sh
-printf '%s\n' "\$@" >${(q)RECORD}
-SCRIPT
-chmod +x "$WORK/bin/tmux"
+stand_in "$WORK/bin/tmux" <<<"printf '%s\\n' \"\$@\" >${(q)RECORD}"
 
 # What the guard itself runs, for a PATH without any other tmux.
 for tool in basename dirname id mkdir; do

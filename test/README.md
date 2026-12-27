@@ -56,7 +56,8 @@ tests always run alone. With `-v` and one job, a terminal shows the output while
 test runs. On a busy machine, tests with a time limit can fail with more jobs.
 
 **Time limits.** A test file has 30 seconds, files that start Neovim many times 60 and
-stress tests 300. In CI mode no limit is below 60. `TEST_TIMEOUT` sets one limit for all.
+stress tests 300. The few others that need more are listed in `time_limit` in `runner.zsh`.
+In CI mode no limit is below 60. `TEST_TIMEOUT` sets one limit for all.
 
 **Output.** Colors and the progress bar appear only on a terminal, and not with
 `--no-color`, `NO_COLOR=1` or in CI mode. `--junit` also writes the results to
@@ -78,6 +79,10 @@ built or loaded. No option runs it, not even `--all`. Ask for it with a variable
 ```bash
 NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
 ```
+
+**Neovim plugins.** Tests that need them skip when they are not installed. With
+`REQUIRE_NVIM_PLUGINS=1` they fail instead. The CI job that installs the plugins sets it,
+so that it cannot pass without testing anything.
 
 ### What a Test Can Rely On
 
@@ -235,7 +240,7 @@ the links were made reads the linked `~/.zshenv`.
 
 Before running `theme` or `switch-theme.sh`, call `sandbox_theme` (in
 `lib/test_helpers.zsh`). Sandboxing `HOME` is not enough for these: they also
-reload the running tmux server and recolor the terminal the tests run in.
+reload the running tmux server and every kitty, and recolor the terminal the tests run in.
 `unit/config/theme_isolation_test.zsh` checks that nothing leaks; add any new
 test file that switches themes to its list.
 

@@ -15,6 +15,7 @@
   whence -p tmux >/dev/null && path=("$guard" "${(@)path:#$guard}")
   export TMUX_GUARD_LIVE="${TMUX_GUARD_LIVE-${${TMUX:-}%%,*}}"
 }
+typeset -g __STAND_IN="${${(%):-%x}:A:h}/stand_in.sh"
 
 # Load library for colors (provides $RED, $GREEN, $BLUE, $YELLOW, $CYAN, $NC)
 # Use DOTFILES_DIR since init.zsh needs DOTFILES
@@ -89,22 +90,21 @@ skip() {
   return 0
 }
 
-# True when lazy.nvim (and therefore the plugin stack) is synced on this
-# machine. CI never installs plugins by design (see CLAUDE.md: plugin
-# auto-install times out in the Docker harness), so runtime checks that need
-# a working plugin stack must skip when this returns non-zero - a plugin-less
-# nvim boots with "Plugin X is not installed" errors that pollute stderr and
-# abort autocmd chains nondeterministically.
+# True when the Neovim plugins are installed. Most CI jobs do not install them, so a test that
+# starts the whole configuration skips when this returns non-zero: without its plugins, Neovim
+# prints "Plugin X is not installed" and stops in the middle of autocommands.
+#
+# With REQUIRE_NVIM_PLUGINS=1, missing plugins fail the test file. A CI job that installs them
+# sets this, because it would pass without having tested anything if they were not found.
 nvim_plugins_synced() {
   local lazy_root="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy"
-  # lazy.nvim alone does NOT count: CI clones the manager itself (test.yml
-  # setup step) and the config self-bootstraps it on first boot, while the
-  # actual plugin stack stays uninstalled. Require real plugins too —
-  # tokyonight (priority-loaded) AND blink.cmp (completion stack): the e2e
-  # Docker images carry tokyonight but not the full stack, and the
-  # LSP/completion tests hard-fail with "Plugin blink.cmp is not installed"
-  # when this gate lets a partial install through.
-  [[ -d "$lazy_root/lazy.nvim" && -d "$lazy_root/tokyonight.nvim" && -d "$lazy_root/blink.cmp" ]]
+  # The configuration clones lazy.nvim itself when it starts, so that one alone does not count.
+  # The other two stand for the rest: the first plugin that is loaded, and one for completion.
+  [[ -d "$lazy_root/lazy.nvim" && -d "$lazy_root/tokyonight.nvim" && -d "$lazy_root/blink.cmp" ]] \
+    && return
+  [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]] || return 1
+  fail "The Neovim plugins are not installed in $lazy_root, but REQUIRE_NVIM_PLUGINS is set"
+  exit 1
 }
 
 # Skip the whole file, for example when it needs a tool that is not installed.
@@ -140,9 +140,21 @@ setup_test() {
   mkdir -p "$TEST_TMP_DIR"
 }
 
+# Replace a program: make an executable that runs the shell commands (bash) from standard input.
+# Put its directory in front of PATH. The commands are in <path>.sh. Never write to <path>
+# itself, which is a link to a file of this repository.
+# Usage: stand_in <path> <<<'echo "git $*" >>"$RECORD"'
+stand_in() {
+  { cat >|"$1.sh" && ln -sfn "$__STAND_IN" "$1" && [[ -x "$1" ]] } && return
+  # The test must not go on and start the real program.
+  fail "Cannot create the stand-in $1"
+  exit 1
+}
+
 # Keep theme switches away from the user's live setup. Call this before running
 # `theme` or switch-theme.sh. A temporary XDG_CONFIG_HOME alone is not enough:
-# the switcher also reloads the running tmux server and recolors the terminal.
+# the switcher also reloads the running tmux server, recolors the terminal, and
+# makes every kitty that pgrep finds read its configuration again.
 sandbox_theme() {
   export HOME="$TEST_TMP_DIR/theme_home"
   export XDG_CONFIG_HOME="$HOME/.config"
@@ -150,7 +162,9 @@ sandbox_theme() {
   export TMUX_TMPDIR="$HOME"  # no server here, so there is nothing to reload
   export THEME_TTY=/dev/null
   unset TMUX TMUX_PANE
-  mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+  mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME/stand-ins"
+  stand_in "$HOME/stand-ins/pgrep" <<<'exit 1'
+  path=("$HOME/stand-ins" "${(@)path:#$HOME/stand-ins}")
 }
 
 # Assertion helpers

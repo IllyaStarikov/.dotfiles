@@ -236,14 +236,83 @@ check "the same when the helpers are loaded twice" test "$PROBE_RC" -eq 1
 probe test_helpers 'fail boom; (exit 0) && print "the subshell succeeded"'
 check "a subshell keeps its exit status" says "the subshell succeeded"
 
+describe "stand_in"
+
+mkdir -p "$WORK/bin"
+readonly GADGET="${(q)WORK}/bin/gadget" WIDGET="${(q)WORK}/bin/widget"
+shared="$(cat "$TEST_DIR/lib/stand_in.sh")"
+
+probe test_helpers "stand_in $GADGET <<<'echo \"\$# arguments: \$*\"; cat; exit 3'" \
+  "print input | $GADGET a 'b c'"
+check "makes a program from shell commands" \
+  eval '(( PROBE_RC == 3 )) && says $'\''2 arguments: a b c\ninput'\'
+
+probe test_helpers "path=(${(q)WORK}/bin /bin)" "stand_in $GADGET <<<'echo found'" 'sh -c gadget'
+check "that is found through PATH" says found
+
+# As a setup script does for a program that has another name on Debian
+probe test_helpers "stand_in $GADGET <<<'echo found'" "mkdir -p ${(q)WORK}/links" \
+  "ln -sf ../bin/gadget ${(q)WORK}/links/fd" "ln -sf $GADGET ${(q)WORK}/links/bat" \
+  "path=() ${(q)WORK}/links/fd && path=() ${(q)WORK}/links/bat"
+check "and through links that the code under test makes" \
+  eval '[[ "$PROBE_OUT" == found$'\''\n'\''found ]]'
+
+probe test_helpers "stand_in $GADGET <<<'echo one'" "stand_in $GADGET <<<'echo two'" "$GADGET"
+check "that can be replaced" eval 'says two && ! says one'
+
+# macOS checks a new executable file when it is started for the first time, which takes a second
+# or more on a busy machine.
+probe test_helpers "stand_in $GADGET <<<'echo one'" "stand_in $WIDGET <<<'echo two'" \
+  "[[ $GADGET -ef $WIDGET ]]"
+check "without a new executable file for each of them" accepted
+check "and without a change to the one that they share" \
+  test "$(cat "$TEST_DIR/lib/stand_in.sh")" = "$shared"
+
+# The test would go on with the real program.
+for problem in "mkdir gone; cd gone; rmdir ../gone" "__STAND_IN=/none"; do
+  probe test_helpers "cd ${(q)WORK}/bin; $problem" "stand_in ./gadget <<<'echo one'" \
+    'print "still running"'
+  check "ends the file when it cannot make the program, after $problem" \
+    eval '(( PROBE_RC == 1 )) && says "stand-in ./gadget" && ! says "still running"'
+done
+
+describe "sandbox_theme"
+
+# The switcher makes every kitty on the machine read its configuration once pgrep has found one.
+stand_in "$WORK/bin/pgrep" <<<"echo \"\$*\" >>${(q)WORK}/pgrep.log"
+: >"$WORK/pgrep.log"
+probe test_helpers "path=(${(q)WORK}/bin \$path)" 'sh -c "pgrep -x kitty"' \
+  'sandbox_theme; ! sh -c "pgrep -x kitty"'
+check "hides a running kitty" accepted
+check "also from the programs that a test starts" test "$(cat "$WORK/pgrep.log")" = "-x kitty"
+
+describe "nvim_plugins_synced"
+
+plugins=("$WORK/data/nvim/lazy"/{lazy.nvim,tokyonight.nvim,blink.cmp})
+ask='nvim_plugins_synced && print yes || print no'
+# The variable for a CI job that has installed the plugins and must not skip their tests
+for required in "" 0 1; do
+  rm -rf "$WORK/data"
+  mkdir -p "${(@)plugins[1,2]}"
+  probe test_helpers "export XDG_DATA_HOME=${(q)WORK}/data REQUIRE_NVIM_PLUGINS=$required" "$ask"
+  if [[ "$required" == 1 ]]; then
+    check "ends the file as failed without the plugins, with REQUIRE_NVIM_PLUGINS=1" \
+      eval '(( PROBE_RC == 1 )) && says REQUIRE_NVIM_PLUGINS && [[ "$PROBE_OUT" != *no ]]'
+    check "and says where it looked for them" says "$WORK/data/nvim/lazy"
+  else
+    check "is false without the plugins, with REQUIRE_NVIM_PLUGINS=$required" \
+      eval 'accepted && [[ "$PROBE_OUT" == no ]]'
+  fi
+  mkdir -p "$plugins[3]"
+  probe test_helpers "export XDG_DATA_HOME=${(q)WORK}/data REQUIRE_NVIM_PLUGINS=$required" "$ask"
+  check "and true with them" eval 'accepted && [[ "$PROBE_OUT" == yes ]]'
+done
+
 describe "nvim_test"
 
 mkdir -p "$WORK/stubs"
 # Usage: stub <command> <line of shell code>
-stub() {
-  print -r -- $'#!/bin/sh\n'"$2" >"$WORK/stubs/$1"
-  chmod +x "$WORK/stubs/$1"
-}
+stub() { stand_in "$WORK/stubs/$1" <<<"$2"; }
 use_stubs="path=(${(q)WORK}/stubs)"
 
 probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)"'

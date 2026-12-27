@@ -7,6 +7,7 @@ Shared test framework and helpers for all test suites.
 - `test_helpers.zsh` - Test cases, assertions and helpers. Every test file sources it
 - `framework.zsh` - `test_helpers.zsh` plus `log` and default paths, for older tests
 - `guard/tmux` - Stands in front of the real tmux and refuses the live server
+- `stand_in.sh` - Runs the commands of every program that `stand_in` makes
 - `check_shell_syntax.zsh` - Script that checks every shell script in the repository
 
 These prepare a private environment for one kind of test. The comment at the top of
@@ -114,6 +115,7 @@ failure, as skipped when it calls `skip` or returns 77, and otherwise as failed.
 ```bash
 setup_test                           # Empty TEST_TMP_DIR
 cleanup_test                         # The same, at the end
+stand_in "$dir/git" <<<'echo "$*"'   # Make a program that runs these shell commands
 sandbox_theme                        # Call before running `theme` or switch-theme.sh
 nvim_plugins_synced                  # True when the Neovim plugins are installed
 nvim_test "name" "lua code" "text"   # Run Lua in Neovim and look for the text
@@ -121,11 +123,28 @@ nvim_test "name" "lua code" "text"   # Run Lua in Neovim and look for the text
 
 `nvim_test` starts the whole configuration. A file that uses it calls `skip_file`
 when `nvim_plugins_synced` is false, because CI does not install the plugins in every
-job.
+job. In a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` fail the
+file when they are missing.
 
-To replace a command, write a small executable into a directory in
-`$TEST_TMP_DIR` and put that directory first in `PATH`. A shell function does not
-work, because the scripts under test run in a process of their own.
+### Replacing Commands
+
+```bash
+mkdir -p "$TEST_TMP_DIR/bin"
+stand_in "$TEST_TMP_DIR/bin/git" <<EOF
+echo "git \$*" >>"$TEST_TMP_DIR/calls"
+[ "\$1" = status ] || exit 1
+EOF
+path=("$TEST_TMP_DIR/bin" $path)
+```
+
+The scripts under test run in a process of their own, where a shell function of the
+test does not exist, so a command is replaced by a program that comes first in `PATH`.
+`stand_in` writes its shell commands (bash) to `<path>.sh` and makes `<path>` a link to
+`stand_in.sh`, which runs them. Do not write to `<path>` itself: that would overwrite
+`stand_in.sh`.
+
+A new script with `chmod +x` works too, but macOS checks every new executable file when
+it is started for the first time. That takes a second or more on a busy machine.
 
 ### The tmux Guard
 

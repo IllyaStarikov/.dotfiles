@@ -433,8 +433,7 @@ describe "tmux"
 # A recorder in place of the real tmux: nothing here can reach a server.
 readonly RECORDED="$WORK/tmux.log"
 mkdir -p "$WORK/recorder"
-print -r -- '#!/bin/sh'$'\n'"echo \"\$@\" >>${(q)RECORDED}" >"$WORK/recorder/tmux"
-chmod +x "$WORK/recorder/tmux"
+stand_in "$WORK/recorder/tmux" <<<"echo \"\$@\" >>${(q)RECORDED}"
 
 # Usage: run_recorded [NAME=value]... Runs unit/a_test.zsh with the recorder as tmux.
 run_recorded() {
@@ -534,6 +533,26 @@ for entry in "CI=|30 300" "CI=1|60 300" "CI=true|60 300" "E2E_TEST=1|60 300" \
     'says "unit/a_test.zsh (limit: $limits[1] s)" && says "stress/a_test.zsh (limit: $limits[2] s)"'
 done
 
+add_test unit/config/theme_isolation_test.zsh pass
+add_test unit/scripts/bugreport_test.zsh pass
+for entry in "CI=|120 180" "CI=1|120 180" "TEST_TIMEOUT=20|20 20"; do
+  limits=(${=entry#*|})
+  run_runner "${entry%%|*}" -- -d theme_isolation bugreport
+  check "${entry%%|*} gives theme_isolation_test $limits[1] s" \
+    says "theme_isolation_test.zsh (limit: $limits[1] s)"
+  check "and bugreport_test $limits[2] s" says "bugreport_test.zsh (limit: $limits[2] s)"
+done
+rm -rf "$FIXTURE"/test/unit/{config,scripts}
+
+# A CI job that has installed the plugins sets the variable.
+add_test unit/needs_plugins_test.zsh 'nvim_plugins_synced || skip_file "no plugins"' pass
+run_runner -- unit/needs_plugins
+check "a test that needs the Neovim plugins is skipped without them" says "SKIPPED (no plugins)"
+run_runner REQUIRE_NVIM_PLUGINS=1 -- unit/needs_plugins
+check "and fails with REQUIRE_NVIM_PLUGINS=1" \
+  eval 'exits 1 && says "FAILED: The Neovim plugins are not installed"'
+rm "$FIXTURE/test/unit/needs_plugins_test.zsh"
+
 run_runner -- --unit
 check "the header names the categories that run" says $'\nCategories: unit\n'
 run_runner -- --unit --stress
@@ -611,8 +630,7 @@ mkdir -p "$FIXTURE/test/functional" "$WORK/downloader"
 cp "$TEST_DIR/functional/optional_plugin_test.zsh" "$FIXTURE/test/functional/"
 print '{}' >"$FIXTURE/src/neovim/lazy-lock.json"
 for name in nvim git; do
-  print -r -- '#!/bin/sh'$'\n'"echo $name >>${(q)WORK}/downloads" >"$WORK/downloader/$name"
-  chmod +x "$WORK/downloader/$name"
+  stand_in "$WORK/downloader/$name" <<<"echo $name >>${(q)WORK}/downloads"
 done
 readonly NETWORK_TEST=functional/optional_plugin_test.zsh
 for args in "" --functional --full --all "$NETWORK_TEST"; do
