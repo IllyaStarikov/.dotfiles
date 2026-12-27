@@ -1,74 +1,83 @@
 # Setup Guide
 
-Quick installation guide for macOS and Linux.
+Install the dotfiles on macOS or Linux.
+
+- [Linux](linux.md) - Supported systems, fonts, clipboard, uninstalling
+- [macOS](macos.md) - System settings and tips
+- [Migration](migration.md) - Coming from another terminal or editor, and going back
+- [Troubleshooting](troubleshooting.md) - Fixes for common problems
 
 ## Quick Install
 
 ```bash
+# macOS
 git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles
-cd ~/.dotfiles && ./src/setup/install.sh
+~/.dotfiles/src/setup/install.sh
 ```
+
+```bash
+# Linux: bootstrap.sh installs zsh and jq if they are missing, then runs install.sh
+git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles
+~/.dotfiles/src/setup/bootstrap.sh
+```
+
+`install.sh --core` installs only the essential tools, and `install.sh --symlinks` only makes the
+links. See [the setup scripts](../../src/setup/README.md) for all options.
 
 ## Prerequisites
 
-**macOS**: 10.15+, Admin privileges, 2GB bandwidth
-**Linux**: Ubuntu 20.04+/Fedora 35+/Arch, Admin privileges, 1.5GB bandwidth
+- **macOS** 15 or newer. Homebrew does not support older versions, and they lack the `jq` that
+  `install.sh` needs
+- **Linux** with `apt`, `dnf` or `pacman`
+- An account that may use `sudo`
 
 ## What Gets Installed
 
-- Package managers (Homebrew on macOS)
-- Modern CLI tools (ripgrep, fd, fzf, eza)
-- Development tools (Neovim, tmux, Git)
-- Nerd Fonts with ligatures
-- Shell enhancements (Zsh + Zinit + Starship)
-- All dotfile symlinks
+- Command line tools: Neovim, tmux, Git, ripgrep, fd, fzf and more, from the lists in
+  [`config/packages.json`](../../config/packages.json). Delete a name there to leave it out
+- Zsh as the login shell, with the Starship prompt. The first shell you open installs Zinit
+- Links from your home directory to the configs in this repository. A file that is in the way
+  moves to `~/.dotfiles.backups/`
+- On macOS: Homebrew, Nerd Fonts and the system settings in
+  [`config/macos-defaults.json`](../../config/macos-defaults.json)
 
 ## Post-Installation
 
-### Neovim Setup
+Open a new terminal, then:
 
 ```bash
-nvim                # Plugins auto-install
-:checkhealth        # Verify installation
-:Mason              # Install language servers
+theme auto          # Light or dark, like the system
+nvim                # Language servers install in the background
 ```
 
-### tmux Setup
-
-```bash
-tmux                    # Start tmux (no plugins needed)
-```
-
-### Theme Configuration
-
-```bash
-theme               # Auto-detect from macOS
-theme day           # Light theme
-theme night         # Dark theme
-```
+Plain `theme` opens a picker with every theme. `:checkhealth` in Neovim shows what is missing, and
+`:Mason` lists the language servers.
 
 ## Customization
 
-Personal configs go in:
+Settings for one machine go in files that are not part of the repository:
 
-- `~/.config/nvim/after/` - Neovim overrides
-- `~/.zshrc.local` - Shell customizations
-- `~/.gitconfig.local` - Git settings
+- `~/.zshrc.local` - Shell settings, read after the ones in the repository
+- `~/.gitconfig.local` - Git identity, signing key and other settings, which override the repository
 
-## Troubleshooting
-
-**Neovim issues**: Run `:checkhealth` for diagnostics
-
-**Shell not loading**: Ensure Zsh is default: `chsh -s $(which zsh)`
-
-**Fonts missing**: Restart terminal after installation
-
-**Permission errors**: Don't use sudo, let scripts handle permissions
+Neovim has no such file. `~/.config/nvim` is a link to `src/neovim`, so whatever you add there, also
+in `after/`, is a change in the repository.
 
 ## Updating
 
 ```bash
-cd ~/.dotfiles
-git pull
-./src/setup/install.sh --symlinks  # Update links only
+update                               # Pull the repository, update packages and plugins
+~/.dotfiles/src/setup/symlinks.sh    # Make the links that update says are missing
 ```
+
+## Troubleshooting
+
+**Some packages failed**: The end of the output names them. The reasons are in the log in
+`~/.local/state/dotfiles/`
+
+**The shell is not Zsh**: Run `chsh -s /bin/zsh` on macOS or `chsh -s "$(command -v zsh)"` on Linux,
+then log in again
+
+**Icons are missing**: Restart the terminal. On Linux, [install a font](linux.md#fonts) first
+
+**Permission errors**: Do not run the scripts with `sudo`. They ask for it where they need it

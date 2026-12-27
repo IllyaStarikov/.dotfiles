@@ -1,260 +1,141 @@
 # Linux Setup Guide
 
-This guide covers Linux-specific installation details and troubleshooting.
+What is different on Linux. The [Setup Guide](README.md) covers the rest.
 
-## Supported Distributions
+## Supported Systems
 
-The setup has been tested on:
+`install.sh` works with these package managers and stops on a system that has none of them:
 
-- **Ubuntu** 20.04, 22.04, 24.04, 26.04
-- **Fedora** 35, 36, 37, 38
-- **Arch Linux** (rolling)
-- **openSUSE** Leap 15.4+, Tumbleweed
-- **Debian** 11, 12
-- **Linux Mint** 21+
-- **Pop!\_OS** 22.04+
+| Package manager | Distributions  | Tested in CI |
+| --------------- | -------------- | ------------ |
+| `apt`           | Debian, Ubuntu | Ubuntu       |
+| `dnf`           | Fedora         | No           |
+| `pacman`        | Arch Linux     | Arch Linux   |
 
-## Prerequisites
-
-### System Requirements
-
-- 64-bit x86_64 or ARM64 architecture
-- 4GB RAM minimum (8GB recommended)
-- 5GB free disk space
-- Active internet connection
-
-### Required Packages
-
-These will be installed automatically, but you can pre-install them:
-
-```bash
-# Debian/Ubuntu
-sudo apt update
-sudo apt install git curl wget build-essential
-
-# Fedora
-sudo dnf install git curl wget gcc-c++ make
-
-# Arch
-sudo pacman -S git curl wget base-devel
-
-# openSUSE
-sudo zypper install git curl wget gcc-c++ make
-```
+Some tools are downloaded as binaries for x86_64 and arm64. Other processors go without them. WSL is
+not tested.
 
 ## Installation
 
-### Quick Install
-
 ```bash
-git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles && \
-cd ~/.dotfiles && \
-./src/setup/install.sh
+sudo apt-get install git    # Fedora: sudo dnf install git. Arch: sudo pacman -Syu git
+git clone https://github.com/IllyaStarikov/.dotfiles.git ~/.dotfiles
+~/.dotfiles/src/setup/bootstrap.sh
 ```
 
-### Desktop Environment Support
+`install.sh` is a Zsh script that reads its package lists with `jq`, and a new system has neither.
+`bootstrap.sh` installs what is missing and then runs `install.sh` with the same options, for
+example `bootstrap.sh --core`. To do its part by hand:
 
-The theme switcher supports:
+```bash
+# Debian, Ubuntu
+sudo apt-get install zsh git curl jq
 
-- **GNOME** - Full integration with system theme
-- **KDE Plasma** - Color scheme synchronization
-- **XFCE** - Window manager theme switching
-- **Other DEs** - Falls back to time-based switching
+# Fedora
+sudo dnf install zsh git curl jq
 
-### Package Managers
+# Arch Linux
+sudo pacman -Syu zsh git curl jq
+```
 
-The setup automatically detects and uses:
+### What Else Is Different
 
-- **APT** (Debian/Ubuntu)
-- **DNF** (Fedora)
-- **YUM** (RHEL/CentOS)
-- **Pacman** (Arch)
-- **Zypper** (openSUSE)
-- **Flatpak** (if installed)
-- **Snap** (if installed)
+- **Neovim**: If the packaged version is older than 0.12, `install.sh` adds the official release in
+  `~/.local/opt` and links it as `~/.local/bin/nvim`
+- **Terminals**: A full install adds WezTerm and Alacritty. On Debian and Ubuntu, Alacritty is
+  built with `cargo`, or comes from Snap if there is no `cargo`
+- **i3**: Its config is linked to `~/.config/i3/config`
 
 ## Post-Installation
 
-### Font Configuration
+### Fonts
 
-Fonts are installed to `~/.local/share/fonts`. If they don't appear:
+`install.sh` installs no fonts on Linux. The terminal configs use JetBrainsMono Nerd Font:
 
 ```bash
-# Rebuild font cache
-fc-cache -fv
+mkdir -p ~/.local/share/fonts/JetBrainsMono
+curl -fL https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz \
+  | tar -xJ -C ~/.local/share/fonts/JetBrainsMono
+fc-cache -f
 
-# Verify installation
-fc-list | grep "JetBrains"
+# Check the result
+fc-list | grep "JetBrainsMono Nerd Font"
 ```
 
-### Clipboard Integration
+Then restart the terminal. If `fc-cache` is missing, install the package `fontconfig`.
 
-For clipboard support in tmux/Neovim:
+### Clipboard
+
+tmux, Neovim and the `copy` and `paste` commands need a program that reaches the clipboard:
+`wl-clipboard` in a Wayland session, `xclip` or `xsel` in an X11 session.
 
 ```bash
-# Debian/Ubuntu
-sudo apt install xclip xsel
+# Debian, Ubuntu
+sudo apt-get install wl-clipboard xclip
 
 # Fedora
-sudo dnf install xclip xsel
+sudo dnf install wl-clipboard xclip
 
-# Arch
-sudo pacman -S xclip xsel
+# Arch Linux
+sudo pacman -S wl-clipboard xclip
 ```
 
-### Theme Switching
+Over SSH, tmux and Neovim copy through the terminal and need none of them.
 
-The theme switcher integrates with your desktop environment:
+### Theme
 
 ```bash
-# Switch theme manually
+theme auto    # Light or dark, like GNOME
 theme light
 theme dark
-
-# Auto-detect from system
-theme auto
 ```
 
-For GNOME users:
+`theme auto` asks `gsettings` for the color scheme of GNOME. Without `gsettings` it picks the dark
+theme. It does not follow later changes: run it again when the desktop changes.
+
+### Login Shell
+
+`install.sh` makes Zsh the login shell. If that failed:
 
 ```bash
-# Ensure gsettings is available
-which gsettings || sudo apt install libglib2.0-bin
+chsh -s "$(command -v zsh)"
 ```
 
-### Shell Configuration
-
-The setup uses Zsh with Zinit. To make Zsh your default shell:
-
-```bash
-# Check if Zsh is installed
-which zsh
-
-# Make it default
-chsh -s $(which zsh)
-
-# Log out and back in for changes to take effect
-```
+Log out and in again for it to take effect.
 
 ## Troubleshooting
 
-### Common Issues
+**A command is not found after the installation**: Open a new terminal, or run `exec zsh`. Some
+tools are in `~/.local/bin`, which only the new shell has in its `PATH`.
 
-#### "Command not found" after installation
-
-```bash
-# Reload your shell configuration
-source ~/.zshrc
-
-# Or start a new shell
-exec zsh
-```
-
-#### Fonts not displaying correctly
+**Neovim plugins are missing**: Install the versions in `lazy-lock.json`, then look for errors:
 
 ```bash
-# Install fontconfig if missing
-sudo apt install fontconfig  # Debian/Ubuntu
-sudo dnf install fontconfig  # Fedora
-
-# Rebuild cache
-fc-cache -fv
-
-# Restart your terminal
-```
-
-#### Theme not switching
-
-```bash
-# Check if theme files exist
-ls ~/.config/alacritty/theme.toml
-ls ~/.config/tmux/theme.conf
-
-# Run theme switcher manually
-~/.dotfiles/src/theme/switch-theme.sh auto
-```
-
-#### Neovim plugins not installing
-
-```bash
-# Install plugin dependencies
-nvim --headless +"Lazy! sync" +qa
-
-# Check for errors
+nvim --headless "+Lazy! restore" +qa
 nvim +checkhealth
 ```
 
-### WSL-Specific Setup
-
-For Windows Subsystem for Linux users:
-
-#### Clipboard Integration
-
-```bash
-# The setup automatically detects WSL
-# Clipboard commands will use clip.exe
-```
-
-#### Font Installation
-
-Install JetBrainsMono Nerd Font in Windows:
-
-1. Download from [Nerd Fonts](https://www.nerdfonts.com/)
-2. Install in Windows (not WSL)
-3. Configure your terminal to use the font
-
-#### Performance Tips
-
-```bash
-# Store projects in WSL filesystem (not /mnt/c)
-cd ~
-mkdir projects
-
-# Disable Windows PATH inheritance (optional)
-echo '[interop]' | sudo tee -a /etc/wsl.conf
-echo 'appendWindowsPath = false' | sudo tee -a /etc/wsl.conf
-```
-
-## Customization
-
-### Local Overrides
-
-Create `~/.zshrc.local` for machine-specific settings:
-
-```bash
-# Example: Add custom paths
-export PATH="$HOME/custom/bin:$PATH"
-
-# Example: Distribution-specific aliases
-if [[ -f /etc/debian_version ]]; then
-    alias update='sudo apt update && sudo apt upgrade'
-fi
-```
-
-### Platform Detection
-
-The setup exports these variables for your scripts:
-
-```bash
-echo $OS_TYPE    # "linux"
-echo $IS_WSL     # "1" if on WSL, unset otherwise
-echo $DISTRO     # "ubuntu", "fedora", "arch", etc.
-```
+See [Troubleshooting](troubleshooting.md) for problems that are not specific to Linux.
 
 ## Uninstallation
 
-To remove the dotfiles:
-
 ```bash
-# Remove symlinks
-rm -f ~/.zshrc ~/.tmux.conf ~/.config/nvim ~/.config/alacritty
+# Show what would be removed
+~/.dotfiles/src/setup/uninstall.sh --dry-run
 
-# Remove the repository
-rm -rf ~/.dotfiles
-
-# Restore default shell (optional)
-chsh -s /bin/bash
-
-# Remove installed packages (optional)
-# Review installed packages before removing
+# Remove the links
+~/.dotfiles/src/setup/uninstall.sh
 ```
+
+The packages, the repository and the files that the setup generated stay. More options:
+
+- `uninstall.sh --restore` also puts the newest backup of each file back
+- `uninstall.sh --purge` also deletes the generated files, which it lists
+- `uninstall.sh --full` also deletes the repository, with the private clone in
+  `~/.dotfiles/.dotfiles.private`. It stops if either has uncommitted, stashed or
+  unpushed work
+
+Do not delete `~/.dotfiles` by hand. That checks for no unpushed work and leaves links to files that
+are gone.
+
+If you also remove Zsh, first choose another login shell: `chsh -s /bin/bash`.

@@ -78,16 +78,18 @@ zinit status
 
 **Plugins not installing**
 
-```bash
-# In Neovim
-:Lazy sync
-:Lazy clean
-:Lazy restore
+Start Neovim: it installs what is missing. In `:Lazy`, plugins that failed show their error, and
+`:Lazy restore` moves every plugin to its version in `lazy-lock.json`. If that does not help, start
+over:
 
-# Clear cache
-rm -rf ~/.local/share/nvim
-rm -rf ~/.cache/nvim
+```bash
+# Delete the plugins, the Mason tools and the cache, then install them again
+nvim-clean
+nvim
 ```
+
+`nvim-clean` keeps your undo history, scratch notes and sessions. They are in `~/.local/share/nvim`
+too, so do not delete that whole directory.
 
 #### Issue: LSP servers not working
 
@@ -282,9 +284,9 @@ cd ~/.dotfiles
 ### Partial Reset
 
 ```bash
-# Reset Neovim
-rm -rf ~/.config/nvim ~/.local/share/nvim ~/.local/state/nvim
-cd ~/.dotfiles && ./src/setup/symlinks.sh
+# Reset Neovim: undo history, scratch notes and sessions stay
+nvim-clean
+~/.dotfiles/src/setup/symlinks.sh
 
 # Reset tmux
 rm -rf ~/.tmux/plugins

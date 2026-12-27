@@ -1,0 +1,311 @@
+#!/usr/bin/env zsh
+# Test: the pages in doc/setup tell the reader to run commands that exist and that do what the
+# page says. The commands run in a sandbox, see test/lib/install_sandbox.zsh.
+
+TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+source "$TEST_DIR/lib/install_sandbox.zsh"
+
+readonly PAGES="$DOTFILES_DIR/doc/setup"
+readonly TAB=$'\t'
+
+# Print one section of a page, with its subsections. Usage: section <page> <title>
+section() {
+  awk -v wanted="$2" '
+    /^```/ { fenced = !fenced }
+    !fenced && /^#+ / {
+      level = index($0, " ") - 1
+      if (substr($0, level + 2) == wanted) { depth = level; next }
+      if (level <= depth) { depth = 0 }
+    }
+    depth
+  ' "$PAGES/$1"
+}
+
+# Print the shell code in standard input.
+shell_code() {
+  awk '/^```/ { code = /^```bash$/; next } code'
+}
+
+# Write a file and the directories above it. Usage: write_file <path> <content>
+write_file() {
+  mkdir -p "${1:h}"
+  print -r -- "$2" >"$1"
+}
+
+# Run the shell code of a page in the sandbox. The path of a program would lead out of it.
+# Usage: run_code <code> <shell>...
+run_code() {
+  if grep -qE "(^|[[:space:]\"'])/[[:alnum:]]" <<<"$1"; then
+    fail "the code names a path outside the home directory: $1"
+    return 1
+  fi
+  in_sandbox "${@[2,-1]}" -c "$1"
+  assert_equals "$RC" 0 "$OUT_END"
+}
+
+# Print each link in the sandbox's home directory that leads into the repository.
+repository_links() {
+  local link
+  # The repository itself has links to the files that all sandboxes share.
+  for link in "$SB_HOME"/{.*,.*/**/*}(DN@); do
+    [[ "$link" != "$SB_REPO"/* && "$(readlink "$link")" == "$SB_REPO"/* ]] && print -r -- "$link"
+  done
+  return 0
+}
+
+# ---- Links ----
+
+test_links_resolve() {
+  local page target
+  local -i count=0
+  for page in "$PAGES"/*.md; do
+    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//; s/#.*//' \
+      | while IFS= read -r target; do
+        [[ -z "$target" || "$target" == (http|https):* ]] && continue
+        count+=1
+        [[ -e "${page:h}/$target" ]] || fail "${page:t} links to $target"
+      done
+  done
+  assert_greater_than $count 5 "the pages should have links"
+}
+
+test_the_first_page_links_the_others() {
+  local page
+  for page in "$PAGES"/*.md; do
+    [[ "${page:t}" == README.md ]] && continue
+    grep -qF "](${page:t}" "$PAGES/README.md" || fail "README.md does not link ${page:t}"
+  done
+}
+
+# ---- Setup scripts ----
+
+# With --help after them, known options only print the help.
+test_setup_scripts_accept_the_options() {
+  local page line script shell
+  local -i count=0
+  new_sandbox
+  for page in "$PAGES"/*.md; do
+    grep -oE '\b(bootstrap|install|symlinks|uninstall|update)\.sh( --[a-z-]+)*' "$page" | sort -u \
+      | while IFS= read -r line; do
+        count+=1
+        script="src/setup/${line%% *}"
+        assert_file_executable "$DOTFILES_DIR/$script" "${page:t}"
+        shell=(zsh -f)
+        [[ "$line" == bootstrap.sh* ]] && shell=(sh)
+        in_sandbox "${shell[@]}" "$SB_REPO/$script" ${=line#${script:t}} --help
+        assert_equals "$RC" 0 "${page:t}: $line: $OUT_END"
+        assert_match "$OUT" "(USAGE|Usage):" "${page:t}: $line should have printed the help"
+      done
+  done
+  assert_greater_than $count 10 "the pages should name the setup scripts"
+}
+
+# Print the names in the first column of the table whose first title is the given one.
+# Usage: first_column <page> <title>
+first_column() {
+  awk -v title="$2" -F ' *[|] *' '
+    !/^[|]/ { row = 0; next }
+    ++row == 1 { wanted = ($2 == title) }
+    row > 2 && wanted { gsub(/`/, "", $2); print $2 }
+  ' "$PAGES/$1"
+}
+
+test_linux_package_managers_are_those_that_install_supports() {
+  local manager
+  local -a supported=()
+  new_sandbox
+  for manager in apt dnf yum zypper pacman apk emerge xbps-install flatpak snap; do
+    run_install_code $manager core 'print -r -- "MANAGER $PKG_MANAGER"'
+    supported+=(${(f)"$(print -r -- "$OUT" | sed -n 's/^MANAGER //p')"})
+    rm "$SANDBOX/bin/${manager/#%apt/apt-get}"
+  done
+  assert_greater_than $#supported 0 "install.sh should find some package managers"
+  assert_equals "$(first_column linux.md "Package manager" | sort)" "${(F)${(@o)supported}}"
+}
+
+# A new Linux system has neither zsh nor jq.
+test_linux_quick_install_starts_without_zsh() {
+  local code
+  code="$(section linux.md Installation | awk '/^```/ { if (++fence > 2) exit } 1' | shell_code)"
+  assert_contains "$code" "git clone" "the block should be found" || return
+  new_sandbox zsh jq
+  fake id 'echo 1000'
+  fake apt-get
+  # "Installing" the packages is what makes zsh available.
+  fake zsh
+  mv "$SANDBOX/bin/zsh" "$SANDBOX/zsh"
+  fake sudo "case \"\$*\" in *zsh*) mv '$SANDBOX/zsh' '$SANDBOX/bin/zsh' ;; esac"
+  run_code "$code" sh || return
+  assert_equals "$(calls | tail -1)" "zsh $SB_REPO/src/setup/install.sh"
+}
+
+test_linux_packages_to_install_by_hand_are_those_of_bootstrap() {
+  local manager documented installed
+  for manager in apt-get dnf pacman; do
+    new_sandbox zsh jq
+    rm "$SANDBOX/bin/git" "$SANDBOX/bin/curl"
+    fake id 'echo 1000'
+    fake $manager
+    in_sandbox sh "$SB_REPO/src/setup/bootstrap.sh"
+    # Without the options, which differ: bootstrap.sh asks no questions.
+    installed="$(calls | sed -n "/ zsh/s/^sudo $manager //p" | sed -E 's/(^| )-[^ ]+//g')"
+    documented="$(shell_code <"$PAGES/linux.md" | sed -n "/ zsh/s/^sudo $manager //p" \
+      | sed -E 's/(^| )-[^ ]+//g')"
+    assert_not_empty "$installed" "$manager"
+    assert_equals "$documented" "$installed" "$manager"
+  done
+}
+
+# ---- Going back ----
+
+test_rollback_puts_the_old_files_back() {
+  local code file
+  local -a originals=(.zshrc .gitconfig .config/kitty/kitty.conf)
+  code="$(section migration.md "Rollback Plan" | shell_code)"
+  assert_not_empty "$code" "the commands should be found" || return
+  new_sandbox
+  for file in $originals .config/other/settings; do
+    write_file "$SB_HOME/$file" "my own ${file:t}"
+  done
+  in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_symlink_exists "$SB_HOME/.zshrc"
+
+  run_code "$code" zsh -f || return
+  for file in $originals .config/other/settings; do
+    [[ -L "$SB_HOME/$file" || -L "$SB_HOME/${file:h}" ]] && fail "$file is still a link"
+    assert_equals "$(cat "$SB_HOME/$file" 2>&1)" "my own ${file:t}" "$file"
+  done
+  assert_empty "$(repository_links)" "links left behind"
+}
+
+test_linux_uninstall_leaves_no_links_and_keeps_the_private_clone() {
+  local code
+  code="$(section linux.md Uninstallation | shell_code)"
+  assert_not_empty "$code" "the commands should be found" || return
+  new_sandbox
+  fake uname 'echo Linux'
+  write_file "$SB_REPO/.dotfiles.private/work" "not pushed"
+  write_file "$SB_HOME/.config/other/settings" "my own"
+  in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
+  assert_equals "$RC" 0 "$OUT_END"
+  assert_symlink_exists "$SB_HOME/.config/i3/config"
+
+  run_code "$code" zsh -f || return
+  assert_empty "$(repository_links)" "links left behind"
+  assert_file_exists "$SB_REPO/.dotfiles.private/work"
+  assert_file_exists "$SB_HOME/.config/other/settings"
+}
+
+# ---- Neovim ----
+
+# Each command on the pages that deletes files runs here, so that none of them can take what
+# Neovim cannot download again.
+test_deleting_commands_keep_notes_sessions_and_undo_history() {
+  local line word
+  local -a lines words
+  local data file
+  lines=(${(f)"$(cat "$PAGES"/*.md | shell_code | sed -E 's/ +#.*$//' \
+    | grep -E '(^|&& *|; *)(rm|nvim-clean)( |$)')"})
+  assert_greater_than $#lines 0 "the pages should delete something" || return
+
+  new_sandbox
+  data="$SB_HOME/.local/share/nvim"
+  for file in undo/file scratch/note sessions/project lazy/plugin/init.lua; do
+    write_file "$data/$file" "$file"
+  done
+  write_file "$SB_HOME/.cache/nvim/luac" "cache"
+
+  for line in $lines; do
+    # Only the sandbox may change, so a command has to name files below the home directory.
+    words=(${(z)line})
+    for word in ${words[2,-1]}; do
+      [[ "$words[1]" == (rm|nvim-clean) && "$word" == (-*|\~/*) && "$word" != *..* ]] && continue
+      fail "not a command that this test can run: $line"
+      return
+    done
+    in_sandbox zsh -f -c 'source "$1"; eval "$2"' delete "$SB_REPO/src/zsh/aliases.zsh" "$line"
+    assert_not_contains "$OUT" "command not found" "$line"
+  done
+
+  for file in undo/file scratch/note sessions/project; do
+    assert_equals "$(cat "$data/$file" 2>&1)" "$file" "nothing can bring back ~/.local/share/nvim/"
+  done
+  [[ ! -e "$data/lazy" ]] || fail "the plugins should be deleted, to get them again"
+  [[ ! -e "$SB_HOME/.cache/nvim" ]] || fail "the cache should be deleted"
+}
+
+# The features on the page about VS Code, and a word of what doc/usage/keybindings/neovim.md says
+# about their key. docs_keybindings_test.zsh compares that page with the configuration.
+typeset -A FEATURES=(
+  "File explorer" explorer
+)
+
+test_neovim_keys_open_the_feature() {
+  local feature key row
+  for feature in ${(k)FEATURES}; do
+    key="$(section migration.md "Equivalent Features" \
+      | sed -nE "s/^\*\*$feature\*\* \`([^\`]+)\`.*/\1/p")"
+    assert_not_empty "$key" "$feature" || continue
+    row="$(grep -F "| \`$key\` " "$DOTFILES_DIR/doc/usage/keybindings/neovim.md")"
+    assert_match "${row:l}" "\| ${FEATURES[$feature]} *\|" "$feature is not on $key"
+  done
+}
+
+# ---- Local settings ----
+
+test_local_files_are_read() {
+  local file
+  local -a files=(${(f)"$(section README.md Customization | grep -oE '^- `~/[^`]+`' | tr -d '`')"})
+  assert_greater_than $#files 1 "the page should name files" || return
+  new_sandbox
+  in_sandbox zsh -f "$SB_REPO/src/setup/symlinks.sh"
+  assert_equals "$RC" 0 "$OUT_END"
+  for file in ${files#- \~/}; do
+    case "$file" in
+      *git*)
+        write_file "$SB_HOME/$file" $'[user]\n  name = from the local file'
+        assert_equals "$(env -i HOME="$SB_HOME" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 \
+          git config --get user.name)" "from the local file" "$file"
+        ;;
+      *zsh*)
+        write_file "$SB_HOME/$file" 'print -r -- "from the local file"'
+        in_sandbox env DOTFILES_SKIP_ZINIT_INSTALL=1 zsh -f -c 'source ~/.zshenv; source ~/.zshrc'
+        assert_contains "$OUT" "from the local file" "$file"
+        ;;
+      *) fail "this test does not know what reads $file" ;;
+    esac
+  done
+}
+
+# ---- Theme ----
+
+test_theme_arguments_exist() {
+  local help page line argument
+  local -a words
+  local -i count=0
+  help="$(
+    sandbox_theme
+    zsh -f "$DOTFILES_DIR/src/theme/switch-theme.sh" --help
+  )"
+  for page in README.md linux.md; do
+    # In a sentence, only the command with an argument says enough on its own.
+    { shell_code <"$PAGES/$page"; grep -oE '`theme [^`]+`' "$PAGES/$page" | tr -d '`' } \
+      | grep -E '^theme( |$)' | while IFS= read -r line; do
+        count+=1
+        words=(${=line%%\#*})
+        argument="${words[2]:-}"
+        if [[ -n "$argument" ]]; then
+          [[ "$help" == *[[:space:]]"$argument"[[:space:],]* ]] \
+            || fail "$page: unknown argument: $line"
+        else
+          # On a terminal, the bare command opens the picker and does not follow the system.
+          [[ "$line" == *[Pp]ick* ]] || fail "$page: theme alone opens a picker: $line"
+        fi
+      done
+  done
+  assert_greater_than $count 3 "the pages should show the theme command"
+}
+
+run_test_functions
+run_tests

@@ -47,7 +47,7 @@ cat ~/.bash_profile >> ~/.zshrc.local
 
 ### Equivalent Features
 
-**File explorer** `<leader>e` or `<leader>ff`
+**File explorer** `<leader>oe`, or `<leader>ff` to find a file
 **Command palette** `<leader>fc` or `:`
 **Terminal** `<leader>tt` (floating)
 **Git integration** `<leader>gg` (LazyGit)
@@ -213,18 +213,19 @@ GPU: Accelerated rendering
 
 ## Rollback Plan
 
-If you need to switch back:
+The setup moved every file that was in the way of a link to `~/.dotfiles.backups/<timestamp>/`. To
+switch back:
 
 ```bash
-# Backup current setup
-mv ~/.config ~/.config.dotfiles
+# Show what would be removed and restored
+~/.dotfiles/src/setup/uninstall.sh --dry-run --restore
 
-# Restore previous
-mv ~/.config.backup ~/.config
-
-# Or run specific app
-/usr/bin/vim  # System vim
+# Remove the links and put the newest backup of each file back
+~/.dotfiles/src/setup/uninstall.sh --restore
 ```
+
+A file that exists by then is not overwritten, and the backups stay. To get an older version of a
+file, copy it back by hand.
 
 ---
 
