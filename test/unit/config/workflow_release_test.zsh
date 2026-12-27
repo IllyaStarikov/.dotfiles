@@ -32,6 +32,53 @@ new_release() {
   real zsh
 }
 
+# Run the step that finds the version. Sets RC, OUT and RESULT, what it hands to the next steps.
+# Usage: determine_version <input of the form> <name of the tag or branch>
+determine_version() {
+  local output="$BOX/temp/output"
+  : >"$output"
+  run_step release release "determine version" \
+    INPUT="$1" GITHUB_REF_NAME="$2" GITHUB_OUTPUT="$output"
+  RESULT="$(<"$output")"
+}
+
+test_version_is_the_input_or_the_tag() {
+  local version RESULT
+  new_runner
+  for version in v1.2.3 v1.2.3-rc.1 v2; do
+    determine_version "" $version
+    assert_equals "$RC" 0 "$OUT"
+    assert_equals "$RESULT" "version=$version"
+    determine_version $version main
+    assert_equals "$RC" 0 "$OUT"
+    assert_equals "$RESULT" "version=$version"
+  done
+}
+
+# The version becomes part of file names and of the output of the step, which has a line for each
+# value.
+test_anything_but_a_version_is_refused() {
+  local version RESULT
+  new_runner
+  for version in main 1.2.3 v v1/2 'v1 ' 'v1"; touch pwned; "' 'v1$(touch pwned)' \
+    $'v1\nversion=v2'; do
+    determine_version "$version" main
+    assert_not_equals "$RC" 0 "${(qqqq)version}"
+    assert_empty "$RESULT" "${(qqqq)version}"
+    assert_contains "$OUT" "::error::" "${(qqqq)version}"
+  done
+  assert_equals "$(git -C "$WORKSPACE" status --porcelain)" ""
+}
+
+test_changelog_names_the_version_and_the_repository() {
+  new_runner
+  run_step release release "generate changelog" VERSION=v9.9.9 GITHUB_REPOSITORY=user/repo
+  assert_equals "$RC" 0 "$OUT"
+  local changelog="$(<"$WORKSPACE/CHANGELOG.md")"
+  assert_contains "$changelog" "Release v9.9.9"
+  assert_contains "$changelog" "https://github.com/user/repo/compare/initial...v9.9.9"
+}
+
 test_archives_hold_the_whole_repository_and_the_installer() {
   local format archive listing expected
   local -a files

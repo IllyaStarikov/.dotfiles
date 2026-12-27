@@ -19,8 +19,7 @@ readonly TOOLS=(
   mktemp mv readlink rm sed sh sort tail tar tee tr uname wc xargs
 )
 
-# The expressions that run_script can evaluate
-readonly OS_EXPRESSION='${{ runner.os }}'
+# The expression that run_script can evaluate, in a variable of a step
 readonly WORKSPACE_EXPRESSION='${{ github.workspace }}'
 
 # Print the path of a file below .github, converted to JSON.
@@ -154,11 +153,9 @@ run_script() {
   shift 2 variables
   shift
   variables=("${(@)variables//$WORKSPACE_EXPRESSION/$WORKSPACE}")
-  code="${code//$OS_EXPRESSION/$RUNNER_OS}"
-  code="${code//$WORKSPACE_EXPRESSION/$WORKSPACE}"
   if [[ "$code" == *'${{'* ]]; then
     fail "This test cannot evaluate the expression in: $code"
-    RC=1
+    RC=1 OUT=""
     return
   fi
   print -r -- "$code" >"$BOX/step.sh"

@@ -58,23 +58,36 @@ test_bootstrap_job_starts_from_a_bare_system() {
   assert_not_equals "$RC" 0 "without nvim"
 }
 
-test_a_failed_part_fails_the_e2e_summary() {
-  local passed
-  for passed in true false; do
-    new_runner
-    run_step e2e test-summary "check results" PASSED=$passed
-    if [[ $passed == true ]]; then
-      assert_equals "$RC" 0 "$OUT"
-    else
-      assert_not_equals "$RC" 0 "$OUT"
-    fi
-  done
+test_e2e_summary_follows_every_job() {
+  local result json="$(github_json workflows/e2e.yml)"
+  assert_equals "$(jq -c '.jobs["test-summary"].needs | sort' "$json")" \
+    "$(jq -c '.jobs | keys - ["test-summary"]' "$json")"
 
-  local job summary="$(jq -c '.jobs["test-summary"]' "$(github_json workflows/e2e.yml)")"
-  for job in e2e-tests bootstrap nightly-tests; do
-    assert_contains "$(jq -r .env.PASSED <<<"$summary")" "needs.$job.result"
-    assert_equals "$(jq --arg job $job '.needs | index($job) != null' <<<"$summary")" true "$job"
+  new_runner
+  for result in success skipped failure cancelled; do
+    run_step e2e test-summary "check results" \
+      NEEDS='{ "a": { "result": "success" }, "b": { "result": "'$result'" } }'
+    if [[ $result == (success|skipped) ]]; then
+      assert_equals "$RC" 0 "a job with the result $result: $OUT"
+    else
+      assert_not_equals "$RC" 0 "a job with the result $result"
+    fi
+    assert_contains "$OUT" "b: $result"
   done
+}
+
+# An input that does nothing is still a field in the form that starts the workflow.
+test_every_input_of_a_workflow_is_read() {
+  local file input inputs=0
+  for file in "$GITHUB_DIR"/workflows/*.yml; do
+    # YAML reads the key `on` as true.
+    for input in ${(f)"$(jq -r '(.on // .["true"]).workflow_dispatch.inputs // {} | keys[]' \
+      "$(github_json "workflows/${file:t}")")"}; do
+      ((inputs++))
+      grep -qE "\\\$\{\{.*inputs\.$input([^A-Za-z0-9_-]|\$)" "$file" || fail "${file:t}: $input"
+    done
+  done
+  assert_greater_than "$inputs" 0 "inputs"
 }
 
 test_docker_images_have_a_cache_each() {

@@ -40,7 +40,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: install zsh
         run: sudo apt-get update -qq && sudo apt-get install -y zsh
@@ -57,7 +57,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: install lua
         run: |
@@ -108,7 +108,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: setup python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -159,7 +159,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: install taplo
         run: |
@@ -182,7 +182,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: install markdownlint
         run: npm install -g "markdownlint-cli@$MARKDOWNLINT_CLI_VERSION" --silent
@@ -194,13 +194,15 @@ jobs:
             | xargs -0 markdownlint --config src/language/markdownlint.json
 
   workflows:
-    name: github workflows
+    name: github workflows and bash scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: install actionlint
         run: |
@@ -212,8 +214,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           sudo mv "$RUNNER_TEMP/actionlint" /usr/local/bin/
 
-      # actionlint runs it on the scripts in the workflows. The runner has another version, which
-      # can disagree with the local one.
+      # The runner has another version, which can disagree with the local one.
       - name: install shellcheck
         run: |
           archive="$RUNNER_TEMP/shellcheck.tar.gz"
@@ -224,8 +225,16 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" "$directory/shellcheck"
           sudo mv "$RUNNER_TEMP/$directory/shellcheck" /usr/local/bin/
 
+      # It runs ShellCheck on the scripts in the workflows.
       - name: check workflows
         run: actionlint
+
+      # Most scripts are for zsh, which ShellCheck cannot read. tmux.conf has a #! line for the
+      # editor.
+      - name: check bash scripts
+        run: |
+          git grep -nE '^#!.*[/ ](ba)?sh( |$)' -- ':!*.conf' | sed -n 's/:1:.*//p' \
+            | xargs shellcheck
 
   yaml:
     name: yaml files
@@ -236,7 +245,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: validate yaml
         run: |
@@ -246,7 +255,7 @@ jobs:
           errors=0
           while IFS= read -r file; do
             echo "Checking: $file"
-            if ! python3 -c "import yaml; yaml.safe_load(open('$file'))" 2>/dev/null; then
+            if ! python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$file"; then
               echo "  ❌ Invalid YAML: $file"
               errors=$((errors + 1))
             fi
@@ -270,7 +279,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: validate json
         run: |
@@ -301,7 +310,7 @@ jobs:
       - name: checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          persist-credentials: false
 
       - name: check code quality
         run: |

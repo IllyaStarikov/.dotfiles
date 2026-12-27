@@ -45,11 +45,18 @@ Behaviour to keep in mind with the current majors (all run on Node 24):
 - `actions/checkout` v6+ stores persisted credentials under `$RUNNER_TEMP`, not in
   `.git/config`; v7 refuses fork-PR checkouts under `pull_request_target`/`workflow_run`
   unless `allow-unsafe-pr-checkout` is set.
-- `actions/github-script` v9: `require('@actions/github')` fails (ESM-only). Use the injected
-  `getOctokit`, and never redeclare it with `const`/`let`.
 - `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after
   the assets upload; with `generate_release_notes: true` a rerun replaces the notes, keeping
   `body_path` as the intro.
+
+## Tokens and Input
+
+`workflows_test.zsh` enforces two rules:
+
+- A checkout sets `persist-credentials: false`, unless the job pushes. Every program that runs in
+  the job, such as a package from npm, could read the token otherwise.
+- A script gets values through `env`, never as `${{ ... }}`. GitHub puts those into the script
+  before a shell reads it, so a name with quotes in it could add commands.
 
 ## Tool Versions
 
@@ -97,7 +104,9 @@ One job for each kind of file, and every job is blocking:
 - the syntax of the Lua files, and their formatting with StyLua
 - ruff for Python, and the tests of cortex
 - taplo for TOML, markdownlint for Markdown, and a parser for YAML and JSON
-- actionlint for the workflows, which also runs ShellCheck on the scripts inside them
+- actionlint for the workflows
+- ShellCheck for the scripts inside the workflows and for the few bash and sh scripts. It cannot
+  read zsh, which most scripts are written in
 - trailing whitespace, tabs and Windows line endings
 
 ### Security (`security.yml`)
@@ -108,8 +117,9 @@ commits that are no secrets.
 
 ### Release (`release.yml`)
 
-Runs for a `v*` tag. The archives hold the repository as `git archive` writes it, without the
-styleguide submodule, plus `install.sh` in the root.
+Runs for a `v*` tag, or by hand. The version has to look like `v1.2.3` or `v1.2.3-rc.1`. The
+archives hold the repository as `git archive` writes it, without the styleguide submodule, plus
+`install.sh` in the root.
 
 ### E2E (`e2e.yml`)
 
@@ -117,7 +127,8 @@ Runs the dotfiles install + smoke tests inside Docker images (Ubuntu, Arch) and 
 runner so we catch regressions that only surface on a clean machine. `bootstrap` starts from an
 Ubuntu container with nothing but `sudo` and `git`. `nightly-tests` runs the stress and workflow
 tests on macOS with all Neovim plugins. It is skipped on a push; start the workflow by hand to run
-it earlier.
+it earlier. A pull request from a fork skips the images and macOS; the workflow says why.
+`test-summary` accepts skipped jobs, but no failed or cancelled ones.
 
 ## Performance Optimizations
 
@@ -140,8 +151,8 @@ Prevents redundant runs.
 
 ## Lessons Learned
 
-**Always set timeouts** - Hung jobs consumed 1000+ minutes. `workflows_test.zsh` fails for a job
-without one.
+**Always set timeouts** - GitHub stops a job that hangs only after six hours. `workflows_test.zsh`
+fails for a job without one.
 
 ```yaml
 timeout-minutes: 20
@@ -149,9 +160,8 @@ timeout-minutes: 20
 
 **Matrix testing essential** - Ubuntu passed, macOS failed.
 
-**Cache aggressively** - 70% faster with proper caching.
-
-**Submodules need explicit clone**:
+**Submodules need explicit clone** - The lint jobs do without, because they do not check the
+styleguide.
 
 ```yaml
 with:
@@ -169,5 +179,3 @@ with:
 - Check status: Actions tab in GitHub
 - Badges: `![Tests](../../workflows/test/badge.svg)`
 - Logs: Click any workflow run
-
-Total CI time reduced from 15 to 5 minutes through optimization.

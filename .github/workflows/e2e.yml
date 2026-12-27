@@ -9,12 +9,6 @@ on:
     # Run nightly at 2 AM UTC
     - cron: '0 2 * * *'
   workflow_dispatch:
-    inputs:
-      debug_mode:
-        description: 'Run in debug mode'
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -60,6 +54,7 @@ jobs:
       - name: checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: set up docker buildx (linux only)
@@ -99,10 +94,10 @@ jobs:
           chmod +x src/setup/install.sh || true
           chmod +x src/setup/symlinks.sh || true
 
+      # DEBUG also doubles the time limits of the tests.
       - name: run e2e tests (docker)
         if: runner.os == 'Linux'
         run: |
-          echo "Running Docker-based E2E tests on ${{ matrix.name }}"
           docker run --rm \
             -e CI=true \
             -e E2E_TEST=true \
@@ -136,6 +131,7 @@ jobs:
       - name: checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: install test tools
@@ -168,6 +164,7 @@ jobs:
       - name: checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: run bootstrap
@@ -187,64 +184,16 @@ jobs:
 
   test-summary:
     name: test result summary
+    if: always()
+    needs: [e2e-tests, bootstrap, nightly-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [e2e-tests, bootstrap, nightly-tests]
-    if: always()
-    # Scope writes narrowly to what the PR-comment step needs. Default
-    # permissions for this workflow are read-only (top-level).
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    env:
-      # The nightly tests are skipped on a push and on a pull request.
-      PASSED: >-
-        ${{ needs.e2e-tests.result == 'success' && needs.bootstrap.result == 'success' &&
-        contains(fromJSON('["success", "skipped"]'), needs.nightly-tests.result) }}
 
     steps:
+      # A push skips the nightly tests, and a pull request from a fork the end-to-end tests too.
       - name: check results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "## E2E Test Results"
-          echo ""
-
-          if [ "$PASSED" = "true" ]; then
-            echo "**End-to-end tests passed successfully on all platforms**"
-            echo ""
-            echo "✅ Tests validated on:"
-            echo "- Arch Linux (Docker)"
-            echo "- Ubuntu 26.04 (Docker, and a bare container)"
-            echo "- macOS (Native)"
-          else
-            echo "**End-to-end tests failed on one or more platforms**"
-            echo ""
-            echo "Please check the test logs for details."
-            exit 1
-          fi
-
-      - name: create summary comment
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const passed = process.env.PASSED === 'true';
-            const status = passed ? 'passed' : 'failed';
-
-            const body = `## End-to-End Test Results
-
-            The E2E tests have ${status}.
-
-            ${passed
-              ? '- Setup script works correctly\n- All symlinks created\n- Tests pass in clean environment'
-              : 'Please check the workflow logs for details.'}
-            `;
-
-            // Comment on PR (awaited so an API error fails the step instead
-            // of surfacing as an unhandled rejection after the script returns)
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: body
-            });
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result | IN("success", "skipped"))' <<<"$NEEDS" >/dev/null

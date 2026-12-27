@@ -25,9 +25,10 @@ create_lint_runner() {
   print '# Title' >"$WORKSPACE/.github/README.md"
   print '#  Broken  ' >"$WORKSPACE/test/fixtures/sample.md"
   print 'return {}' >"$WORKSPACE/src/neovim/init.lua"
+  print '#!/bin/sh' >"$WORKSPACE/src/scripts/tool"
   commit
   for command in sudo pip npm curl sha256sum unzip gzip tar python luac stylua ruff taplo \
-    markdownlint actionlint; do
+    markdownlint actionlint shellcheck; do
     fake $command
   done
   real zsh
@@ -53,6 +54,7 @@ test_every_lint_job_fails_on_a_defect() {
     toml "a badly formatted file" 'fake taplo "exit 1"'
     markdown "a broken rule" 'fake markdownlint "exit 1"'
     workflows "a finding" 'fake actionlint "exit 1"'
+    workflows "a finding in a bash script" 'fake shellcheck "exit 1"'
     yaml "a syntax error" '[[ "$YAML_READER" == python3 ]] || fake python3 "exit 1"
       print "a: [" >"$WORKSPACE/src/x.yml"'
     json "a syntax error" 'print "{" >"$WORKSPACE/config/x.json"'
@@ -101,6 +103,44 @@ test_all_markdown_files_are_linted_but_the_broken_sample() {
   assert_equals "$RC" 0 "$OUT"
   assert_contains "$(<"$CALLS")" ".github/README.md"
   assert_not_contains "$(<"$CALLS")" "test/fixtures/sample.md"
+}
+
+test_shellcheck_reads_the_bash_scripts_and_no_others() {
+  new_lint_runner
+  print '#!/usr/bin/env bash' >"$WORKSPACE/src/setup/bash.sh"
+  print '#!/usr/bin/env zsh\nprint "\n#!/bin/sh\n"' >"$WORKSPACE/src/setup/zsh.sh"
+  # The editor shows it as a shell script, and tmux reads it.
+  print '#!/usr/bin/env bash' >"$WORKSPACE/src/theme/tmux.conf"
+  commit
+  run_job lint workflows Linux
+  assert_equals "$RC" 0 "$OUT"
+  assert_equals "$(grep '^shellcheck ' "$CALLS")" "shellcheck src/scripts/tool src/setup/bash.sh"
+}
+
+test_yaml_file_names_are_not_read_as_code() {
+  [[ "$YAML_READER" == python3 ]] || { skip "PyYAML is not installed"; return; }
+  local file="a'+str(open('pwned','w'))+'.yml"
+  new_lint_runner
+  print 'a: 1' >"$WORKSPACE/$file"
+  commit
+  run_job lint yaml Linux
+  assert_equals "$RC" 0 "$OUT"
+  [[ ! -e "$WORKSPACE/pwned" ]] || fail "The name of a file was run as code"
+
+  print 'a: 1\nb: [' >"$WORKSPACE/src/x.yml"
+  commit
+  run_job lint yaml Linux
+  assert_not_equals "$RC" 0 "$OUT"
+  assert_match "$OUT" 'src/x\.yml", line [23]' "the place is not shown"
+}
+
+# It is a clone of another repository, and no check reads it.
+test_lint_jobs_do_not_fetch_the_styleguide() {
+  local job
+  for job in ${(f)"$(lint_jobs)"}; do
+    assert_equals "$(uses_of lint $job actions/checkout | jq -r '.submodules // false')" false \
+      "$job"
+  done
 }
 
 test_all_python_files_are_linted_but_the_samples() {

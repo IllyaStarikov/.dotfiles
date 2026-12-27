@@ -8,6 +8,7 @@
 #   4. Has a time limit for every job
 #   5. References paths and files that actually exist
 #   6. Reads every variable that it writes to GITHUB_ENV
+#   7. Keeps expressions out of scripts, and the token out of jobs that push nothing
 #
 # Also validates the workflows' README and dependabot.yml. The scripts inside the workflows are
 # run by workflow_{lint,release,steps,test}_test.zsh.
@@ -82,7 +83,6 @@ test_actions_are_pinned_to_a_supported_version() {
     # keep-sorted start
     actions/cache 5
     actions/checkout 5
-    actions/github-script 8
     actions/setup-python 6
     actions/upload-artifact 6
     docker/build-push-action 7
@@ -121,6 +121,34 @@ test_every_job_has_a_time_limit() {
   test_case "Every job has a time limit"
   expect_none "without timeout-minutes" \
     '.jobs | to_entries[] | select(.value["timeout-minutes"] == null) | .key' && pass
+}
+
+# GitHub puts the value of an expression into the script before a shell reads it, so a tag or a
+# branch with quotes in its name could add commands. A variable in `env` cannot.
+test_scripts_contain_no_expressions() {
+  test_case "No script contains an expression"
+  local file scripts="" found
+  for file in "$GITHUB_DIR"/{workflows/*.yml,actions/*/action.yml}; do
+    file="${file#$GITHUB_DIR/}"
+    scripts+="$(jq -r --arg file "$file" '(.jobs[]?, .runs // empty) | .steps[] | select(.run)
+      | .name as $name | .run | split("\n")[] | "\($file), \($name): \(.)"' \
+      "$(github_json "$file")")"$'\n'
+  done
+  assert_contains "$scripts" "workflows/release.yml, " || return
+  assert_contains "$scripts" "actions/setup-neovim/action.yml, " || return
+  found="$(grep -F '${{' <<<"$scripts")"
+  assert_empty "$found" "Pass the value through env" && pass
+}
+
+# actions/checkout leaves the token where every later program of the job can read it.
+test_only_jobs_that_push_keep_the_token() {
+  test_case "A checkout keeps the token only in a job that pushes"
+  expect_none "without persist-credentials: false" '
+    def uses($action): .uses // "" | startswith($action + "@");
+    .jobs | to_entries[] | .key as $job | .value.steps
+    | select(any(.[]; uses("peter-evans/create-pull-request")) | not)
+    | select(any(.[]; uses("actions/checkout") and .with["persist-credentials"] != false))
+    | $job' && pass
 }
 
 # ============================================================================
@@ -195,6 +223,29 @@ test_readme_lists_the_workflows() {
   assert_equals "$listed" "$on_disk" && pass
 }
 
+# Compares the table row by row: | `<job>` | <system>, ... | <what it runs> |
+test_readme_describes_the_test_jobs() {
+  test_case "The table in the README has the jobs, systems and categories of test.yml"
+  local described defined
+  described="$(sed -nE 's/^\| `([a-z-]+)` \| ([^|]*) \| (.*) \|$/\1: \2: \3/p' \
+    "$WORKFLOWS_DIR/README.md" | awk -F ': ' '{
+      flags = ""
+      while (match($3, /--[a-z]+/)) {
+        flags = flags " " substr($3, RSTART, RLENGTH)
+        $3 = substr($3, RSTART + RLENGTH)
+      }
+      print $1 ": " $2 ":" flags
+    }')"
+  defined="$(jq -r '.jobs | del(.["test-status"]) | to_entries[] | .key as $job | .value
+    | ([.strategy.matrix.os // .["runs-on"]] | flatten | sort | reverse
+      | map({ "ubuntu-latest": "Ubuntu", "macos-latest": "macOS" }[.] // .)
+      | join(", ")) as $systems
+    | [.steps[].run // "" | select(contains("runner.zsh")) | scan("--[a-z]+")
+      | select(. != "--junit")] | "\($job): \($systems):\(map(" " + .) | add // "")"' \
+    "$(github_json workflows/test.yml)")"
+  assert_not_empty "$described" && assert_equals "$described" "$defined" && pass
+}
+
 # Dependabot reports a directory without a manifest only on its page on GitHub.
 test_dependabot_directories_have_a_manifest() {
   test_case "Every directory in dependabot.yml has a manifest of its ecosystem"
@@ -261,9 +312,12 @@ test_suite "GitHub workflows" \
   test_actions_are_pinned_to_a_supported_version \
   test_permissions_are_declared_and_limited \
   test_every_job_has_a_time_limit \
+  test_scripts_contain_no_expressions \
+  test_only_jobs_that_push_keep_the_token \
   test_workflow_paths_resolve \
   test_github_env_variables_are_read \
   test_readme_lists_the_workflows \
+  test_readme_describes_the_test_jobs \
   test_dependabot_directories_have_a_manifest \
   test_actionlint_accepts_the_workflows
 run_tests
