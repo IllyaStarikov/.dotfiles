@@ -160,7 +160,8 @@ This test suite focuses on **meaningful signal** rather than exhaustive coverage
 
 ### Performance Tests (Nice to Pass)
 
-- **Neovim startup** - Measures and validates startup time (<300ms excellent, <500ms acceptable)
+- **Times** - Compares how long Neovim, Zsh, the theme switch and the tmux status line take
+  with the limits in [`performance/README.md`](performance/README.md)
 
 ## Test Artifacts
 
@@ -284,5 +285,5 @@ The suite includes:
 - **Unit tests** for each script and configuration
 - **Functional tests** for plugin functionality
 - **Integration tests** for multi-component workflows
-- **Performance benchmarks** with < 300ms Neovim startup target
+- **Performance tests** with a limit for each time that is measured
 - **Security scanning** with Gitleaks integration

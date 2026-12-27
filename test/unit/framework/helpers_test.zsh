@@ -366,5 +366,45 @@ else
   pass
 fi
 
+# Compare the section "Files" of a README with test/lib. Each entry starts with the name of a
+# file and can end with some of its functions in parentheses.
+# Usage: wrong_file_entries <README>
+wrong_file_entries() {
+  local entry name file
+  local -a entries actual=("$TEST_DIR"/lib/**/*(N.))
+  local -aU listed
+  entries=(${(f)"$(awk '/^#/ { inside = /^## Files$/ }
+    !inside || !NF { next }
+    /^- / { print entry; entry = "" }
+    { entry = entry " " $0 }
+    END { print entry }' "$1")"})
+  for entry in "${(@M)entries:# - *}"; do
+    file="${${entry#*\`}%%\`*}"
+    listed+=("$file" ${(f)"$(grep -oE '`[^` ]+\.(zsh|sh|lua)`' <<<"$entry" | tr -d '`')"})
+    for name in ${(f)"$(grep -oE '\(`[^)]*\)' <<<"$entry" | grep -oE '[a-z0-9_]+')"}; do
+      grep -qE "^$name\(\)" "$TEST_DIR/lib/$file" || print -r -- "$file does not define $name"
+    done
+  done
+  actual=("${(@)${(@)actual#$TEST_DIR/lib/}:#README.md}")
+  for name in ${actual:|listed}; do print -r -- "$name is not listed"; done
+  for name in ${listed:|actual}; do print -r -- "$name does not exist"; done
+}
+
+test_case "lib/README.md lists the files in lib/ and functions that they define"
+found="$(wrong_file_entries "$LIB_README")"
+# The check itself has to notice each kind of mistake.
+sed -e '/^- `zsh_sandbox.zsh`/,/)$/d' -e 's/`calls`/`run_with_timeout`/' \
+  -e 's/`guard\/tmux`/`old_name.zsh`/' "$LIB_README" >"$WORK/README.md"
+expected="install_sandbox.zsh does not define run_with_timeout
+guard/tmux is not listed
+zsh_sandbox.zsh is not listed
+old_name.zsh does not exist"
+if [[ -n "$found" || "$(wrong_file_entries "$WORK/README.md")" != "$expected" ]]; then
+  (( BROKEN += 1 ))
+  fail "$found; with mistakes: $(wrong_file_entries "$WORK/README.md")"
+else
+  pass
+fi
+
 rm -rf "$WORK"
 exit $(( BROKEN > 0 ))
