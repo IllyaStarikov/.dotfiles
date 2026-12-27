@@ -1118,33 +1118,19 @@ end
 vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx!", false)
 open("large.txt", lines)
 vim.api.nvim_feedkeys("ggVj", "nx!", false)
-local function fastest(run)
-  local best = math.huge
-  for _ = 1, 7 do
-    local start = vim.uv.hrtime()
-    run()
-    best = math.min(best, vim.uv.hrtime() - start)
-  end
-  return best
-end
 local count = vim.fn.wordcount
-local full = fastest(count)
-local calls = 0
+local full_counts = 0
 vim.fn.wordcount = function()
-  calls = calls + 1
+  full_counts = full_counts + 1
   return count()
 end
 out("large_count", shown())
-local redraw = fastest(function()
-  lualine.statusline(true)
-end)
-out("faster_than_a_full_count", redraw < full)
+out("full_counts", full_counts)
 LUA
 expect_fact "Every statusline extension belongs to an installed plugin" absent_extensions ""
 expect_fact "The size of a selection is right" wrong_counts ""
 expect_fact "So it is in a large file" large_count 68
-expect_fact "Drawing the statusline does not read a large file for it" \
-  faster_than_a_full_count true
+expect_fact "Drawing the statusline does not read a large file for it" full_counts 0
 
 # =============================================================================
 # THEMES
@@ -1272,6 +1258,7 @@ for mode, name in pairs({ n = "normal", x = "visual" }) do
   table.sort(unnamed)
   out("unnamed_" .. name, table.concat(unnamed, " "))
   out("named_" .. name, named > 0)
+  out("yank_" .. name, tree:find("<Space>y").desc)
 end
 
 -- An option that a plugin does not know is ignored without a message. `dofile` gives the
@@ -1321,6 +1308,9 @@ expect_fact "Every leader prefix has a name in Normal mode" unnamed_normal ""
 expect_fact "Some prefix has a name in Normal mode" named_normal true
 expect_fact "Every leader prefix has a name in Visual mode" unnamed_visual ""
 expect_fact "Some prefix has a name in Visual mode" named_visual true
+expect_fact "<leader>y is a prefix in Normal mode" yank_normal Yank
+expect_fact "A key that is no prefix in Visual mode keeps its description" \
+  yank_visual "Yank to clipboard"
 expect_fact "Plugins know the options they are given" unknown_options ""
 expect_fact "The archive, netrw and tutor plugins of Neovim are not loaded" sourced ""
 

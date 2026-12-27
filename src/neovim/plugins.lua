@@ -781,7 +781,7 @@ require("lazy").setup({
         { "<leader>t", group = "Trouble" },
         { "<leader>w", group = "Window" },
         { "<leader>x", group = "Scratch" },
-        { "<leader>y", group = "Yank" },
+        { "<leader>y", group = "Yank", mode = "n" },
       },
     },
   },
