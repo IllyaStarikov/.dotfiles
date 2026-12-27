@@ -345,6 +345,43 @@ test_sanitize_redacts_user_name() {
   assert_not_contains "$result" "$me"
 }
 
+# Sanitize text on a machine with the given name, with one line of output for each.
+# Usage: sanitize_on_host <host name> <text ...>
+sanitize_on_host() {
+  (
+    host="$1"
+    shift
+    uname() { if [[ "$1" == -n ]]; then print -r -- "$host"; else command uname "$@"; fi; }
+    sanitize_each "$@"
+  )
+}
+
+test_sanitize_redacts_host_name() {
+  local me="$(whoami)"
+  local -a outputs=("${(@f)$(sanitize_on_host workbox7.example.org \
+    "Dec 27 10:00:01 workbox7 CRON[1]: x" "HOSTNAME=workbox7.example.org" \
+    "root@workbox7:/var" "http://workbox7.local:8080/x" ".zcompdump-workbox7-5.9" \
+    "workbox7 workbox7,workbox7.example.org" "workbox70 myworkbox7")}")
+  assert_equals "${outputs[1]}" "Dec 27 10:00:01 <HOSTNAME> CRON[1]: x"
+  assert_equals "${outputs[2]}" "HOSTNAME=<HOSTNAME>" "Should hide the domain as well"
+  assert_equals "${outputs[3]}" "root@<HOSTNAME>:/var"
+  assert_equals "${outputs[4]}" "http://<HOSTNAME>:8080/x"
+  assert_equals "${outputs[5]}" ".zcompdump-<HOSTNAME>-5.9"
+  assert_equals "${outputs[6]}" "<HOSTNAME> <HOSTNAME>,<HOSTNAME>"
+  assert_equals "${outputs[7]}" "workbox70 myworkbox7" "Should look for the whole name"
+
+  assert_equals "$(sanitize_on_host "$me-mac" "a $me-mac b")" "a <HOSTNAME> b" \
+    "Should hide a name that has the user name in it"
+}
+
+# A machine often has the name of its distribution, which the report has to show.
+test_sanitize_keeps_what_only_resembles_the_host_name() {
+  assert_equals "$(sanitize_on_host ubuntu "ubuntu: Ubuntu 24.04.3 LTS")" \
+    "<HOSTNAME>: Ubuntu 24.04.3 LTS"
+  assert_equals "$(sanitize_on_host localhost "http://localhost:80")" "http://localhost:80"
+  assert_equals "$(sanitize_on_host "" "a = b")" "a = b" "Should do without a host name"
+}
+
 # zsh's echo would expand these, and \c would cut off the rest of the text.
 test_sanitize_keeps_backslashes() {
   local text=$'one\nalias x=\\ctail\nC:\\new\\table'
@@ -771,6 +808,34 @@ test_raw_report_names_the_host_without_a_hostname_command() {
     collect_system_info > "$SANDBOX/host.log" 2>&1
   assert_contains "$(<"$COPY/metadata.json")" '"hostname": "box",'
   assert_contains "$(<"$COPY/system_info.txt")" $'\nHostname: box.example.org\n'
+}
+
+# The kernel, the environment and the logs of a Linux machine all name it.
+test_archive_does_not_name_the_host() {
+  local RUN_HOME report rc=0
+  local -a RUN_WITH
+  private_home named
+  fake_command named uname 'case "$1" in
+    -n) echo workbox7.example.org ;;
+    -a) echo "Linux workbox7.example.org 6.8.0-41-generic #41-Ubuntu SMP x86_64 GNU/Linux" ;;
+    -srvm) echo "Linux 6.8.0-41-generic #41-Ubuntu SMP x86_64" ;;
+    *) echo Linux ;;
+  esac'
+  RUN_WITH+=(HOST=workbox7 HOSTNAME=workbox7.example.org)
+  run_copy named '
+    collect_logs() {
+      print -r -- "Dec 27 10:00:01 workbox7 CRON[1]: from workbox7 workbox7.example.org" \
+        | sanitize > "$REPORT_DIR/logs/system.log"
+    }
+    main' collect_system_info > "$SANDBOX/named.log" 2>&1 || rc=$?
+  assert_success "$rc" || return
+  unpack_report
+  assert_empty "$(grep -rn workbox7 "$COPY/out")" "Should not name the host"
+  report="$(<"$COPY/out/system/system_info.txt")"
+  assert_contains "$report" $'\nHostname: <HOSTNAME>\n'
+  assert_contains "$report" $'\nLinux 6.8.0-41-generic #41-Ubuntu SMP x86_64\n'
+  assert_contains "$(<"$COPY/out/system/environment.txt")" $'\nHOSTNAME=<HOSTNAME>\n'
+  assert_contains "$(<"$COPY/out/logs/system.log")" " CRON[1]: from "
 }
 
 test_reports_have_no_false_failures() {

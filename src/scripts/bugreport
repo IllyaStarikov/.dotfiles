@@ -34,6 +34,7 @@ readonly CHECKHEALTH_FAILED="Neovim checkhealth timed out or failed after 30 sec
 readonly CUT_OFF="(incomplete: stopped at the time limit)"
 
 readonly CURRENT_USER="$(whoami 2>/dev/null)"
+readonly CURRENT_HOST="${$(uname -n 2>/dev/null)%%.*}"
 readonly MAX_LOG_LINES=2000
 
 # A report must not change the machine. rustup and its proxies (cargo, rustc)
@@ -262,8 +263,17 @@ sanitize() {
     local bare='<[^[:space:]>]*>?|[^[:space:]"'"'"'<][^[:space:]]*'
     local pem='[A-Z0-9 ]*PRIVATE KEY'
 
-    local -a user_rule=()
-    [[ -n "$CURRENT_USER" ]] && user_rule=(-e "s/$CURRENT_USER/<USER>/gI")
+    # The host comes first, as its name can contain that of the user. It is hidden
+    # only as it is written, so that a machine called ubuntu keeps "Ubuntu 24.04"
+    # in its report. The rule is there twice, because two names next to each other
+    # share the character between them, and a match uses it up.
+    local -a name_rules=()
+    if [[ -n "$CURRENT_HOST" && "$CURRENT_HOST" != localhost ]]; then
+        local host_rule="s/(^|[^A-Za-z0-9])$CURRENT_HOST(\\.[A-Za-z0-9.-]*)?([^A-Za-z0-9]|\$)/"
+        host_rule+='\1<HOSTNAME>\3/g'
+        name_rules+=(-e "$host_rule" -e "$host_rule")
+    fi
+    [[ -n "$CURRENT_USER" ]] && name_rules+=(-e "s/$CURRENT_USER/<USER>/gI")
 
     # Private keys first, as they span lines. The BEGIN and END lines stay, so
     # that the sweep still finds a key that a collector sanitized line by line.
@@ -344,7 +354,7 @@ sanitize() {
         -e 's/\/\/depot\/[^[:space:]]*/<DEPOT_PATH>/g' \
         -e 's/(Glug|googlespell|googlepaths|googlestyle|csimporter)/<REDACTED_PLUGIN>/g' \
         -e 's/<EMAIL>:[a-zA-Z0-9_-]+/<EMAIL>:<GITHUB_USER>/g' \
-        "${user_rule[@]}"
+        "${name_rules[@]}"
 }
 
 #######################################
@@ -435,7 +445,8 @@ collect_system_info() {
             csrutil status 2>/dev/null || echo "Unable to check SIP status"
         else
             echo "=== Linux System Info ==="
-            sanitize "$(uname -a)"
+            # Not -a, which adds the host name
+            sanitize "$(uname -srvm)"
             { lsb_release -a 2>/dev/null || cat /etc/os-release 2>/dev/null || echo "Distribution info not available"; } | sanitize
             echo
             echo "=== CPU Info ==="
