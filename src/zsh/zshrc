@@ -84,16 +84,27 @@ _zcompdump="${ZDOTDIR:-$HOME}/.zcompdump"
 # (N.mh-24): this file if it changed within the last 24 hours, or else nothing.
 # The array matters: inside [[ ]] a glob is a plain string that is never empty.
 _zcompdump_fresh=("$_zcompdump"(N.mh-24))
+# The full check takes directories that other users can write to out of fpath: a file in
+# them could replace any function. -C does not look, so it needs a list of what was found.
+_insecure_list="$_zcompdump-insecure"
 if (( ${#_zcompdump_fresh} )); then
+    if [[ -s "$_insecure_list" ]]; then
+        _insecure=("${(@f)$(<"$_insecure_list")}")
+        fpath=(${fpath:|_insecure})
+    fi
     compinit -C -d "$_zcompdump"
 else
+    _insecure=($fpath)
     # stderr: a plugin that dropped a completion leaves a dangling link behind,
     # and compinit complains about each one.
     compinit -i -d "$_zcompdump" 2>/dev/null
     # compinit does not write the dump when nothing changed. Record the check.
     touch -c "$_zcompdump"
+    _insecure=(${_insecure:|fpath})
+    command rm -f "$_insecure_list"
+    (( ${#_insecure} )) && print -rl -- $_insecure >"$_insecure_list"
 fi
-unset _zcompdump _zcompdump_fresh
+unset _zcompdump _zcompdump_fresh _insecure _insecure_list
 bashcompinit  # For compatibility with bash completions
 # zicompinit intentionally omitted — compinit already initialized above.
 # Only replay deferred completions from zinit's blockf ice.

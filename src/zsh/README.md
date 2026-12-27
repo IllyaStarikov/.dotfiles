@@ -95,7 +95,9 @@ alias py="python3"
 - Load `<tool> init` output through `_zsh_cache_source`. The cache file is named after
   the tool's real path and its arguments, so an upgrade or a changed flag refreshes it;
   otherwise it lasts 7 days. Never cache output that belongs to one shell (`fnm env`).
-- The full completion check runs once a day; other shells use `compinit -C`
+- The full completion check runs once a day; other shells use `compinit -C`. Both leave
+  out directories in `fpath` that other users can write to. `~/.zcompdump-insecure` lists
+  them, if there are any.
 - `zshrc` unsets `RPROMPT`, because `right_format` is empty in every Starship theme and
   asking for it would start a program at each prompt. Delete that line if you give the
   template a right prompt.
@@ -152,6 +154,9 @@ This is the zsh equivalent of vim's `set backspace=indent,eol,start`.
 **Slow startup**: Use `zinit wait` for plugins
 
 **Completions broken**: Run `rm -rf ~/.zcompdump* && exec zsh`
+
+**Completions of one directory missing**: If `~/.zcompdump-insecure` names it, run
+`chmod go-w` on that directory, then the command above
 
 **Script runs another version than the prompt**: `zshenv` adds a directory to `PATH`
 only when it is missing, so scripts inherit the order that `zshrc` set up. Compare

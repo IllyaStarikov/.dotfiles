@@ -359,6 +359,28 @@ test_broken_completion_link_prints_nothing() {
   assert_not_contains "$(<"$SANDBOX/stderr")" "_zzgone"
 }
 
+# compinit takes a directory that every user can write to out of fpath, because its files
+# could replace any function. Only the daily check looks for one.
+test_directory_that_others_can_write_to_stays_out_of_fpath() {
+  new_sandbox compdump_insecure
+  local completions="$SANDBOX/.dotfiles/src/zsh/completions" output
+  local probe='print -r -- "RESULT ${fpath[(Ie)$HOME/.dotfiles/src/zsh/completions]}" \
+    "${_comps[theme]:-none}"'
+  local -a results
+  chmod 777 "$completions"
+  # The shell that makes the check, the same one after a reload, and one that uses its dump
+  output="$(sandbox_zsh -ic "$probe; source ~/.zshrc; $probe"; sandbox_zsh -ic "$probe")"
+  results=("${(@)${(@M)${(@f)output}:#*RESULT *}##*RESULT }")
+  assert_equals "${(j:, :)results}" "0 none, 0 none, 0 none"
+
+  # The next check finds that the directory is in order.
+  chmod 755 "$completions"
+  touch -t 202001010000 "$SANDBOX/.zcompdump"
+  output="$(sandbox_zsh -ic "$probe"; sandbox_zsh -ic "$probe")"
+  results=("${(@)${(@M)${(@f)output}:#*RESULT *}##*RESULT }")
+  assert_equals "${(j:, :)results}" "1 _theme, 1 _theme" "the directory is still left out"
+}
+
 # --- Key bindings -----------------------------------------------------------
 
 test_editing_keys_work_in_both_vi_modes() {
