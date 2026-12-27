@@ -10,9 +10,10 @@
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+zmodload zsh/zpty
 
 readonly WORK="$(mktemp -d "$TEST_TMP_DIR/runner.XXXXXX")"
-readonly FIXTURE="$WORK/repo"
+readonly FIXTURE="$WORK/a repo" # a checkout can be in a directory with a space in its name
 readonly RAN_LOG="$WORK/ran.log"
 typeset -i BROKEN=0 RUN_RC=0
 RUN_OUT=""
@@ -51,6 +52,27 @@ run_runner() {
   RUN_RC=$?
 }
 
+# Like run_runner, but on a terminal. Usage: run_on_terminal [NAME=value]... [-- arguments]
+# With SEEN set, a test can wait for the file $REAL_HOME/seen: it is created when the
+# output contains that text. The exit status is not known.
+run_on_terminal() {
+  local -a vars=(PATH="$PATH" HOME="$WORK/home" TEST_TMP_DIR="$WORK/nested")
+  local chunk
+  while (( $# )) && [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  (( $# )) && shift
+  RUN_OUT="" RUN_RC=-1
+  rm -f "$WORK/home/seen"
+  zpty terminal "env -i ${(j: :)${(@q)vars}} zsh ${(q)FIXTURE}/test/runner.zsh ${(j: :)${(@q)@}}"
+  while zpty -r terminal chunk; do
+    RUN_OUT+="$chunk"
+    [[ -n "${SEEN:-}" && "$RUN_OUT" == *"$SEEN"* ]] && : >"$WORK/home/seen"
+  done
+  zpty -d terminal
+}
+
 # Usage: check <description> <command>...
 check() {
   test_case "$1"
@@ -65,6 +87,8 @@ check() {
 exits() { (( RUN_RC == $1 )); }
 says() { [[ "$RUN_OUT" == *"$1"* ]]; }
 silent_about() { [[ "$RUN_OUT" != *"$1"* ]]; }
+colored() { says $'\e['; }
+plain() { silent_about $'\e'; }
 
 # True when exactly the named test files ran, each of them once.
 ran() {
@@ -237,6 +261,12 @@ check "skipped checks are counted" says "Skipped:     0 files, 2 checks"
 check "skipped checks are listed with their reason" says "gadget: no gadget"
 check "every skipped check is listed" says "widget: no widget"
 
+mv "$FIXTURE/test/lib/test_helpers.zsh" "$WORK/helpers.zsh"
+run_runner -- unit/a_pass
+check "without the helpers no test runs" eval 'exits 1 && ran'
+check "and the missing file is named" says "lib/test_helpers.zsh"
+mv "$WORK/helpers.zsh" "$FIXTURE/test/lib/test_helpers.zsh"
+
 if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   add_test unit/i_hang_test.zsh 'sleep 30'
   run_runner TEST_TIMEOUT=1 -- unit/i_hang
@@ -286,7 +316,9 @@ run_runner -- unit/late
 check "shows a failure that comes after many passing checks" says "THE REASON <a> & b"
 check "names the failing case" says "the broken case"
 check "does not show the start of the output" silent_about "case 1"$'\n'
-check "says how to run the test again" says "runner.zsh unit/late_test.zsh -v"
+again=("${(@Q)${(z)$(sed -n 's/^Run it again:  //p' <<<"$RUN_OUT")}}")
+check "says how to run the test again" eval \
+  '[[ "${(F)again}" == "$FIXTURE/test/runner.zsh"$'\''\n'\''unit/late_test.zsh$'\''\n'\''-v ]]'
 
 add_test unit/early_test.zsh 'test_case "the broken case"' \
   'assert_equals got want "THE REASON"' "${passes[@]}"
@@ -366,6 +398,17 @@ add_test unit/a_test.zsh \
 run_runner TMUX=/x,1,0 KITTY_LISTEN_ON=unix:/x NVIM=/x ZDOTDIR=/x GIT_DIR=/x TMUX_TMPDIR=/x \
   -- unit/a_test.zsh
 check "running programs of the user are out of reach" exits 0
+
+# zshrc clones the plugins that it misses, so tests get the installed ones or no zinit.
+add_test unit/a_test.zsh 'print -r -- "zinit: ${ZINIT_HOME-unset} $DOTFILES_SKIP_ZINIT_INSTALL"' \
+  '[[ "${ZINIT_HOME-$HOME}" == "$HOME"* ]] || fail "outside HOME"' \
+  '[[ -z "${ZINIT_HOME:-}" || -f "$ZINIT_HOME/zinit.zsh" ]] || fail "not installed"' true
+run_runner ZINIT_HOME="$real_data/zinit/zinit.git" -- -v unit/a_test.zsh
+check "without an installed zinit there is no ZINIT_HOME" eval 'exits 0 && says "zinit: unset 1"'
+mkdir -p "$real_data/zinit/zinit.git"
+: >"$real_data/zinit/zinit.git/zinit.zsh"
+run_runner ZINIT_HOME="$real_data/zinit/zinit.git" -- unit/a_test.zsh
+check "with one, ZINIT_HOME is in the home of the test" exits 0
 
 if command -v git >/dev/null; then
   add_test unit/a_test.zsh 'cd "$TEST_TMP_DIR" && git init -q && git commit -q --allow-empty -m x' \
@@ -473,6 +516,85 @@ for setting in NO_COLOR=1 NO_COLOR=yes CI=1 CI=true GITHUB_ACTIONS=true CI_MODE=
 done
 run_runner CI=false
 check "CI=false is not CI mode" silent_about "[PASS]"
+
+add_test stress/a_test.zsh pass
+for entry in "CI=|30 300" "CI=1|60 300" "CI=true|60 300" "E2E_TEST=1|60 300" \
+  "TEST_TIMEOUT=200|200 200"; do
+  limits=(${=entry#*|})
+  run_runner "${entry%%|*}" -- -d --unit --stress
+  check "${entry%%|*} gives a unit test $limits[1] s and a stress test $limits[2] s" eval \
+    'says "unit/a_test.zsh (limit: $limits[1] s)" && says "stress/a_test.zsh (limit: $limits[2] s)"'
+done
+
+run_runner -- --unit
+check "the header names the categories that run" says $'\nCategories: unit\n'
+run_runner -- --unit --stress
+check "all of them" says $'\nCategories: unit, stress\n'
+rm -rf "$FIXTURE/test/stress"
+
+describe "Colors and the progress bar"
+
+add_test unit/b_test.zsh 'fail "boom"'
+run_runner
+check "a pipe gets no progress bar" eval 'silent_about $'\''\r'\'' && silent_about █'
+check "and no colors, also not in the output of a failed test" eval 'plain && says boom'
+check "but the same symbols as a terminal" says "[✓] a_test"
+run_runner -- -v
+check "nor with -v" eval 'plain && says "V=1"'
+run_runner -- --help
+check "nor in the help" plain
+check "the help names the command that was typed" says "Usage: $FIXTURE/test/runner.zsh [OPTIONS]"
+
+run_on_terminal
+check "a terminal gets a progress bar" eval 'says █ && says "] 100% (2/2)"'
+check "and colors" eval 'colored && silent_about "\\033" && says ✓'
+run_on_terminal NO_COLOR=1
+check "NO_COLOR=1 turns off both" eval 'plain && silent_about █ && says "[PASS] a_test"'
+run_on_terminal -- --no-color
+check "--no-color as well" eval 'plain && silent_about █ && says "[PASS] a_test"'
+run_on_terminal -- --help
+check "the help has colors on a terminal" eval 'colored && silent_about "\\033"'
+run_on_terminal NO_COLOR=1 -- --help
+check "but not with NO_COLOR=1" eval 'plain && says "Usage:"'
+
+rm "$FIXTURE/test/unit/b_test.zsh"
+add_test unit/a_test.zsh 'print "is shown"' \
+  'for i in {1..100}; do [[ -e "$REAL_HOME/seen" ]] && break; sleep 0.1; done' \
+  '[[ -e "$REAL_HOME/seen" ]] && pass || fail "not shown yet"'
+SEEN="is shown" run_on_terminal NO_COLOR=1 -- -v
+check "with -v, a terminal shows the output while the test runs" says "Passed:      1"
+
+describe "The JUnit report"
+
+readonly REPORT="$FIXTURE/test/test-results.xml"
+add_test unit/a_test.zsh pass
+odd_text=$'\e[31mred\e[K TEXT\e[0m \e]0;title\a<a href="x"> & ]]> a|b\x01\xff end'
+add_test 'unit/b&c_test.zsh' "print -r -- ${(q)odd_text}" 'exit 1'
+add_test unit/d_test.zsh 'skip_file "no <gadget> & \"widget\""'
+run_runner
+check "is not written unless it is asked for" test ! -e "$REPORT"
+run_on_terminal -- --junit
+if command -v python3 >/dev/null; then
+  RUN_OUT+=$'\n'"$(python3 - "$REPORT" 2>&1 <<'EOF'
+import sys
+from xml.etree import ElementTree
+
+root = ElementTree.parse(sys.argv[1]).getroot()
+print("counts:", *(root.get(name) for name in ("tests", "failures", "skipped")))
+for case in root.iter("testcase"):
+    print("case:", case.get("name"), *(f"{e.tag}: {e.text or e.get('message')}" for e in case))
+EOF
+)"
+  check "has the counts" says "counts: 3 1 1"
+  check "lists a passing test" says $'\ncase: a_test\n'
+  check "has the output of a failed test without control characters" \
+    says $'\ncase: b&c_test failure: Exit code 1: red TEXT <a href="x"> & ]]> a|b end\n'
+  check "has the reason of a skipped test" says 'case: d_test skipped: no <gadget> & "widget"'
+else
+  test_case "is valid XML"
+  skip "python3 is not installed"
+fi
+rm -f "$REPORT"
 
 describe "The test that downloads plugins"
 

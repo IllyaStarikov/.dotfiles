@@ -8,17 +8,17 @@ A focused, signal-driven test suite for validating dotfiles functionality.
 # Run the unit and functional tests
 ./test/runner.zsh
 
+# Run the unit tests only
+./test/runner.zsh --quick
+
 # Run everything
 ./test/runner.zsh --all
 
-# Run with debug output
+# Show the output of every test, and what the runner does
 ./test/runner.zsh --debug
 
-# Run in CI mode
+# Run in CI mode: plain output and longer time limits
 CI=1 ./test/runner.zsh
-
-# Run quick tests only
-./test/runner.zsh --quick
 
 # Run one file, a directory, or everything whose path contains some text
 ./test/runner.zsh unit/nvim/init_zsh_test.zsh
@@ -33,13 +33,34 @@ combined. Every category is searched unless a category (`--unit`) or a level
 (`--quick`) is given. A name that matches nothing is an error, and so is an
 unknown option.
 
+### Levels and Categories
+
+| Option | Categories |
+| --- | --- |
+| `--quick` | unit |
+| none, or `--standard` | unit, functional |
+| `--full`, or `--ci` for the same in CI mode | also integration, performance, workflows |
+| `--all` | also smoke, e2e, security, stress |
+
+`--unit`, `--functional` and so on select single categories and can be combined. The
+runner prints how many files each category has. `workflows` selects the unit tests of the
+GitHub workflows, which run once even when both categories are selected.
+`./test/runner.zsh --help` lists all options and environment variables.
+
 ## How the Runner Works
 
 **Jobs.** Test files run one after the other. `-j N` runs up to N of them at the
 same time, `--parallel` one per processor core. The output of a test is then
 printed when it ends, in the same order as with one job. Performance and stress
-tests always run alone. With `-v` and one job, output appears while a test runs.
-On a busy machine, tests with a time limit can fail with more jobs.
+tests always run alone. With `-v` and one job, a terminal shows the output while a
+test runs. On a busy machine, tests with a time limit can fail with more jobs.
+
+**Time limits.** A test file has 30 seconds, files that start Neovim many times 60 and
+stress tests 300. In CI mode no limit is below 60. `TEST_TIMEOUT` sets one limit for all.
+
+**Output.** Colors and the progress bar appear only on a terminal, and not with
+`--no-color`, `NO_COLOR=1` or in CI mode. `--junit` also writes the results to
+`test/test-results.xml`.
 
 **Failures.** For a failed test the runner prints every failed check with the
 name of its test case, the last 20 lines of output, the path of the full output
@@ -89,7 +110,8 @@ the real home (`ZDOTDIR`, `RIPGREP_CONFIG_PATH`) are unset. Tmux servers that a
 test leaves behind are stopped.
 
 None of this applies to a test file that is started directly with `zsh`, except
-for the tmux guard, which `lib/test_helpers.zsh` puts into `PATH` as well.
+for the tmux guard, which `lib/test_helpers.zsh` puts into `PATH` as well. Such a
+file needs a `TEST_TMP_DIR`, and a private `HOME` if it can change anything there.
 
 ### Tests and tmux
 
@@ -154,15 +176,15 @@ Test results are logged to standard output with color-coded status:
 test/
 ├── runner.zsh          # Main test runner (Zsh)
 ├── security_test.zsh   # Security vulnerability scanning
-├── e2e/                # Docker-based end-to-end tests
-├── examples/           # Reference/example tests
-├── functional/         # Functional tests (< 30s)
-├── integration/        # Integration tests (< 60s)
-├── lib/                # Test framework and helpers
+├── e2e/                # End-to-end tests; e2e/runner.zsh runs those in Docker
+├── fixtures/           # Sample files in several languages
+├── functional/         # Tests of Neovim, git, tmux and zsh as they are used
+├── integration/        # Tests of several components together
+├── lib/                # Test framework and helpers, see lib/README.md
 ├── performance/        # Performance regression tests
 ├── smoke/              # Quick validation tests (smoke + regression)
 ├── stress/             # Edge case and extreme condition tests
-├── unit/               # Unit tests (< 5s)
+├── unit/               # Tests of single configuration files and scripts
 │   ├── framework/      # Tests of runner.zsh and lib/ themselves
 │   ├── config/         # App configuration tests (kitty, wezterm, tmux, etc.)
 │   ├── lib/            # Library function tests
@@ -188,9 +210,9 @@ test/
 Failure propagation: the runner starts each test file through a wrapper that
 reports the file's `pass`/`fail`/`skip` counts when the shell exits. A file with
 a failed assertion fails whatever its exit status is, so an unconditional
-`exit 0` or an EXIT trap of its own cannot hide the failure. Inside
-`run_test_functions`, a `test_*` function returning non-zero is counted as a
-failure even if it never calls `fail()`.
+`exit 0` or an EXIT trap of its own cannot hide the failure. A file that is started
+directly with `zsh` also ends with 1 then. Inside `run_test_functions`, a `test_*`
+function returning non-zero is counted as a failure even if it never calls `fail()`.
 
 Skips: a file that cannot run at all calls `skip_file "reason"` (exit 77); it is
 counted as skipped, not passed. Single checks skipped with `skip "reason"` inside
@@ -199,15 +221,16 @@ a file that runs are counted and listed at the end of the summary.
 A file that defines `test_*` functions must call them, either itself or through
 `run_test_functions`. `unit/framework/helpers_test.zsh` checks this.
 
-Gotcha: `assert_x || assert_y` chains count a failure for every missed
-alternative (each assert calls `fail()` internally before `||` moves on).
-Put the alternative that actually matches first, or use a plain `if grep`
-with an explicit `pass`/`fail`/`skip`.
+Gotcha: assertions joined with `||` count a failure for every missed alternative,
+because each of them calls `fail()` before `||` moves on. To accept one of several
+texts, use `assert_match "$output" "this|that"`.
 
 Safety: test files that execute `install.sh`, `symlinks.sh`, `uninstall.sh`,
 or `switch-theme.sh` MUST still sandbox `HOME` (and `XDG_CONFIG_HOME` where
 read) into `$TEST_TMP_DIR` first, because a test file can be started without the
-runner. `symlinks.sh` deletes and recreates `~/.config/nvim` on real runs.
+runner. On real runs `symlinks.sh` moves whatever is in the way of a link into
+`~/.dotfiles.backups`. Start setup scripts with `zsh -f`: another zsh started after
+the links were made reads the linked `~/.zshenv`.
 
 Before running `theme` or `switch-theme.sh`, call `sandbox_theme` (in
 `lib/test_helpers.zsh`). Sandboxing `HOME` is not enough for these: they also
@@ -217,40 +240,47 @@ test file that switches themes to its list.
 
 ## Adding New Tests
 
-Create a new test file in the appropriate category:
+Create `<category>/<name>_test.zsh`, for example `unit/scripts/my_script_test.zsh`:
 
 ```bash
 #!/usr/bin/env zsh
-set -euo pipefail
+# Test: my-script
 
-# Source test framework
+# The runner sets these. The defaults are for a file that is started directly.
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-describe "My Feature"
+describe "my-script"
 
-test_case "Feature should work"
-if [[ condition ]]; then
-    pass
-else
-    fail "Expected X but got Y"
-fi
+test_prints_its_input() {
+  local output
+  output="$("$DOTFILES_DIR/src/scripts/my-script" hello)"
+  assert_success $?
+  assert_equals "$output" "hello"
+}
+
+run_test_functions
 ```
 
-Make it executable and run via `runner.zsh`.
+Run it with `./test/runner.zsh unit/scripts/my_script_test.zsh`. The runner finds every
+`.zsh` file in a category directory; the executable bit does not matter. Fewer directory
+levels need fewer `:h` in the default for `TEST_DIR`. [`lib/README.md`](lib/README.md)
+lists the assertions and helpers.
 
 ## Design Principles
 
 1. **Signal over Coverage** - Test what matters, not everything
 2. **Fast Feedback** - All tests should complete quickly
 3. **Clear Failures** - Error messages should be actionable
-4. **No Dependencies** - Use only Python stdlib
+4. **Few Dependencies** - The suite needs zsh, git and `timeout` from coreutils. A test
+   that needs another tool, such as nvim, tmux or python3, skips when it is missing
 5. **Reproducible** - Tests should be deterministic
 
 ## Test Coverage
 
 The suite includes:
 
-- **77 test files** across all categories
 - **Unit tests** for each script and configuration
 - **Functional tests** for plugin functionality
 - **Integration tests** for multi-component workflows

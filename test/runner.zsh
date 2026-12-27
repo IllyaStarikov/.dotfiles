@@ -15,6 +15,7 @@ zmodload -F zsh/files b:zf_ln b:zf_mkdir
 # ============================================================================
 
 # Paths
+readonly COMMAND="$0" # as it was typed, for the help
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export TEST_DIR="$SCRIPT_DIR"
 export DOTFILES_DIR="$(dirname "$TEST_DIR")"
@@ -53,6 +54,7 @@ done
 NO_COLOR="${NO_COLOR:+1}"
 NO_COLOR="${NO_COLOR:-0}"
 BAIL_ON_FAIL=0
+JUNIT=0
 JOBS=1 # Test files run at the same time
 
 # Test selection
@@ -101,31 +103,39 @@ typeset -a TEST_RESULTS
 # COLORS AND OUTPUT
 # ============================================================================
 
+# True when the output goes to a terminal and colors are not turned off.
+use_color() {
+  [[ -t 1 ]] && (( ! NO_COLOR ))
+}
+
+# Copy text from stdin to stdout without the escape sequences for colors, cursor
+# movements and window titles.
+strip_escapes() {
+  local esc=$'\033' bell=$'\a'
+  LC_ALL=C sed -E \
+    -e "s,${esc}\\[[0-9;:?<=>]*[ -/]*[@-~],,g" \
+    -e "s,${esc}\\][^${bell}${esc}]*(${bell}|${esc}\\\\),,g"
+}
+
 setup_colors() {
   # Auto-detect CI environments and disable colors
   if (( CI_MODE )); then
     NO_COLOR=1
   fi
 
-  if [[ -t 1 ]] && [[ $NO_COLOR -eq 0 ]]; then
-    RED='\033[0;31m'
-    GREEN='\033[0;32m'
-    YELLOW='\033[0;33m'
-    BLUE='\033[0;34m'
-    MAGENTA='\033[0;35m'
-    CYAN='\033[0;36m'
-    WHITE='\033[0;37m'
-    BOLD='\033[1m'
-    DIM='\033[2m'
-    NC='\033[0m' # No Color
+  if use_color; then
+    RED=$'\033[0;31m'
+    GREEN=$'\033[0;32m'
+    YELLOW=$'\033[0;33m'
+    BLUE=$'\033[0;34m'
+    BOLD=$'\033[1m'
+    DIM=$'\033[2m'
+    NC=$'\033[0m' # No Color
   else
     RED=''
     GREEN=''
     YELLOW=''
     BLUE=''
-    MAGENTA=''
-    CYAN=''
-    WHITE=''
     BOLD=''
     DIM=''
     NC=''
@@ -148,16 +158,6 @@ gh_annotation() {
   fi
 }
 
-# Start a collapsible group in GitHub Actions logs
-gh_group_start() {
-  [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::group::$1"
-}
-
-# End a collapsible group
-gh_group_end() {
-  [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::endgroup::"
-}
-
 # Logging functions
 log() {
   local level="$1"
@@ -175,23 +175,23 @@ log() {
 
   case "$level" in
     ERROR)
-      echo -e "${RED}[ERROR]${NC} ${timestamp} - $message" >&2
+      print -r -- "${RED}[ERROR]${NC} ${timestamp} - $message" >&2
       ;;
     WARN)
-      echo -e "${YELLOW}[WARN]${NC} ${timestamp} - $message" >&2
+      print -r -- "${YELLOW}[WARN]${NC} ${timestamp} - $message" >&2
       ((WARNINGS++))
       ;;
     INFO)
-      echo -e "${BLUE}[INFO]${NC} ${timestamp} - $message"
+      print -r -- "${BLUE}[INFO]${NC} ${timestamp} - $message"
       ;;
     SUCCESS)
-      echo -e "${GREEN}[${check_mark}]${NC} $message"
+      print -r -- "${GREEN}[${check_mark}]${NC} $message"
       ;;
     FAIL)
-      echo -e "${RED}[${x_mark}]${NC} $message"
+      print -r -- "${RED}[${x_mark}]${NC} $message"
       ;;
     DEBUG)
-      (( DEBUG )) && echo -e "${DIM}[DEBUG]${NC} ${timestamp} - $message" >&2
+      (( DEBUG )) && print -r -- "${DIM}[DEBUG]${NC} ${timestamp} - $message" >&2
       ;;
     *)
       echo "$message"
@@ -199,35 +199,24 @@ log() {
   esac
 }
 
-# Progress indicator
+# The progress bar is for somebody who watches the run.
+progress_enabled() {
+  (( ! VERBOSE )) && use_color
+}
+
+# Usage: show_progress <number of the current test> <number of tests>
 show_progress() {
-  # Skip progress bar in CI - it creates noise in logs
-  [[ $NO_COLOR -eq 1 ]] && return
+  progress_enabled || return 0
+  local percent=$(($1 * 100 / $2)) bar="$GREEN"
+  repeat $((percent / 2)); do bar+="█"; done
+  bar+="$NC"
+  repeat $((50 - percent / 2)); do bar+="░"; done
+  print -rn -- $'\r'"[$bar] $percent% ($1/$2)"
+}
 
-  local current=$1
-  local total=$2
-  local percent=$((current * 100 / total))
-  local filled=$((percent / 2))
-
-  # Ensure filled doesn't exceed 50 and calculate empty correctly
-  if [[ $filled -gt 50 ]]; then
-    filled=50
-  fi
-  local empty=$((50 - filled))
-
-  # For 100%, ensure the bar is fully green
-  if [[ $percent -eq 100 ]]; then
-    filled=50
-    empty=0
-  fi
-
-  printf "\r[${GREEN}"
-  printf "%0.s█" $(seq 1 $filled)
-  printf "${NC}"
-  if [[ $empty -gt 0 ]]; then
-    printf "%0.s░" $(seq 1 $empty)
-  fi
-  printf "] ${percent}%% ($current/$total)"
+clear_progress() {
+  progress_enabled && printf "\r%-80s\r" " "
+  return 0
 }
 
 # ============================================================================
@@ -235,13 +224,12 @@ show_progress() {
 # ============================================================================
 
 usage() {
-  # Initialize colors if not already done
-  [[ -z "${BOLD:-}" ]] && setup_colors
+  setup_colors
 
   cat <<EOF
 ${BOLD}Dotfiles Unified Test Runner${NC}
 
-${BOLD}Usage:${NC} $0 [OPTIONS] [TEST...]
+${BOLD}Usage:${NC} $COMMAND [OPTIONS] [TEST...]
 
 ${BOLD}Selecting Tests:${NC}
   A TEST is a test file, a directory, the start or any part of a path below
@@ -251,8 +239,8 @@ ${BOLD}Selecting Tests:${NC}
 ${BOLD}Test Levels:${NC}
   --quick         Run the unit tests only
   --standard      Run the unit and functional tests (default)
-  --full          Run complete test suite including performance tests
-  --ci            CI mode with artifacts and reporting
+  --full          Also run the integration, performance and workflow tests
+  --ci            Run the tests of --full in CI mode
 
 ${BOLD}Test Categories:${NC}
   --unit          Run unit tests only
@@ -273,7 +261,7 @@ ${BOLD}Output Options:${NC}
   -v, --verbose   Show detailed output
   -d, --debug     Enable debug logging
   --no-color      Disable colored output
-  --junit         Output JUnit XML report
+  --junit         Write a JUnit XML report to test/test-results.xml
 
 ${BOLD}Execution Options:${NC}
   -j, --jobs N    Run N test files at the same time (default: 1).
@@ -283,20 +271,20 @@ ${BOLD}Execution Options:${NC}
   --exclude PAT   Exclude tests whose path below test/ matches a regex
 
 ${BOLD}Examples:${NC}
-  $0                          # Run standard tests
-  $0 --quick                  # Quick smoke test
-  $0 --unit nvim              # Run Neovim unit tests
-  $0 unit/nvim/init_zsh_test.zsh  # Run one test file
-  $0 integration/setup        # Run the setup integration tests
-  $0 --full --ci              # Full CI test run
-  $0 --debug "*_zsh_test.zsh"  # Debug specific tests
+  $COMMAND                          # Run standard tests
+  $COMMAND --quick                  # Run the unit tests
+  $COMMAND --unit nvim              # Run Neovim unit tests
+  $COMMAND unit/nvim/init_zsh_test.zsh  # Run one test file
+  $COMMAND integration/setup        # Run the setup integration tests
+  $COMMAND --full --ci              # Full CI test run
+  $COMMAND --debug "*_zsh_test.zsh"  # Debug specific tests
 
 ${BOLD}Environment Variables:${NC}
   TEST_TMP_DIR    Where to create the temporary directory of the run
                   (default: /tmp)
   TEST_TIMEOUT    Time limit for each test file, in seconds
   NETWORK_TESTS   Set to 1 to run optional_plugin_test
-  CI              Set to 1 for CI mode
+  CI              Set to 1 for CI mode: plain output, longer time limits
   DEBUG, VERBOSE  Set to 1 for debug or detailed output
   NO_COLOR        Set to 1 to disable colors
 
@@ -447,7 +435,7 @@ time_limit() {
 
   # Neovim plugins are slow on their first start in CI.
   if [[ $CI_MODE -eq 1 || "${NONINTERACTIVE:-0}" == 1 || "${E2E_TEST:-0}" == 1 ]]; then
-    [[ "${file:t}" != *init* && "$file" != unit/framework/* ]] && limit=60
+    (( limit < 60 )) && limit=60
   fi
 
   print "${TEST_TIMEOUT:-$limit}"
@@ -502,7 +490,8 @@ start_test() {
   local file="$1" dir entry
   local -a reply command
 
-  log DEBUG "Running test: $file"
+  TEST_LIMIT[$file]="$(time_limit "$file")"
+  log DEBUG "Running $file (limit: $TEST_LIMIT[$file] s)"
   TEST_ID[$file]=$((${#TEST_ID} + 1))
   dir="$RUN_ROOT/$TEST_ID[$file]"
   zf_mkdir -p "$dir/tmp" "$dir/home"/{.config,.cache/nvim,.local/state,.local/share}
@@ -517,7 +506,6 @@ start_test() {
   [[ -f "$RUN_ROOT/mason-registry-update" ]] \
     && cp "$RUN_ROOT/mason-registry-update" "$dir/home/.cache/nvim/"
 
-  TEST_LIMIT[$file]="$(time_limit "$file")"
   test_environment "$dir"
   command=(env "${reply[@]}")
   if (( $+commands[gtimeout] )); then
@@ -528,7 +516,7 @@ start_test() {
   command+=(zsh "$RUN_ROOT/wrapper.zsh" "$TEST_DIR/$file" "$dir/counts")
 
   TEST_STARTED[$file]=$EPOCHREALTIME
-  if (( VERBOSE && JOBS == 1 )); then
+  if (( VERBOSE && JOBS == 1 )) && [[ -t 1 ]]; then
     # With one test at a time its output can be shown while it runs.
     "${command[@]}" 2>&1 </dev/null &
   else
@@ -591,20 +579,12 @@ remove_test_dir() {
   rm -rf "$dir"
 }
 
-progress_enabled() {
-  (( ! VERBOSE && ! NO_COLOR ))
-}
-
-clear_progress() {
-  progress_enabled && printf "\r%-80s\r" " "
-  return 0
-}
-
 # Print the part of a failed test's output that explains the failure: each
 # failed check with the name of its test case, then the end of the output.
+# Usage: print_failure <line of output>...
 print_failure() {
-  local log_file="$1" tail_lines=20 i case_line="" in_failure=0
-  local -a lines=("${(@f)$(<$log_file)}")
+  local tail_lines=20 i case_line="" in_failure=0
+  local -a lines=("$@")
   local tail_start=$((${#lines} - tail_lines + 1))
   (( tail_start < 1 )) && tail_start=1
 
@@ -643,7 +623,11 @@ report_test() {
   fi
   (( failed_checks > 0 )) && [[ $rc -eq 0 || $rc -eq 77 ]] && rc=1
 
-  [[ -f "$dir/output.log" ]] && output=("${(@f)$(<$dir/output.log)}")
+  if [[ -f "$dir/output.log" ]] && use_color; then
+    output=("${(@f)$(<$dir/output.log)}")
+  elif [[ -f "$dir/output.log" ]]; then
+    output=("${(@f)$(strip_escapes <$dir/output.log)}")
+  fi
   clear_progress
   (( VERBOSE )) && (( ${#output} )) && print -rl -- "${output[@]}"
 
@@ -676,21 +660,23 @@ report_test() {
     stop_escaped_processes "$file"
   else
     title="EXIT $rc"
-    message="Exit code $rc${output:+: ${(j: :)output[-5,-1]}}"
+    # A range that starts before the first line would be empty.
+    (( ${#output} > 5 )) && message="${(j: :)output[-5,-1]}" || message="${(j: :)output}"
+    message="Exit code $rc${message:+: $message}"
   fi
   log FAIL "$name - $title"
   TEST_RESULTS+=("$name|fail|$duration|$message")
   gh_annotation "error" "$TEST_DIR/$file" "Test failed: $name - $title"
 
   if (( ${#output} && ! VERBOSE )); then
-    print_failure "$dir/output.log"
+    print_failure "${output[@]}"
   fi
   if [[ -f "$dir/output.log" ]]; then
     print -r -- "Full output: $dir/output.log"
   else
     print -r -- "Files of the test: $dir"
   fi
-  print -r -- "Run it again:  $TEST_DIR/runner.zsh $file -v"
+  print -r -- "Run it again:  ${(q-)TEST_DIR}/runner.zsh ${(q-)file} -v"
   return 1
 }
 
@@ -707,7 +693,7 @@ run_test_category() {
   # These measure time and load, so nothing else may run next to them.
   [[ "$category" == (performance|stress) ]] && jobs=1
 
-  progress_enabled && show_progress 1 "$total"
+  show_progress 1 "$total"
   while (( reported < total )); do
     while (( started < total && ${#TEST_PID} < jobs )); do
       ((started++))
@@ -725,7 +711,7 @@ run_test_category() {
         stop_running_tests
         return 1
       fi
-      (( reported < total )) && progress_enabled && show_progress "$((reported + 1))" "$total"
+      (( reported < total )) && show_progress "$((reported + 1))" "$total"
     done
   done
 
@@ -818,32 +804,8 @@ EOT
 write_wrapper() {
   cat <<'EOT'
 #!/usr/bin/env zsh
-# Source test helpers if not already sourced
-if ! type test_case >/dev/null 2>&1; then
-  if [[ -f "$TEST_DIR/lib/test_helpers.zsh" ]]; then
-    source "$TEST_DIR/lib/test_helpers.zsh"
-  fi
-fi
-
-# Add missing test functions that some tests expect
-if ! type test_suite >/dev/null 2>&1; then
-  test_suite() { echo "=== $* ==="; }
-fi
-
-if ! type nvim_test >/dev/null 2>&1; then
-  nvim_test() {
-    # Simple nvim headless test
-    local cmd=$1
-    nvim --headless -c "$cmd" -c 'qa!' 2>/dev/null
-    return $?
-  }
-fi
-
-# Required environment variables; the parent runner exports these.
-# Fail fast instead of falling back to a single user's hardcoded path.
-: "${DOTFILES_DIR:?DOTFILES_DIR must be set by the test runner}"
-: "${TEST_DIR:=$DOTFILES_DIR/test}"
-: "${TEST_TMP_DIR:?TEST_TMP_DIR must be set by the test runner}"
+# Without the helpers a test could only fail in confusing ways.
+source "$TEST_DIR/lib/test_helpers.zsh" || exit 1
 
 # Tests that source src/zsh/zshrc must never trigger zinit's network
 # bootstrap (sandboxed HOMEs have no zinit checkout).
@@ -852,7 +814,8 @@ export DOTFILES_SKIP_ZINIT_INSTALL=1
 # Report the counters and the reasons for skipped checks to the runner. Many
 # test files end with an unconditional `exit 0`, so the exit status alone does
 # not show a failed assertion. zshexit also runs when a test sets its own EXIT
-# trap, and never in a subshell.
+# trap. A subshell that calls `exit` reports as well, but the test ends after it
+# and replaces that.
 typeset -r __runner_counts_file="$2"
 zshexit() {
   emulate -L zsh
@@ -960,6 +923,18 @@ generate_report() {
   echo "$sep"
 }
 
+# Print text that can be put into an XML element or attribute. XML allows neither
+# control characters nor bytes that are not valid UTF-8, not even escaped.
+xml_escape() {
+  if [[ "$1" != *[^A-Za-z0-9_-]* ]]; then
+    print -r -- "$1" # which is most names, without starting five processes
+    return
+  fi
+  print -r -- "$1" | strip_escapes | LC_ALL=C tr -d '\000-\010\013\014\016-\037' \
+    | iconv -c -f UTF-8 -t UTF-8 \
+    | LC_ALL=C sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
 generate_junit_report() {
   local report_file="${1:-$TEST_DIR/test-results.xml}"
   local timestamp=$(date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S)
@@ -979,23 +954,18 @@ EOF
     local duration="${rest%%|*}"
     local message="${rest#*|}"
 
-    # Escape XML special characters in name and message
-    name="${name//&/&amp;}"
-    name="${name//</&lt;}"
-    name="${name//>/&gt;}"
-    name="${name//\"/&quot;}"
-    message="${message//&/&amp;}"
-    message="${message//</&lt;}"
-    message="${message//>/&gt;}"
+    name="$(xml_escape "$name")"
+    message="$(xml_escape "$message")"
 
-    echo "    <testcase name=\"$name\" classname=\"dotfiles\" time=\"$duration\">" >>"$report_file"
+    print -r -- "    <testcase name=\"$name\" classname=\"dotfiles\" time=\"$duration\">" \
+      >>"$report_file"
 
     case "$test_status" in
       fail)
-        echo "      <failure message=\"Test failed\"><![CDATA[$message]]></failure>" >>"$report_file"
+        print -r -- "      <failure message=\"Test failed\">$message</failure>" >>"$report_file"
         ;;
       skip)
-        echo "      <skipped message=\"$message\"/>" >>"$report_file"
+        print -r -- "      <skipped message=\"$message\"/>" >>"$report_file"
         ;;
     esac
 
@@ -1243,7 +1213,7 @@ main() {
   echo
   echo "${BOLD}Dotfiles Test Runner${NC}"
   echo "$sep"
-  echo "Level: $TEST_LEVEL"
+  echo "Categories: ${(j:, :)${(@u)SELECTION%%:*}}"
   (( ${#TEST_PATTERNS} )) && echo "Pattern: ${(j:, :)TEST_PATTERNS}"
   [[ -n "$EXCLUDE_PATTERN" ]] && echo "Exclude: $EXCLUDE_PATTERN"
   echo "$sep"
@@ -1262,7 +1232,7 @@ main() {
 
   # Generate reports
   generate_report
-  [[ "${JUNIT:-0}" -eq 1 ]] && generate_junit_report "$TEST_DIR/test-results.xml"
+  (( JUNIT )) && generate_junit_report "$TEST_DIR/test-results.xml"
   generate_github_summary
 
   # Exit with appropriate code

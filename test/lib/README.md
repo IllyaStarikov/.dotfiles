@@ -4,9 +4,28 @@ Shared test framework and helpers for all test suites.
 
 ## Files
 
+- `test_helpers.zsh` - Test cases, assertions and helpers. Every test file sources it
 - `framework.zsh` - `test_helpers.zsh` plus `log` and default paths, for older tests
-- `test_helpers.zsh` - Main test framework (assertions, helpers, Neovim test utilities)
 - `guard/tmux` - Stands in front of the real tmux and refuses the live server
+- `check_shell_syntax.zsh` - Script that checks every shell script in the repository
+
+These prepare a private environment for one kind of test. The comment at the top of
+each file explains its functions.
+
+- `install_sandbox.zsh` - Run the scripts of `src/setup` with fake commands only
+  (`new_sandbox`, `fake`, `run_install`, `calls`)
+- `zsh_sandbox.zsh` - Start shells with this checkout's `zshenv` and `zshrc`
+  (`new_sandbox`, `sandbox_zsh`, `make_stub`)
+- `tmux_sandbox.zsh` - Private tmux servers and a safe end for them
+  (`new_tmux_sandbox`, `sandbox_tmux`, `stop_tmux_sandbox`)
+- `nvim_sandbox.zsh` - Run the Neovim configuration without plugins, headless or on a
+  terminal (`nvim_sandbox_init`, `nvim_sandbox_config`, `nvim_sandbox_driver`)
+- `nvim_embed.zsh` - Type keys into a Neovim with some of the installed plugins
+  (`nvim_embed_setup`, `nvim_embed_run`); `nvim_embed.lua` is its Lua side
+- `nvim_full.zsh` - Type keys into the complete Neovim configuration
+  (`nvim_full_setup`, `nvim_full_run`); `nvim_full.lua` is its Lua side
+- `workflow_sandbox.zsh` - Run the steps of a GitHub workflow with fake commands
+  (`new_runner`, `run_job`, `run_step`)
 
 ## Usage
 
@@ -28,18 +47,44 @@ fi
 ### Test Organization
 
 ```bash
-describe "Suite Name"    # Group tests
-test_case "Test Name"    # Individual test
-it "should do X"        # BDD style
+describe "Group"                     # Print a heading
+test_case "Name"                     # Name the checks that follow
+it "should do X"                     # The same
 ```
+
+### Results
+
+```bash
+pass                                 # Count a passed check
+fail "reason"                        # Count a failed check; returns 1
+skip "reason"                        # Count a skipped check
+skip_file "reason"                   # Skip the whole file: stop with status 77
+```
+
+A file with a failed check ends with a status other than 0, also when it is started
+without the runner and when its last line is `exit 0`. Checks in a subshell are not
+counted, because the counters are variables.
 
 ### Assertions
 
 ```bash
-assert_file_exists "/path"
-assert_command_exists "git"
 assert_equals "$actual" "$expected"
-assert_contains "$text" "substring"
+assert_not_equals "$actual" "$unwanted"
+assert_contains "$text" "part"
+assert_not_contains "$text" "part"
+assert_match "$text" "this|that"     # Extended regular expression
+assert_empty "$text"
+assert_not_empty "$text"
+assert_less_than "$number" 10
+assert_greater_than "$number" 10
+assert_success "$status"             # Without an argument: $?
+assert_failure "$status"
+assert_file_exists "/path"
+assert_file_contains "/path" "text"  # Basic regular expression
+assert_file_executable "/path"       # Also called assert_executable
+assert_directory_exists "/path"
+assert_symlink_exists "/path"
+assert_command_exists "git"
 ```
 
 Every assertion takes an optional message as its last argument. A failure prints
@@ -47,31 +92,36 @@ the message, the compared values and the line that failed. Numeric assertions
 fail when an operand is not an integer, and `assert_contains` fails when the text
 to look for is empty.
 
-### Test Results
-
-```bash
-pass                    # Mark success
-fail "reason"          # Mark failure
-skip "reason"          # Skip test
-skip_file "reason"     # Skip the whole file and stop
-```
+An assertion that holds prints and counts nothing: call `pass` after the last one, or
+write a test function. Do not join assertions with `||`, since each one that does not
+hold counts as a failure. `assert_match` accepts one of several texts.
 
 ### Running Test Functions
 
 ```bash
 test_something() { assert_equals "$(my_command)" "expected"; }
 
-run_test_functions     # Run every test_* function in this file, one result each
-run_tests              # Print totals; status 1 on a failure or if nothing ran
+run_test_functions                   # Run every test_* function, one result each
+test_suite "Name" test_something     # Run only the named ones, under a heading
+run_tests                            # Print totals; status 1 on a failure or if nothing ran
 ```
+
+`run_test_functions` counts a function as passed when it returns 0 and recorded no
+failure, as skipped when it calls `skip` or returns 77, and otherwise as failed.
 
 ### Helpers
 
 ```bash
-setup_test             # Prepare environment
-cleanup_test           # Clean up
-sandbox_theme          # Call before running `theme` or switch-theme.sh
+setup_test                           # Empty TEST_TMP_DIR
+cleanup_test                         # The same, at the end
+sandbox_theme                        # Call before running `theme` or switch-theme.sh
+nvim_plugins_synced                  # True when the Neovim plugins are installed
+nvim_test "name" "lua code" "text"   # Run Lua in Neovim and look for the text
 ```
+
+`nvim_test` starts the whole configuration. A file that uses it calls `skip_file`
+when `nvim_plugins_synced` is false, because CI does not install the plugins in every
+job.
 
 To replace a command, write a small executable into a directory in
 `$TEST_TMP_DIR` and put that directory first in `PATH`. A shell function does not
@@ -93,13 +143,6 @@ A refusal prints `tmux (test guard): refused` with the reason and exits with 1.
 It means that the test has to name a socket of its own; see "Tests and tmux" in
 [`../README.md`](../README.md) for the rules. `unit/framework/tmux_guard_test.zsh`
 tests the guard with a recorder in place of tmux.
-
-## Features
-
-- Colored output with emoji indicators
-- Test counters and summary
-- Temporary file management
-- Performance benchmarking
 
 ## Why Zsh
 

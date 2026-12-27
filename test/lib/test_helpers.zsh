@@ -38,6 +38,19 @@ source "${DOTFILES}/src/lib/init.zsh" 2>/dev/null || {
 (( ${+SKIP_REASONS} )) || typeset -ga SKIP_REASONS=()
 : ${__CURRENT_TEST_CASE:=}
 
+# A failed check fails the test file, whatever its last command returned: many files end
+# in `exit 0`. An EXIT trap of the file does not get in the way of this. Subshells inherit
+# the counters, but their exit status answers another question.
+(( ${+__TEST_SUBSHELL} )) || typeset -gi __TEST_SUBSHELL=$ZSH_SUBSHELL
+_exit_with_failures() {
+  local rc=$?
+  (( ZSH_SUBSHELL == __TEST_SUBSHELL && ${FAILED:-0} > 0 )) || return 0
+  [[ "$rc" == (0|77) ]] && exit 1
+  return 0
+}
+typeset -ga zshexit_functions
+zshexit_functions=("${(@)zshexit_functions:#_exit_with_failures}" _exit_with_failures)
+
 # Test framework functions
 test_case() {
   __CURRENT_TEST_CASE="$1"
@@ -101,14 +114,6 @@ skip_file() {
   exit 77
 }
 
-# Timing helper
-measure_time_ms() {
-  local start=$(date +%s%N)
-  eval "$1" >/dev/null 2>&1
-  local end=$(date +%s%N)
-  echo $(((end - start) / 1000000))
-}
-
 # Test suite functions for organization
 describe() {
   echo -e "\n${CYAN}━━━ $1 ━━━${NC}"
@@ -146,19 +151,6 @@ sandbox_theme() {
   export THEME_TTY=/dev/null
   unset TMUX TMUX_PANE
   mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-}
-
-# Run individual test with description
-run_test() {
-  local description="$1"
-  local test_function="$2"
-
-  test_case "$description"
-  if $test_function; then
-    return 0
-  else
-    return 1
-  fi
 }
 
 # Assertion helpers
@@ -339,39 +331,37 @@ test_suite() {
   done
 }
 
-# Neovim test helper with expected output
+# Run Lua code in a headless Neovim and check what it prints.
+# Usage: nvim_test <test name> <Lua code> [expected text]
+# Without an expected text, the output must not mention an error.
 nvim_test() {
-  local test_name=$1
-  local lua_code=$2
-  local expected=${3:-}
+  local test_name="$1" lua_code="$2" expected="${3:-}" output rc
 
   # Async tests schedule work via vim.defer_fn and call vim.cmd('qa!')
   # themselves when done; appending -c "qa!" here used to kill nvim before
   # any callback ran, so their output was ALWAYS empty. Only append the
-  # quit for synchronous snippets that never quit on their own, and cap
-  # runtime so a buggy async test cannot hang the suite.
+  # quit for synchronous snippets that never quit on their own.
   local -a quit_cmd=(-c "qa!")
   [[ "$lua_code" == *"qa!"* ]] && quit_cmd=()
 
-  local output=$(timeout 30 nvim --headless -c "lua $lua_code" "${quit_cmd[@]}" 2>&1)
+  # Well below the time that the runner gives a whole file, so that this can still
+  # tell which test hangs.
+  output="$(timeout --kill-after=2 15 nvim --headless -c "lua $lua_code" "${quit_cmd[@]}" 2>&1)"
+  rc=$?
 
-  if [[ -n "$expected" ]]; then
-    if [[ "$output" == *"$expected"* ]]; then
-      pass
-      return 0
-    else
-      fail "Expected: $expected, Got: $output"
-      return 1
-    fi
+  # The exit status does not show an error in the Lua code, only the output does.
+  if (( rc == 124 || rc == 137 )); then
+    fail "$test_name: timed out, output: $output"
+  elif (( rc == 127 )); then
+    fail "$test_name: nvim or timeout not found"
+  elif (( rc != 0 )); then
+    fail "$test_name: nvim ended with status $rc, output: $output"
+  elif [[ -n "$expected" && "$output" != *"$expected"* ]]; then
+    fail "$test_name: Expected: $expected, Got: $output"
+  elif [[ -z "$expected" && "$output" == *[Ee]rror* ]]; then
+    fail "$test_name: Neovim error: $output"
   else
-    # Just check for no errors
-    if [[ "$output" == *"Error"* ]] || [[ "$output" == *"error"* ]]; then
-      fail "Neovim error: $output"
-      return 1
-    else
-      pass
-      return 0
-    fi
+    pass
   fi
 }
 

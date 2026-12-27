@@ -113,6 +113,13 @@ for call in 'assert_contains abc ""' 'assert_not_contains abc ""' 'assert_succes
   check "$call" rejected
 done
 
+# The way to accept one of several texts. `assert_contains a || assert_contains b`
+# counts a failure although b matches.
+probe test_helpers 'assert_match "usage: x" "Usage|usage"'
+check "assert_match accepts any of several alternatives" accepted
+probe test_helpers 'assert_match "options: x" "Usage|usage"'
+check "and fails once when none is there" eval 'rejected && says "Usage|usage"'
+
 # `wc -l` pads its count with blanks on macOS.
 probe test_helpers 'assert_greater_than "       4" 0'
 check "a blank-padded number is a number" accepted
@@ -202,6 +209,81 @@ probe test_helpers 'skip_file "no tool"' 'fail "still running"'
 check "ends the file with status 77" eval '(( PROBE_RC == 77 ))'
 check "and gives the reason" says "no tool"
 
+describe "The exit status of a file that is run directly"
+
+# lines of the file | exit status
+endings=(
+  'fail boom; pass; exit 0|1'
+  'fail boom; true|1'
+  'done_testing() { exit 0; }; fail boom; done_testing|1'
+  'trap : EXIT; fail boom; exit 0|1'
+  'fail boom; skip_file "no tool"|1'
+  'fail boom; exit 3|3'
+  'pass; exit 0|0'
+  'pass; false|1'
+  'pass; skip_file "no tool"|77'
+)
+for entry in "${endings[@]}"; do
+  probe test_helpers "${entry%|*}"
+  check "${entry/|/ -> }" test "$PROBE_RC" -eq "${entry##*|}"
+done
+
+probe framework 'source "$TEST_DIR/lib/test_helpers.zsh"' 'fail boom; exit 0'
+check "the same when the helpers are loaded twice" test "$PROBE_RC" -eq 1
+
+# A subshell inherits the counters of the file, but its own exit status is about
+# something else.
+probe test_helpers 'fail boom; (exit 0) && print "the subshell succeeded"'
+check "a subshell keeps its exit status" says "the subshell succeeded"
+
+describe "nvim_test"
+
+mkdir -p "$WORK/stubs"
+# Usage: stub <command> <line of shell code>
+stub() {
+  print -r -- $'#!/bin/sh\n'"$2" >"$WORK/stubs/$1"
+  chmod +x "$WORK/stubs/$1"
+}
+use_stubs="path=(${(q)WORK}/stubs)"
+
+probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)"'
+check "fails when nvim or timeout is missing" rejected
+check "and says so, with the name of the test" \
+  eval 'says "greeting: " && says "nvim or timeout not found"'
+probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)" hello'
+check "also when a text is expected" eval 'rejected && says "nvim or timeout not found"'
+
+stub timeout 'echo "$2" >'"${(q)WORK}/limit; echo half; exit 124"
+probe test_helpers "$use_stubs" 'nvim_test "greeting" "print(1)"'
+check "fails when nvim hangs" eval 'rejected && says "greeting: timed out"'
+check "after less time than the runner gives the whole file" \
+  eval '[[ "$(<$WORK/limit)" == <1-29> ]]'
+
+stub timeout 'shift 2; exec "$@"'
+stub nvim 'echo half; exit 3'
+for expected in '' half; do
+  probe test_helpers "$use_stubs" "nvim_test greeting 'print(1)' $expected"
+  check "fails when nvim fails${expected:+ after the expected text}" \
+    eval 'rejected && says "greeting: " && says "status 3" && says half'
+done
+
+if command -v nvim >/dev/null && command -v timeout >/dev/null; then
+  probe test_helpers "nvim_test greeting \"error('boom')\""
+  check "fails on a Lua error" eval 'rejected && says "greeting: " && says boom'
+  probe test_helpers "nvim_test greeting \"print('hello')\" goodbye"
+  check "fails without the expected text" eval 'rejected && says hello && says goodbye'
+  probe test_helpers "nvim_test greeting \"print('hello')\" hello"
+  check "passes with the expected text" counts 1 0 0
+  probe test_helpers "nvim_test greeting \"print('hello')\""
+  check "passes when nothing is expected" counts 1 0 0
+  probe test_helpers "nvim_test greeting \"vim.defer_fn(function()
+    print('later') vim.cmd('qa!') end, 50)\" later"
+  check "waits for code that quits by itself" counts 1 0 0
+else
+  test_case "with a real nvim"
+  skip "nvim or timeout is not installed"
+fi
+
 describe "The helpers stay away from other processes"
 
 # A test may run next to other tests and to the programs of the user.
@@ -228,6 +310,61 @@ for file in "$TEST_DIR"/**/*_test.zsh(N.); do
   test_case "${file#$TEST_DIR/}"
   fail "defined but never called: $uncalled"
 done
+
+# Usage: chained_assertions <file>... Prints the lines, continued ones joined, that call
+# one assertion when another one did not hold. The first one has then already failed.
+chained_assertions() {
+  awk '/^[[:space:]]*#/ { next }
+    { line = line $0 }
+    sub(/\\$/, "", line) { next }
+    line ~ /assert_[a-z_]+ .*\|\|[[:space:]]*assert_/ { print FILENAME ": " line }
+    { line = "" }' "$@"
+}
+{
+  print -r -- 'assert_equals 1 2 \'
+  print -r -- '  || assert_equals 1 1'
+} >"$WORK/chain"
+test_case "no test joins assertions with ||"
+found="$(chained_assertions "$TEST_DIR"/**/*_test.zsh(N.))"
+if [[ -n "$found" || -z "$(chained_assertions "$WORK/chain")" ]]; then
+  (( BROKEN += 1 ))
+  fail "use assert_match with alternatives instead: $found"
+else
+  pass
+fi
+
+describe "The documentation matches the code"
+
+# The commands in the examples of lib/README.md, and every assertion that is mentioned
+readonly LIB_README="$TEST_DIR/lib/README.md"
+documented=(
+  ${(f)"$(awk '/^```/ { code = !code; next } code && $1 ~ /^[a-z_]+$/ { print $1 }' "$LIB_README")"}
+  ${(f)"$(grep -ohE 'assert_[a-z_]+' "$TEST_DIR/README.md" "$LIB_README")"}
+)
+unknown=()
+for name in ${(u)documented}; do
+  whence "$name" >/dev/null || unknown+=("$name")
+done
+test_case "the documented helpers exist"
+if (( ${#unknown} || ${#documented} == 0 )); then
+  (( BROKEN += 1 ))
+  fail "not defined: $unknown"
+else
+  pass
+fi
+
+undocumented=()
+for name in ${(k)functions[(I)assert_*]}; do
+  [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
+  grep -qwF -- "$name" "$LIB_README" || undocumented+=("$name")
+done
+test_case "lib/README.md lists every assertion"
+if (( ${#undocumented} )); then
+  (( BROKEN += 1 ))
+  fail "missing: $undocumented"
+else
+  pass
+fi
 
 rm -rf "$WORK"
 exit $(( BROKEN > 0 ))
