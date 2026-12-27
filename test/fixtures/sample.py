@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Sample Python file for LSP testing.
-Tests diagnostics, completion, hover, and formatting.
+Tests diagnostics, completion and hover.
 """
 
 import os
@@ -54,11 +54,6 @@ def process_data(data: List[int], processor: Optional[callable] = None) -> Dict[
     # Test hover on any parameter
 
     return results
-
-
-# Formatting test - this should be reformatted
-def poorly_formatted(x, y, z):
-    return x + y + z
 
 
 # Code action test - missing import

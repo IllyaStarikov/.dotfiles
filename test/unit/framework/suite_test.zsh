@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
 # Checks of the test suite as a whole: the runner reaches every test file, the README files
-# below test/ name files, options and variables that exist, and no test changes macOS settings.
+# below test/ name files, options and variables that exist, every fixture is used, and no test
+# changes macOS settings.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -97,14 +98,29 @@ test_runner_commands_work() {
 test_readmes_list_what_is_in_their_directory() {
   local name
   local -a listed actual
-  for name in functional integration; do
+  for name in fixtures functional integration; do
     listed=(${(f)"$(listed_files "test/$name/README.md")"})
-    actual=("test/$name"/*.zsh(N:t))
+    actual=("test/$name"/*(N.:t))
+    actual=("${(@)actual:#README.md}")
     assert_equals "${(oj: :)listed}" "${(oj: :)actual}" "files in test/$name/README.md"
   done
   listed=(${(f)"$(listed_files test/unit/README.md)"})
   actual=(test/unit/*(N/:t))
   assert_equals "${(oj: :)listed}" "${(oj: :)actual}" "directories in test/unit/README.md"
+}
+
+# A sample that no test opens can lose what makes it useful, and nobody notices.
+test_every_fixture_is_used_by_a_test() {
+  local word
+  local -a files=(test/fixtures/*(N.)) used
+  files=("${(@)files:#*/README.md}")
+  assert_greater_than "${#files}" 0 "the fixtures should be found"
+  # Paths in the code of the tests. The shell expands the braces and patterns in them.
+  for word in ${(f)"$(grep -hvE '^ *#' test/**/*.zsh \
+    | grep -oE '\$\{?(TEST_DIR\}?"?|DOTFILES_DIR\}?"?/test)/fixtures/[A-Za-z0-9_.*{},-]+')"}; do
+    eval "used+=(test/fixtures/${word##*/}(N))"
+  done
+  assert_empty "${(j: :)${(@)files:|used}}" "fixtures that no test uses"
 }
 
 # A test runs `defaults` only through a script under test that gets a stand-in for it. Only a
