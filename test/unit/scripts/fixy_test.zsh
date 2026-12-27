@@ -101,10 +101,11 @@ EOF
   print -r -- "$config"
 }
 
+# Put a stand-in for a program into $DIR/bin.
+# Usage: make_stub <name> <<<'<shell commands>'
 make_stub() {
   mkdir -p "$DIR/bin"
-  cat >"$DIR/bin/$1"
-  chmod +x "$DIR/bin/$1"
+  stand_in "$DIR/bin/$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -176,6 +177,91 @@ test_sql_is_formatted() {
   assert_content a.sql "$clean" "A second run changed a formatted file"
 }
 
+# TeX Live brings latexindent without the Perl modules that it needs. The name of the file
+# matters: with "-o" latexindent takes a "++" at the end for a counter, and writes c0.tex.
+test_latex_is_formatted() {
+  # It exits with 2 after it has printed its version.
+  [[ -n "$(latexindent --version 2>/dev/null)" ]] \
+    || { skip "latexindent is missing or does not run"; return }
+  fresh_dir
+  printf '\\begin{itemize}\n\\item a\n\\end{itemize}\n' >c++.tex
+  fixy c++.tex
+  assert_success $RC "$OUT"
+  assert_content c++.tex '\\begin{itemize}\n\t\\item a\n\\end{itemize}\n'
+  assert_equals "$(print -rl -- *(D))" "c++.tex" "latexindent left files behind"
+}
+
+test_perl_is_formatted() {
+  perltidy --version >/dev/null 2>&1 || { skip "perltidy not installed"; return }
+  fresh_dir
+  printf 'if($x){print   "a";}\n' >a.pl
+  printf 'if($x){\n' >bad.pl
+  fixy a.pl
+  assert_success $RC "$OUT"
+  assert_content a.pl 'if ($x) { print "a"; }\n'
+  fixy bad.pl
+  assert_failure $RC "$OUT"
+  assert_contains "$ERR" "final indentation level: 1"
+  assert_equals "$(print -rl -- *(D))" $'a.pl\nbad.pl' "perltidy left files behind"
+}
+
+# The stand-ins write the files that the real programs write with the same options.
+test_backups_and_logs_of_formatters_are_not_left_behind() {
+  fresh_dir
+  make_stub latexindent <<EOF
+file="\${!#}"
+cruft="\${file%/*}"
+for option; do
+  case "\$option" in
+    -c=*) cruft="\${option#-c=}" ;;
+  esac
+done
+echo "\$cruft" >>"$TEST_TMP_DIR/cruft"
+cp "\$file" "\$cruft/a.bak0" && echo log >"\$cruft/indent.log" && echo formatted >"\$file"
+EOF
+  make_stub perltidy <<'EOF'
+cp "${!#}" "${!#}.bak"
+echo formatted >"${!#}"
+[[ " $* " != *" -bext=/ "* ]] || rm "${!#}.bak"
+EOF
+  mkdir docs
+  echo original | tee docs/a.tex docs/b.tex >docs/a.pl
+  : >"$TEST_TMP_DIR/cruft"
+  local flag
+  for flag in --formatters --parallel; do
+    PATH="$DIR/bin:$PATH" fixy $flag docs/a.tex docs/b.tex docs/a.pl
+    assert_success $RC "fixy $flag: $OUT"
+  done
+  assert_content docs/a.tex 'formatted\n'
+  assert_content docs/a.pl 'formatted\n'
+  assert_equals "$(print -rl -- docs/*(D:t))" $'a.pl\na.tex\nb.tex'
+
+  local -a cruft=("${(@f)$(<"$TEST_TMP_DIR/cruft")}")
+  assert_equals ${#cruft} 4
+  assert_equals ${#${(u)cruft}} 4 "Two files shared a temporary directory"
+  local dir
+  for dir in "${cruft[@]}"; do
+    [[ ! -e "$dir" ]] || fail "The temporary directory $dir still exists"
+  done
+
+  PATH="$DIR/bin:$PATH" fixy --dry-run --verbose docs/a.tex
+  assert_contains "$OUT" "-c={tmpdir}" "A dry run needs no temporary directory"
+}
+
+# rufo exits with 3 when it changed the file, unless it is given --simple-exit.
+test_ruby_file_that_rufo_changed_is_no_failure() {
+  fresh_dir
+  make_bare_path jq
+  make_stub rufo <<'EOF'
+echo formatted >"${!#}"
+[[ " $* " == *" --simple-exit "* ]] || exit 3
+EOF
+  echo original >a.rb
+  PATH="$DIR/bin:$BARE_PATH" fixy a.rb
+  assert_success $RC "$OUT"
+  assert_content a.rb 'formatted\n'
+}
+
 # prettier skips files that the .gitignore in the working directory matches,
 # and reports success.
 test_web_file_is_formatted_when_git_ignores_it() {
@@ -201,7 +287,7 @@ test_syntax_error_is_not_reported_as_formatted() {
 # With -c the config alone decides, even if a well-known formatter is installed.
 test_only_configured_formatters_run() {
   fresh_dir
-  printf '#!/bin/sh\necho changed >"%s/a.js"\n' "$DIR" | make_stub prettier
+  make_stub prettier <<<"echo changed >'$DIR/a.js'"
   echo 'f( 1 )' >a.js
   PATH="$DIR/bin:$PATH" fixy -f -c "$(single_formatter_config js none no-such-tool '{file}')" a.js
   assert_success $RC "$OUT"
@@ -211,7 +297,7 @@ test_only_configured_formatters_run() {
 
 test_cmakelists_is_formatted_as_cmake() {
   fresh_dir
-  printf '#!/bin/sh\nprintf "<%%s>" "$@" >"%s/args"\n' "$DIR" | make_stub cmake-format
+  make_stub cmake-format <<<"printf '<%s>' \"\$@\" >'$DIR/args'"
   mkdir a.b
   echo 'project( x )' | tee a.b/CMakeLists.txt >notes.txt
   PATH="$DIR/bin:$PATH" fixy -f notes.txt
@@ -232,7 +318,6 @@ test_ruff_sorts_imports_but_keeps_unused_ones() {
 test_formatter_that_reads_stdin_does_not_block() {
   fresh_dir
   make_stub reads-stdin <<'EOF'
-#!/bin/sh
 cat >/dev/null
 echo formatted >"$1"
 EOF
@@ -309,14 +394,14 @@ test_unreadable_and_unwritable_files_fail() {
 test_next_formatter_replaces_a_failing_one() {
   fresh_dir
   echo original >a.sh
-  printf '#!/bin/sh\necho first-is-broken >&2\nexit 1\n' | make_stub first
-  printf '#!/bin/sh\necho formatted >"$1"\n' | make_stub second
+  make_stub first <<<'echo first-is-broken >&2; exit 1'
+  make_stub second <<<'echo formatted >"$1"'
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
   assert_success $RC "$OUT"
   assert_content a.sh 'formatted\n'
   assert_equals "$ERR" "" "The error of a formatter that was replaced is noise"
 
-  printf '#!/bin/sh\necho second-is-broken >&2\nexit 1\n' | make_stub second
+  make_stub second <<<'echo second-is-broken >&2; exit 1'
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
   assert_failure $RC "$OUT"
   assert_equals "$ERR" "first failed on $DIR/a.sh
@@ -330,7 +415,7 @@ second-is-broken"
 test_file_emptied_by_a_failing_formatter_is_restored() {
   fresh_dir
   local original='#!/bin/sh\necho "caf\xe9"  \n\n\n'
-  printf '#!/bin/sh\n: >"$1"\necho first-is-broken >&2\nexit 1\n' | make_stub first
+  make_stub first <<<': >"$1"; echo first-is-broken >&2; exit 1'
   printf "$original" >a.sh
   chmod 755 a.sh
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
@@ -339,7 +424,7 @@ test_file_emptied_by_a_failing_formatter_is_restored() {
   assert_content a.sh "$original"
   [[ -x a.sh ]] || fail "a.sh is no longer executable"
 
-  printf '#!/bin/sh\necho formatted >>"$1"\n' | make_stub second
+  make_stub second <<<'echo formatted >>"$1"'
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
   assert_success $RC "$OUT"
   assert_content a.sh "${original}formatted\\n" "The next formatter got an empty file"
@@ -349,7 +434,7 @@ test_file_emptied_by_a_failing_formatter_is_restored() {
 test_corrections_of_a_failing_formatter_are_kept() {
   fresh_dir
   echo original >a.sh
-  printf '#!/bin/sh\necho corrected >"$1"\nexit 1\n' | make_stub first
+  make_stub first <<<'echo corrected >"$1"; exit 1'
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
   assert_failure $RC "$OUT"
   assert_content a.sh 'corrected\n'
@@ -358,8 +443,8 @@ test_corrections_of_a_failing_formatter_are_kept() {
 test_failing_additional_formatter_fails() {
   fresh_dir
   echo original >a.sh
-  printf '#!/bin/sh\n' | make_stub first
-  printf '#!/bin/sh\necho extra-is-broken >&2\nexit 1\n' | make_stub extra
+  make_stub first <<<':'
+  make_stub extra <<<'echo extra-is-broken >&2; exit 1'
   PATH="$DIR/bin:$PATH" fixy -f -c "$(priority_config)" a.sh
   assert_failure $RC "$OUT"
   assert_equals "$ERR" "extra failed on $DIR/a.sh"$'\n'"extra-is-broken"
@@ -376,7 +461,7 @@ test_missing_tools_are_no_failure() {
   assert_contains "$OUT" "Install one of: first second"
 
   for name in first second extra; do
-    printf '#!/bin/sh\necho "pyenv: command not found" >&2\nexit 127\n' | make_stub $name
+    make_stub $name <<<'echo "pyenv: command not found" >&2; exit 127'
   done
   PATH="$DIR/bin:$BARE_PATH" fixy -f -c "$config" a.sh
   assert_success $RC "$OUT"
@@ -396,8 +481,7 @@ test_keep_sorted_is_found_in_path_and_where_go_installs_it() {
   local place
   for place in home/go/bin gopath/bin gobin on-path; do
     mkdir -p "$place"
-    printf '#!/bin/sh\necho %s >"$1"\n' "$place" >"$place/keep-sorted"
-    chmod +x "$place/keep-sorted"
+    stand_in "$place/keep-sorted" <<<"echo $place >\"\$1\""
   done
   echo original >a.txt
 
@@ -477,7 +561,6 @@ test_config_is_read_by_one_process() {
   for reader in jq python3; do
     real="$(whence -p $reader)" || continue
     make_stub $reader <<EOF
-#!/bin/sh
 echo run >>"$DIR/$reader.log"
 exec "$real" "\$@"
 EOF
@@ -629,10 +712,7 @@ test_python_modules_in_the_working_directory_are_not_loaded() {
 
 test_odd_names_reach_the_first_formatter_intact() {
   fresh_dir
-  make_stub record <<'EOF'
-#!/bin/sh
-printf '<%s>' "$@"
-EOF
+  make_stub record <<<'printf "<%s>" "$@"'
   local config="$(single_formatter_config sh stub record "--style='{a: b, c: 1}' ~/x {file}")"
   local -a names=(
     "it's.sh" 'a b.sh' 'a;touch PWNED;.sh' 'a\;touch PWNED;.sh' '$HOME ~ {dotfiles}.sh'
@@ -868,12 +948,14 @@ test_smart_quotes_in_code_and_prose_markup_are_kept() {
 # Choosing files
 # ---------------------------------------------------------------------------
 
-# Create a repository with a submodule entry, an ignored file, an ignored nested
-# repository, a symlink, a deleted file and files on fixy's own ignore list.
+# Create a repository like this one: with a config/fixy.json, a submodule entry, an
+# ignored file, an ignored nested repository, a symlink, a deleted file and files on
+# fixy's own ignore list.
 make_repo() {
   fresh_dir
   git init -q .
-  mkdir -p sub build private src/neovim src/theme/nord/dark test/fixtures .git/info
+  mkdir -p config sub build private src/neovim src/theme/nord/dark test/fixtures .git/info
+  echo '{}' >config/fixy.json
   printf 'build/\nprivate/\n' >.gitignore
   git -C sub init -q .
   git -C private init -q .
@@ -940,6 +1022,43 @@ test_ignore_list_does_not_apply_to_a_named_file() {
   make_repo
   fixy src/theme/nord/dark/colors.sh
   assert_content src/theme/nord/dark/colors.sh 'x=1\n'
+}
+
+test_ignore_list_applies_from_any_working_directory() {
+  make_repo
+  cd "$TEST_TMP_DIR"
+  fixy "$DIR/src/theme/nord"
+  assert_contains "$OUT" "No files to format in $DIR/src/theme/nord"
+  assert_contains "$OUT" "the config's ignore list"
+  assert_content "$DIR/src/theme/nord/dark/colors.sh" 'x=1  \n'
+  cd "$DIR/src/theme/nord"
+  fixy .
+  assert_content dark/colors.sh 'x=1  \n'
+}
+
+# The list names generated files of this repository. Another project can have sources
+# under the same paths.
+test_ignore_list_does_not_apply_to_other_repositories() {
+  make_repo
+  rm config/fixy.json
+  fixy
+  assert_success $RC "$OUT"
+  assert_content src/theme/nord/dark/colors.sh 'x=1\n' "fixy skipped src/theme"
+  printf 'x=1  \n' >src/theme/nord/dark/colors.sh
+  fixy src
+  assert_content src/theme/nord/dark/colors.sh 'x=1\n' "fixy src skipped src/theme"
+}
+
+test_ignore_list_of_a_given_config_applies_everywhere() {
+  fresh_dir
+  git init -q .
+  mkdir notes
+  printf 'x  \n' | tee notes/a.txt >notes/b.txt
+  echo '{"ignore": ["notes/a.*"], "extensions": {"txt": {"language": "Text"}}}' >my.json
+  fixy --config my.json notes
+  assert_success $RC "$OUT"
+  assert_content notes/a.txt 'x  \n'
+  assert_content notes/b.txt 'x\n'
 }
 
 test_directory_outside_git_skips_dependencies() {

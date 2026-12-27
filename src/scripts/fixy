@@ -72,6 +72,7 @@ FILES=()
 MISSING=0      # Number of named files that do not exist
 DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 CONFIG_FILE="$DOTFILES/config/fixy.json"
+CONFIG_GIVEN=false  # True if --config chose the file
 # Where "go install" puts keep-sorted is often not in PATH: GOBIN, else the first
 # GOPATH directory, else ~/go.
 KEEP_SORTED_BIN="keep-sorted"
@@ -413,6 +414,9 @@ load_config() {
 # Args: $1 - Formatter name, $2 - File path
 # Sets: reply - The command and its arguments; "internal" for the built-in text
 #       formatter; empty when the config does not define the formatter
+#       scratch_dir - The directory that {tmpdir} in the template stands for. It is
+#       created here if the caller has none yet, but not in a dry run. The caller
+#       removes it.
 build_formatter_command() {
   local formatter="$1" file="$2"
   local command="${CONFIG[formatters:${formatter}:command]:-}"
@@ -425,11 +429,15 @@ build_formatter_command() {
     return 0
   fi
   [[ -n "$template" ]] || return 0
+  if [[ "$template" == *"{tmpdir}"* && -z "$scratch_dir" && "${DRY_RUN}" != true ]]; then
+    scratch_dir=$(mktemp -d) || return 1
+  fi
 
   # Split the whole line: at its start, {file} would be read as a brace group.
   for word in "${(@Q)${(z):-$command $template}}"; do
     word="${word//\{dotfiles\}/${DOTFILES}}"
     [[ "$word" == "~/"* ]] && word="${HOME}/${word#\~/}"
+    [[ -z "$scratch_dir" ]] || word="${word//\{tmpdir\}/${scratch_dir}}"
     reply+=("${word//\{file\}/${file}}")
   done
 }
@@ -645,7 +653,7 @@ apply_formatters() {
   local ext="$2"
   local language="${CONFIG[extensions:${ext}:language]:-}"
   local formatters="${CONFIG[extensions:${ext}:formatters]:-}"
-  local rc=0
+  local rc=0 scratch_dir=""
 
   if [[ -n "$language" ]]; then
     print_color blue "  ℹ Detected: ${language} (.${ext})"
@@ -654,6 +662,7 @@ apply_formatters() {
   fi
 
   run_formatter_with_priority "$file" "$ext" || rc=$?
+  [[ -z "$scratch_dir" ]] || rm -rf -- "$scratch_dir"
   (( rc == 2 )) || return $rc
 
   print_color yellow "  ⚠ No formatter available for .${ext}"
@@ -780,7 +789,8 @@ SUPPORTED TYPES (for --type option):
 $(get_supported_types)
 
 A directory stands for the files in it that git does not ignore. Files that match
-the "ignore" list in the config are formatted only when named themselves.
+the "ignore" list in the config are formatted only when named themselves. The list
+applies in a repository that has a config/fixy.json, and with --config in any other.
 
 The exit status is 1 if a named file is missing or a file could not be formatted.
 
@@ -866,6 +876,7 @@ while [[ $# -gt 0 ]]; do
     -c|--config)
       require_argument "$@"
       CONFIG_FILE="$2"
+      CONFIG_GIVEN=true
       shift 2
       ;;
     --type)
@@ -902,14 +913,18 @@ exec </dev/null
 # Print the formattable files of a git listing, separated by NUL bytes.
 # Leaves out submodules and deleted files, symlinks (their target is listed
 # under its own name, or lies outside the repository) and the config's ignore
-# list, whose globs match the end of the path.
+# list, whose globs match the end of the path. That list names files of the
+# dotfiles, so in the repository of another project it applies only with --config.
 # Args: $1 - Directory prefix for the names, $2... - Arguments to git
 list_git_files() {
-  local prefix="$1" file glob
+  local prefix="$1" file glob root
   shift
   local -a ignored
   local -aU files
-  ignored=(${=CONFIG[ignore]:-})
+  root=$(git -C "${prefix:-.}" rev-parse --show-toplevel 2>/dev/null) || true
+  if [[ "${CONFIG_GIVEN}" = true || -e "$root/config/fixy.json" ]]; then
+    ignored=(${=CONFIG[ignore]:-})
+  fi
 
   for file in "${(@0)$(git "$@")}"; do
     file="${prefix}${file}"
@@ -1080,7 +1095,8 @@ main() {
           all_files+=("$f")
         done < <(list_directory_files "$file")
         if (( ${#all_files} == count )); then
-          print_color yellow "No files to format in $file (empty, or ignored by git)"
+          print_color yellow \
+            "No files to format in $file (empty, ignored by git, or in the config's ignore list)"
         fi
       else
         # Add single file

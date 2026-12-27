@@ -101,7 +101,7 @@
     },
     "latexindent": {
       "command": "latexindent",
-      "format_args": "-w -s {file}",
+      "format_args": "-w -s -c={tmpdir} {file}",
       "description": "LaTeX formatter"
     },
     "xmllint": {
@@ -121,7 +121,7 @@
     },
     "rufo": {
       "command": "rufo",
-      "format_args": "{file}",
+      "format_args": "--simple-exit {file}",
       "description": "Ruby formatter"
     },
     "taplo": {
@@ -136,7 +136,7 @@
     },
     "perltidy": {
       "command": "perltidy",
-      "format_args": "-b {file}",
+      "format_args": "-b -bext=/ -se {file}",
       "description": "Perl formatter"
     },
     "asmfmt": {
