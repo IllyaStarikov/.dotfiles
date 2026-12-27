@@ -44,12 +44,15 @@ local function in_comment_or_string(ctx)
   return is_prose(highlighter.tree)
 end
 
--- TeX is prose, and snippet triggers such as "it" and "sum" end sentences. There Enter takes a
--- snippet only after it was chosen from the menu; Tab still takes the first entry.
+-- Filetypes where a line often ends in a plain word that is also a snippet trigger: "it" and "sum"
+-- in TeX prose, "dev" and "date" in YAML values. There Enter takes a snippet only after it was
+-- chosen from the menu; Tab still takes the first entry.
+local enter_ends_line = { tex = true, yaml = true }
+
 local function accept_with_enter(cmp)
   local item = cmp.get_selected_item()
   if
-    vim.bo.filetype == "tex"
+    enter_ends_line[vim.bo.filetype]
     and item
     and item.source_id == "snippets"
     and not require("blink.cmp.completion.list").is_explicitly_selected

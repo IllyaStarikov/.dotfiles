@@ -81,8 +81,8 @@ keys = { "<leader>ff" }
 next field of the snippet around the cursor, else accepts Minuet's ghost text, else indents.
 
 **No snippets in the menu**: They are left out inside comments and strings, where a trigger is
-usually just a word. `<C-l>` still expands one. In TeX, Enter takes a snippet only after it was
-chosen with `<C-n>`/`<C-p>`.
+usually just a word. `<C-l>` still expands one. In TeX and YAML, Enter takes a snippet only after
+it was chosen with `<C-n>`/`<C-p>`.
 
 **Snippets in related filetypes**: zsh and bash use the `sh` snippets, and TypeScript, JSX and TSX
 use the `javascript` ones. The list is in `snippets.lua`.

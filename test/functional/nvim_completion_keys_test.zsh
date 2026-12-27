@@ -221,6 +221,40 @@ LUA
   assert_equals "$out" $'word=true\nlist item=true\ncomment=false'
 }
 
+# "dev" is a trigger of the docker-compose snippets, and a value that ends many lines.
+test_enter_ends_a_yaml_value_and_tab_expands_a_snippet() {
+  if [[ ! -e "$NVIM_TEST_DATA/site/parser/yaml.so" ]]; then
+    skip "treesitter parser yaml is not installed"
+    return 77
+  fi
+
+  local out="$(run <<'LUA'
+child.lua([[
+  local luasnip = require("luasnip")
+  luasnip.add_snippets("yaml", { luasnip.parser.parse_snippet("dev", "devices: ${1:value}") })
+]])
+for file, line in vim.spairs({ ["a.yaml"] = "environment: dev", ["b.yaml"] = 'name: "to dev' }) do
+  child.type_in(file, line)
+  child.wait_for("menu()")
+  child.report("selected", [[require("blink.cmp").get_selected_item().source_id]], "snippets")
+  child.keys("<CR>")
+  child.wait_for(("text() ~= %q"):format(line))
+  child.report(file, "vim.fn.getline(1)", line)
+  child.keys("<Esc>")
+end
+child.type_in("c.yaml", "environment: dev")
+child.wait_for("menu()")
+child.keys("<Tab>")
+child.report("tab", "text()", "environment: devices: value")
+LUA
+)"
+  assert_equals "$out" 'selected=snippets
+a.yaml=environment: dev
+selected=snippets
+b.yaml=name: "to dev
+tab=environment: devices: value'
+}
+
 test_enter_in_tex_prose_is_a_newline() {
   local out="$(run <<'LUA'
 for file, line in vim.spairs({ ["a.tex"] = "we did it", ["b.tex"] = "the final sum" }) do
