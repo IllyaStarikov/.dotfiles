@@ -124,6 +124,8 @@ intentionally come from the runtime ftplugin (`g.markdown_folding`, see
 - **Minuet**: AI inline completion suggestions
 - **Backends**: local MLX server or Ollama (`<leader>aM` / `<leader>aO`),
   model size switching via `<leader>a1`-`a3`
+- **Commands**: `:AIInfo` lists them. On a work machine neither plugin loads and these commands do
+  not exist.
 
 ## Performance
 
@@ -142,6 +144,10 @@ Silent, robust formatting integrated with the repo-wide `fixy` formatter:
 :FixyStatus    " Show status
 :FixyDebug     " Toggle debug mode
 ```
+
+- `:Fixy` works on the file on disk, so it saves the buffer first.
+- `u` undoes a format in one step, and the next `u` the edit before it.
+- A buffer that is edited while the formatter runs is left alone, with a warning.
 
 ## Customization
 

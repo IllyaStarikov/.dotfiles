@@ -563,6 +563,11 @@ end, { desc = "Refresh bufferline with current theme colors" })
 
 -- CodeCompanion AI Model Commands
 local function setup_ai_commands()
+  -- plugins.lua loads CodeCompanion only on a personal machine
+  if (vim.g.work_profile or "personal") ~= "personal" then
+    return
+  end
+
   local ok, ai_config = pcall(require, "plugins.ai")
   if not ok then
     return

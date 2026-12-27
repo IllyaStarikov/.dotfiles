@@ -5,7 +5,6 @@ local opt = vim.opt
 local g = vim.g
 
 -- General settings
-opt.history = 10000
 opt.scrolloff = 8
 opt.sidescrolloff = 8
 

@@ -79,6 +79,22 @@ end
 LUA
 }
 
+test_a_missing_tree_sitter_comes_with_the_command_that_installs_it() {
+  nvim_sandbox_config <<'LUA'
+local report = dofile(vim.env.NVIM_SANDBOX .. "/health.lua")
+-- The answer about Developer Mode is what makes it a Mac.
+local text = report({ without = { "tree-sitter" }, developer_mode = "enabled" })
+assert(text:find("brew install tree-sitter-cli", 1, true), text)
+vim.cmd("bwipeout!")
+text = report({ without = { "tree-sitter" } })
+assert(text:find("cargo install tree-sitter-cli", 1, true), text)
+assert(not text:find("brew install", 1, true), text)
+vim.cmd("bwipeout!")
+text = report({ without = { "make" } })
+assert(not text:find("tree-sitter-cli", 1, true), text)
+LUA
+}
+
 test_a_missing_formatter_and_colorscheme_are_reported() {
   nvim_sandbox_config <<'LUA'
 vim.fn.setfperm(vim.g.dotfiles .. "/src/scripts/fixy", "rw-r--r--")

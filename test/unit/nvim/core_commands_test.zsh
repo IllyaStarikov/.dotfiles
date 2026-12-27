@@ -506,5 +506,23 @@ LUA
   assert_not_contains "$output" "up to date"
 }
 
+test_ai_commands_exist_only_where_codecompanion_loads() {
+  local machine
+  for machine in personal acme; do
+    nvim_sandbox_config --cmd "let g:work_machine_type = '$machine'" <<'LUA' || return 1
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" }) -- lazy.nvim sends it after startup
+local names = vim.tbl_filter(function(name)
+  return vim.startswith(name, "AI")
+end, vim.tbl_keys(vim.api.nvim_get_commands({})))
+if vim.g.work_machine_type == "personal" then
+  assert(vim.tbl_contains(names, "AIModel"), "no AI commands: " .. vim.inspect(names))
+else
+  assert(vim.g.work_profile == "acme", "not a work machine: " .. tostring(vim.g.work_profile))
+  assert(#names == 0, "commands without their plugin: " .. vim.inspect(names))
+end
+LUA
+  done
+}
+
 run_test_functions
 run_tests

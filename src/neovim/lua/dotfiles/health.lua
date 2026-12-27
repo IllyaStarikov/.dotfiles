@@ -48,11 +48,15 @@ function M.check()
   health.start("dotfiles: external tools")
   -- make builds telescope-fzf-native; tree-sitter and a C compiler build the parsers
   local required = { "git", "rg", "fd", "make", "tree-sitter" }
+  -- Homebrew's tree-sitter formula is only the library, so say which package has the command
+  local install = {
+    ["tree-sitter"] = (vim.fn.has("mac") == 1 and "brew" or "cargo") .. " install tree-sitter-cli",
+  }
   for _, bin in ipairs(required) do
     if check_command(bin) then
       health.ok(bin .. " present")
     else
-      health.warn(bin .. " not on PATH")
+      health.warn(bin .. " not on PATH", install[bin])
     end
   end
   if check_command("cc") or check_command("gcc") or check_command("clang") then
