@@ -46,7 +46,7 @@ fmt:
 
 # Run code quality smoke checks
 lint:
-	DOTFILES_DIR="$(CURDIR)" TEST_TMP_DIR="$${TEST_TMP_DIR:-/tmp/dotfiles_lint_$$$$}" ./test/smoke/code_quality_test.zsh
+	./test/smoke/code_quality_test.zsh
 
 # Run full setup
 setup:
