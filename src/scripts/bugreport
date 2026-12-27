@@ -832,12 +832,13 @@ collect_checkhealth() {
     # The checks run asynchronously, and Neovim sets the filetype after the
     # last one. cquit makes a wait that expires count as a failure.
     # --foreground keeps nvim in our process group, so that Ctrl-C reaches it.
+    # --kill-after: Neovim can hang when SIGTERM comes while a check runs a command.
     # Once the configuration is loaded, git may use the network again: one of the
     # checks asks GitHub for the latest version of Neovim.
     local allow_git="lua vim.env.GIT_ALLOW_PROTOCOL = nil"
     local wait_done="if not vim.wait(25000, function()"
     wait_done+=" return vim.bo.filetype == 'checkhealth' end, 50) then vim.cmd('cquit') end"
-    $timeout_cmd --foreground 30 nvim --headless "+$allow_git" "+checkhealth" \
+    $timeout_cmd --foreground --kill-after=5 30 nvim --headless "+$allow_git" "+checkhealth" \
         "+lua $wait_done" "+w! $health_file" "+qa!" >/dev/null 2>&1 || {
         echo "$CHECKHEALTH_FAILED" > "$health_file"
         echo "This is expected on some systems with many plugins." >> "$health_file"
@@ -1776,7 +1777,8 @@ EOF
 
     # Create archive
     cd "$(dirname "$REPORT_DIR")"
-    tar -czf "$ARCHIVE_NAME" "$(basename "$REPORT_DIR")"
+    # tar would record the names of the user and the group for each file
+    tar --numeric-owner -czf "$ARCHIVE_NAME" "$(basename "$REPORT_DIR")"
     ARCHIVE_DONE=1
     
     # Calculate size and file count before cleanup

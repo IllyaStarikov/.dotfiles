@@ -425,6 +425,9 @@ test_archive_is_sanitized() {
   assert_contains "$(<"$COPY/out/config/raw.txt")" "/Users/<USER>/x"
   assert_empty "$(grep -rlaE 'hunter2|bob' "$COPY/out")" "Should leave no secret in the archive"
   assert_empty "$(print -l "$COPY"/out/**/*.(sanitized|scrubbed)(N))" "Should leave no temp file"
+  # tar records the names of the owner and the group of each file unless it is told not to.
+  assert_empty "$(tar -tvzf "$COPY"/dotfiles_bugreport_*.tar.gz | grep -E "(^| )$(id -un)[ /]")" \
+    "Should not name the user in the headers of the archive"
 }
 
 test_archive_omits_file_when_sanitizer_fails() {
