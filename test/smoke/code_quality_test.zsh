@@ -104,6 +104,40 @@ else
   fail "$errors Zsh files have syntax errors"
 fi
 
+# === Hidden Exit Statuses ===
+# After `local output=$(command)`, $? is the status of local: always 0. Print the lines with such
+# an assignment whose next command reads $?, as "file:line". ShellCheck does not read zsh.
+hidden_statuses() {
+  find "$@" -type f ! -name "*.md" -exec env LC_ALL=C awk '
+    FNR == 1 { hidden = "" }
+    /^[[:space:]]*(#|$)/ { next }
+    hidden != "" && /^[^;|&]*\$\?/ { print hidden }
+    { hidden = "" }
+    /^[[:space:]]*(local|typeset|declare|readonly|export)[[:space:]][^;]*="?\$\([^(].*\)"?$/ {
+      hidden = FILENAME ":" FNR
+    }
+  ' {} +
+}
+
+test_case "No exit status is hidden by local"
+if hidden=$(hidden_statuses "$DOTFILES_DIR/src" "$DOTFILES_DIR/test") && [[ -z "$hidden" ]]; then
+  pass
+else
+  fail "Declare the variable first and assign to it on the next line:"$'\n'"$hidden"
+fi
+
+test_case "A hidden exit status is noticed"
+sample="$TEST_TMP_DIR/hidden_statuses.zsh"
+print -rl -- \
+  'local output=$(false)' 'local status_code=$?' \
+  '  readonly output="$(false)"' '' '  # A comment' '  if [[ $? -ne 0 ]]; then return 1; fi' \
+  'local output; output=$(false)' 'status_code=$?' \
+  'local sum=$((1 + 1))' 'status_code=$?' \
+  'local output=$(true)' 'output=$(false) || status_code=$?' \
+  'local output=$(true)' 'false' 'status_code=$?' >"$sample"
+hidden=$(hidden_statuses "$sample")
+assert_equals "$hidden" "$sample:1"$'\n'"$sample:3" && pass
+
 # === JSON Validation ===
 test_case "JSON files are valid (jq)"
 if ! command -v jq &>/dev/null; then
@@ -163,16 +197,17 @@ fi
 broken_links() {
   local repo="${1:A}" files links line file link target
   local -A exists
+  local -a markdown
   files="$(git -C "$repo" ls-files -z --cached --others --exclude-standard)" || return
   for file in "${(@0)files}"; do
     [[ -e "$repo/$file" ]] || continue
+    [[ "$file" == *.md ]] && markdown+=("$file")
     while [[ "$file" != . ]]; do
       exists[$file]=1
       file="${file:h}"
     done
   done
 
-  local -a markdown=("${(@M)${(@0)files}:#*.md}")
   markdown=("${(@)markdown:#(styleguide|test/fixtures)/*}")
   links="$(cd "$repo" && LC_ALL=C awk '
     FNR == 1 { fence = "" }
@@ -217,6 +252,9 @@ mkdir -p "$links_repo/doc/with space"
 git -C "$links_repo" init -q --template=
 print private.md >"$links_repo/.gitignore"
 touch "$links_repo"/{README.md,doc/private.md,"doc/with space/a.md"}
+# Deleted, and not yet committed
+touch "$links_repo/doc/deleted.md"
+git -C "$links_repo" add doc/deleted.md && rm "$links_repo/doc/deleted.md"
 cat >"$links_repo/doc/README.md" <<'EOF'
 [file](../README.md#top) [title](with%20space/a.md "Title") [`directory`](/doc/) [root](..)
 [web](https://example.com/gone.md) [heading](#gone) `[code](gone.md)`

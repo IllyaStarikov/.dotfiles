@@ -3,7 +3,10 @@
 # TEST_SIZE: small
 # Quick checks to ensure basic dotfiles functionality works
 
-source "${TEST_DIR}/lib/framework.zsh"
+# The runner sets these. The defaults are for a file that is started directly.
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/framework.zsh"
 
 # Test that basic environment is properly configured
 test_environment_smoke() {
@@ -102,7 +105,8 @@ test_config_files_readable() {
       log "ERROR" "File exists but not readable: $file"
       ((unreadable++))
     else
-      log "WARNING" "File does not exist: $file"
+      log "ERROR" "File does not exist: $file"
+      ((unreadable++))
     fi
   done
 
@@ -119,16 +123,19 @@ test_neovim_starts() {
   log "TRACE" "Testing Neovim startup"
   [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Attempting to start Neovim headless"
 
-  local start_time=$(date +%s%N)
-  local output=$(timeout 5 nvim --headless -c "echo 'smoke_check_ok'" -c "qa!" 2>&1)
-  local exit_code=$?
-  local end_time=$(date +%s%N)
-  local duration=$(((end_time - start_time) / 1000000))
+  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+  if ! nvim_plugins_synced; then
+    skip "the Neovim plugins are not installed"
+    return 77
+  fi
 
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Neovim startup took ${duration}ms"
+  local output exit_code
+  output=$(CI=true timeout 20 nvim --headless -i NONE \
+    -c "echo 'smoke_check_ok'" -c "qa!" 2>&1 </dev/null)
+  exit_code=$?
 
   if [[ $exit_code -eq 124 ]]; then
-    log "ERROR" "Neovim startup timeout (>5s)"
+    log "ERROR" "Neovim startup timeout (>20s)"
     return 1
   elif [[ $exit_code -ne 0 ]]; then
     log "ERROR" "Neovim failed to start (exit code: $exit_code)"
@@ -142,8 +149,8 @@ test_neovim_starts() {
     [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Neovim starts and executes commands"
     return 0
   else
-    log "WARNING" "Neovim started but output unexpected"
-    return 0
+    log "ERROR" "Neovim started but did not run the command: $output"
+    return 1
   fi
 }
 
@@ -172,36 +179,6 @@ test_zsh_config_sourceable() {
     done
     return 1
   fi
-}
-
-# Test Git is configured
-test_git_configured() {
-  log "TRACE" "Testing Git configuration"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking Git user configuration"
-
-  # Check for user name and email
-  local user_name=$(git config --global user.name 2>/dev/null)
-  local user_email=$(git config --global user.email 2>/dev/null)
-
-  if [[ -z "$user_name" ]]; then
-    log "WARNING" "Git user.name not configured"
-  else
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Git user: $user_name"
-  fi
-
-  if [[ -z "$user_email" ]]; then
-    log "WARNING" "Git user.email not configured"
-  else
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Git email: $user_email"
-  fi
-
-  # Check for core settings
-  local editor=$(git config --global core.editor 2>/dev/null)
-  if [[ -n "$editor" ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Git editor: $editor"
-  fi
-
-  return 0
 }
 
 # Test directory structure
@@ -243,34 +220,34 @@ test_file_permissions() {
   log "TRACE" "Testing file permissions"
   [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for permission issues"
 
+  local issues=0
+
   # Check for world-writable files (security risk)
   local world_writable=$(find "$DOTFILES_DIR" -type f -perm -002 2>/dev/null | head -5)
 
   if [[ -n "$world_writable" ]]; then
-    log "WARNING" "World-writable files found:"
+    log "ERROR" "World-writable files found:"
     echo "$world_writable" | while read -r file; do
-      log "WARNING" "  $file"
+      log "ERROR" "  $file"
     done
+    ((issues++))
   else
     [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No world-writable files"
   fi
 
   # Check scripts are executable
-  local non_exec_scripts=0
   for script in "$DOTFILES_DIR"/src/scripts/*; do
     [[ -f "$script" ]] || continue
     [[ "$script" == *.md ]] && continue
     [[ "$script" == *.json ]] && continue
 
     if [[ ! -x "$script" ]]; then
-      ((non_exec_scripts++))
+      log "ERROR" "Not executable: $script"
+      ((issues++))
     fi
   done
 
-  if [[ $non_exec_scripts -gt 0 ]]; then
-    log "WARNING" "$non_exec_scripts scripts are not executable"
-  fi
-
+  [[ $issues -eq 0 ]] || return 1
   return 0
 }
 
@@ -283,9 +260,9 @@ test_no_obvious_syntax_errors() {
 
   # Check Lua files
   if command -v luac >/dev/null 2>&1; then
-    local lua_errors=$(find "$DOTFILES_DIR/src/neovim" -name "*.lua" -exec luac -p {} \; 2>&1 | grep -c "error")
-    if [[ $lua_errors -gt 0 ]]; then
-      log "ERROR" "Found $lua_errors Lua syntax errors"
+    local bad_lua=$(find "$DOTFILES_DIR/src/neovim" -name "*.lua" ! -exec luac -p {} \; 2>&1)
+    if [[ -n "$bad_lua" ]]; then
+      log "ERROR" "Lua syntax errors: $bad_lua"
       ((errors++))
     else
       [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "No Lua syntax errors"
@@ -316,57 +293,5 @@ test_no_obvious_syntax_errors() {
   return 0
 }
 
-# Test that theme switcher exists
-test_theme_switcher_exists() {
-  log "TRACE" "Testing theme switcher existence"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking for theme switching capability"
-
-  local theme_script="$DOTFILES_DIR/src/theme/switch-theme.sh"
-
-  if [[ -f "$theme_script" ]]; then
-    if [[ -x "$theme_script" ]]; then
-      [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Theme switcher found and executable"
-
-      # Check if it has expected functionality
-      if grep -q "dark\|light" "$theme_script" 2>/dev/null; then
-        [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Theme switcher handles dark/light modes"
-      fi
-    else
-      log "WARNING" "Theme switcher exists but not executable"
-    fi
-  else
-    log "WARNING" "Theme switcher not found"
-  fi
-
-  return 0
-}
-
-# Quick connectivity test
-test_basic_connectivity() {
-  log "TRACE" "Testing basic network connectivity"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking if we can reach common hosts"
-
-  # Try to reach common hosts (don't fail if offline)
-  local hosts=("github.com" "google.com")
-  local reachable=0
-
-  for host in "${hosts[@]}"; do
-    if ping -c 1 -W 1 "$host" >/dev/null 2>&1; then
-      ((reachable++))
-      [[ $VERBOSE -ge 2 ]] && log "DEBUG" "Can reach: $host"
-    fi
-  done
-
-  if [[ $reachable -eq 0 ]]; then
-    log "WARNING" "No network connectivity (tests may be limited)"
-  else
-    [[ $VERBOSE -ge 1 ]] && log "INFO" "Network connectivity OK ($reachable/${#hosts[@]} hosts reachable)"
-  fi
-
-  return 0
-}
-
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
 run_test_functions
+run_tests

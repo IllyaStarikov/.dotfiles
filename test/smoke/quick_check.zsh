@@ -2,13 +2,23 @@
 # Smoke Tests: Quick Functionality Verification
 # TEST_SIZE: small
 
-source "${TEST_DIR}/lib/framework.zsh"
+# The runner sets these. The defaults are for a file that is started directly.
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/framework.zsh"
 
 test_neovim_starts() {
   log "TRACE" "Testing Neovim startup"
 
-  local output=$(timeout 3 nvim --headless -c "echo 'test'" -c "qa!" 2>&1)
-  local exit_code=$?
+  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+  if ! nvim_plugins_synced; then
+    skip "the Neovim plugins are not installed"
+    return 77
+  fi
+
+  local output exit_code
+  output=$(CI=true timeout 20 nvim --headless -i NONE -c "echo 'test'" -c "qa!" 2>&1 </dev/null)
+  exit_code=$?
 
   if [[ $exit_code -eq 124 ]]; then
     log "ERROR" "Neovim startup timeout"
@@ -37,12 +47,11 @@ test_zsh_config_loads() {
 test_git_config_valid() {
   log "TRACE" "Testing git configuration"
 
-  local output=$(git config --file "$DOTFILES_DIR/src/git/gitconfig" --list 2>&1)
-
-  if [[ $? -ne 0 ]]; then
+  local output
+  output=$(git config --file "$DOTFILES_DIR/src/git/gitconfig" --list 2>&1) || {
     log "ERROR" "Git configuration invalid: $output"
     return 1
-  fi
+  }
 
   return 0
 }
@@ -84,12 +93,13 @@ test_dotfiles_symlinks() {
 
   local broken_links=0
 
-  # Check common symlink locations
+  # The links of this machine. The runner gives a test an almost empty HOME.
+  local home="${REAL_HOME:-$HOME}"
   local -a common_links=(
-    "$HOME/.config/nvim"
-    "$HOME/.zshrc"
-    "$HOME/.tmux.conf"
-    "$HOME/.gitconfig"
+    "$home/.config/nvim"
+    "$home/.zshrc"
+    "$home/.tmux.conf"
+    "$home/.gitconfig"
   )
 
   for link in "${common_links[@]}"; do

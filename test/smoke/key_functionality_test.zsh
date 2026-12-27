@@ -2,315 +2,123 @@
 # Regression Tests: Ensure key functionality doesn't break
 # TEST_SIZE: medium
 
-source "${TEST_DIR}/lib/framework.zsh"
+# The runner sets these. The defaults are for a file that is started directly.
+export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/test_helpers.zsh"
 
-# Baseline metrics file
-readonly BASELINE_FILE="$TEST_SNAPSHOTS/regression_baseline.json"
+# Assert that a Lua function is true for every item in the configured Neovim. A failure shows the
+# items for which it is, or else what Neovim printed.
+# Usage: expect_in_nvim <Lua function> <item>...
+expect_in_nvim() {
+  nvim_plugins_synced || { skip "the Neovim plugins are not installed"; return; }
+  # Dotfiles without a private clone: on a work machine that one replaces the language servers.
+  local dotfiles="$TEST_TMP_DIR/dotfiles" output
+  mkdir -p "$dotfiles"
+  ln -sfn "$DOTFILES_DIR/src" "$dotfiles/src"
+  ln -sfn "$DOTFILES_DIR/config" "$dotfiles/config"
 
-test_neovim_plugin_loading() {
-  log "TRACE" "Testing Neovim plugin loading regression"
-
-  local output=$(timeout 10 nvim --headless -c "
-    lua vim.defer_fn(function()
-      local loaded_count = 0
-      for k, v in pairs(package.loaded) do
-        if string.match(k, '^[^_]') then
-            loaded_count = loaded_count + 1
-        end
-      end
-      print('loaded_modules:' .. loaded_count)
-      vim.cmd('qa!')
-    end, 2000)
-  " 2>&1)
-
-  local current_count=$(echo "$output" | grep -o "loaded_modules:[0-9]*" | cut -d':' -f2)
-
-  if [[ -z "$current_count" ]]; then
-    log "WARNING" "Could not determine loaded module count"
-    return 77 # Skip
-  fi
-
-  # Check against baseline
-  if [[ -f "$BASELINE_FILE" ]]; then
-    local baseline_count=$(jq -r '.nvim_loaded_modules' "$BASELINE_FILE" 2>/dev/null)
-
-    if [[ -n "$baseline_count" ]]; then
-      local min_expected=$((baseline_count * 80 / 100)) # Allow 20% variance
-
-      if [[ $current_count -lt $min_expected ]]; then
-        log "ERROR" "Module loading regression: $current_count < $min_expected (baseline: $baseline_count)"
-        return 1
-      fi
-    fi
-  else
-    # Create baseline
-    echo "{\"nvim_loaded_modules\": $current_count}" >"$BASELINE_FILE"
-    log "INFO" "Baseline created with $current_count modules"
-  fi
-
-  log "INFO" "Neovim loaded $current_count modules"
-  return 0
+  local -a items=("${(@)argv[2,-1]}")
+  local list="${(j:, :)${(@qq)items}}"
+  # CI=true keeps lazy.nvim from installing a plugin that is missing.
+  output="$(env -u MACHINE_TYPE CI=true DOTFILES="$dotfiles" timeout 20 nvim --headless -i NONE \
+    -c "lua io.stdout:write('ITEMS=' .. vim.iter({ $list }):filter($1):join(' '))" \
+    -c "qa!" 2>&1 </dev/null)"
+  assert_equals "${output##*ITEMS=}" "$items"
 }
 
-test_zsh_alias_count() {
-  log "TRACE" "Testing shell alias regression"
-
-  # Source aliases.zsh directly: the full zshrc aborts early in
-  # non-interactive shells (zle/zinit turbo), yielding a bogus low count.
-  local alias_count=$(
-    zsh -c "
-      source $DOTFILES_DIR/src/zsh/aliases.zsh 2>/dev/null || true
-      alias | wc -l
-    " 2>/dev/null
-  )
-
-  if [[ -z "$alias_count" ]] || [[ "$alias_count" -eq 0 ]]; then
-    log "WARNING" "Could not count aliases"
-    return 77 # Skip
-  fi
-
-  # Minimum expected aliases
-  local min_aliases=10
-
-  if [[ $alias_count -lt $min_aliases ]]; then
-    log "ERROR" "Too few aliases loaded: $alias_count < $min_aliases"
-    return 1
-  fi
-
-  log "INFO" "Shell has $alias_count aliases"
-  return 0
-}
-
-test_theme_switching_still_works() {
-  log "TRACE" "Testing theme switching functionality"
-
-  local theme_script="$DOTFILES_DIR/src/theme/switch-theme.sh"
-
-  if [[ ! -x "$theme_script" ]]; then
-    log "ERROR" "Theme switcher not executable or missing"
-    return 1
-  fi
-
-  # Test dry run
-  local output=$("$theme_script" --dry-run dark 2>&1)
-  local exit_code=$?
-
-  if [[ $exit_code -ne 0 ]]; then
-    log "ERROR" "Theme switcher failed with exit code: $exit_code"
-    return 1
-  fi
-
-  # Check that it would modify expected files
-  local expected_configs=(
-    "alacritty"
-    "tmux"
-    "neovim"
-  )
-
-  for config in "${expected_configs[@]}"; do
-    if [[ "$output" != *"$config"* ]]; then
-      log "WARNING" "Theme switcher output missing: $config"
-    fi
-  done
-
-  return 0
-}
-
-test_fixy_script_functionality() {
-  log "TRACE" "Testing fixy formatter regression"
-
-  local fixy_script="$DOTFILES_DIR/src/scripts/fixy"
-
-  if [[ ! -x "$fixy_script" ]]; then
-    log "ERROR" "fixy script not executable or missing"
-    return 1
-  fi
-
-  # Create a test file
-  local test_file=$(mktemp -t fixy_test.sh)
-  cat >"$test_file" <<'EOF'
-#!/bin/bash
-echo "test"
-   echo "indented"
-echo "test"
-EOF
-
-  # Run fixy in dry-run mode
-  local output=$("$fixy_script" --dry-run "$test_file" 2>&1)
-  local exit_code=$?
-
-  rm -f "$test_file"
-
-  if [[ $exit_code -ne 0 ]]; then
-    log "ERROR" "fixy failed with exit code: $exit_code"
-    return 1
-  fi
-
-  return 0
-}
-
-test_update_script_functionality() {
-  log "TRACE" "Testing update-dotfiles script"
-
-  local update_script="$DOTFILES_DIR/src/setup/update.sh"
-
-  if [[ ! -x "$update_script" ]]; then
-    log "ERROR" "update-dotfiles script not executable or missing"
-    return 1
-  fi
-
-  # Test help output
-  local output=$("$update_script" --help 2>&1)
-
-  if [[ "$output" != *"update"* ]]; then
-    log "ERROR" "update-dotfiles help output invalid"
-    return 1
-  fi
-
-  return 0
-}
-
-test_git_hooks_present() {
-  log "TRACE" "Testing git hooks presence"
-
-  local pre_commit="$DOTFILES_DIR/src/git/hooks/pre-commit"
-
-  if [[ ! -f "$pre_commit" ]]; then
-    log "WARNING" "pre-commit hook not found"
-  # Not a failure, just a warning
-  else
-    # Check it's valid shell script
-    if ! bash -n "$pre_commit" 2>/dev/null; then
-      log "ERROR" "pre-commit hook has syntax errors"
-      return 1
-    fi
-  fi
-
-  return 0
+test_neovim_modules_are_loaded() {
+  # Lua keeps a userdata in package.loaded for a module that raised an error.
+  expect_in_nvim "function(name)
+    return package.loaded[name] and type(package.loaded[name]) ~= 'userdata'
+  end" core.options keymaps lazy
 }
 
 test_critical_keybindings() {
-  log "TRACE" "Testing critical Neovim keybindings"
-
-  local output=$(timeout 5 nvim --headless -c "
-    lua xpcall(function()
-      local keymaps = vim.api.nvim_get_keymap('n')
-      local critical_maps = {
-        ['<leader>'] = false,
-        ['<C-p>'] = false,
-        ['<C-n>'] = false,
-      }
-
-      for _, map in ipairs(keymaps) do
-        for key, _ in pairs(critical_maps) do
-            if string.match(map.lhs, key) then
-                critical_maps[key] = true
-            end
-        end
-      end
-
-      local missing = {}
-      for key, found in pairs(critical_maps) do
-        if not found then
-            table.insert(missing, key)
-        end
-      end
-
-      if #missing > 0 then
-        print('missing_keys:' .. table.concat(missing, ','))
-      else
-        print('all_keys_present')
-      end
-    end, function(err)
-      print('error:' .. tostring(err))
-    end)
-    vim.cmd('qa!')
-  " 2>&1)
-
-  if [[ "$output" == *"missing_keys:"* ]]; then
-    local missing=$(echo "$output" | grep -o "missing_keys:.*" | cut -d':' -f2)
-    log "WARNING" "Missing keybindings: $missing"
-  elif [[ "$output" == *"all_keys_present"* ]]; then
-    log "INFO" "All critical keybindings present"
-  fi
-
-  return 0
+  expect_in_nvim "function(key) return vim.fn.maparg(key, 'n') ~= '' end" "<C-p>" "<leader>ff"
 }
 
-test_no_conflicting_aliases() {
-  log "TRACE" "Testing for conflicting shell aliases"
+test_language_servers_are_enabled() {
+  expect_in_nvim vim.lsp.is_enabled lua_ls ts_ls pyright gopls
+}
 
-  local conflicts=$(
-    zsh -c "
-      source $DOTFILES_DIR/src/zsh/zshrc 2>/dev/null || true
-      alias | cut -d'=' -f1 | sort | uniq -d
-    " 2>/dev/null
-  )
+test_theme_switch() {
+  command -v jq >/dev/null || { skip "jq is not installed"; return; }
+  local config="$TEST_TMP_DIR/theme_home/.config" output rc file
+  output="$(
+    sandbox_theme
+    # No kitty is running as far as the switcher can tell.
+    mkdir -p "$TEST_TMP_DIR/stubs"
+    print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stubs/pgrep"
+    chmod +x "$TEST_TMP_DIR/stubs/pgrep"
+    PATH="$TEST_TMP_DIR/stubs:$PATH" \
+      "$DOTFILES_DIR/src/theme/switch-theme.sh" tokyonight_night 2>&1 </dev/null
+  )"
+  rc=$?
+  assert_equals "$rc" 0 "$output"
+  assert_file_contains "$config/theme/current-theme.sh" 'MACOS_THEME="tokyonight_night"'
+  for file in tmux/theme.conf kitty/theme.conf; do
+    assert_file_exists "$config/$file"
+  done
+}
 
-  if [[ -n "$conflicts" ]]; then
-    log "ERROR" "Conflicting aliases found:"
-    echo "$conflicts" | while read -r alias; do
-      log "ERROR" "  - $alias"
-    done
-    return 1
-  fi
+test_fixy_dry_run() {
+  local file="$TEST_TMP_DIR/fixy_test.sh" before output rc
+  printf '%s\n' '#!/bin/bash' 'echo "test"' '   echo "indented"' >"$file"
+  before="$(<"$file")"
+  output="$("$DOTFILES_DIR/src/scripts/fixy" --dry-run "$file" 2>&1 </dev/null)"
+  rc=$?
+  assert_equals "$rc" 0 "$output"
+  assert_contains "$output" "fixy_test.sh"
+  assert_contains "$output" "Would process: 1 files"
+  assert_equals "$(<"$file")" "$before" "The file after a dry run"
+}
 
-  log "INFO" "No conflicting aliases found"
-  return 0
+test_update_script_help() {
+  local output rc
+  output="$("$DOTFILES_DIR/src/setup/update.sh" --help 2>&1 </dev/null)"
+  rc=$?
+  assert_equals "$rc" 0 "$output"
+  assert_contains "$output" "Usage: update.sh"
+}
+
+test_git_hook_can_run() {
+  local hook="$DOTFILES_DIR/src/git/pre-commit-hook" output rc
+  assert_executable "$hook"
+  output="$(zsh -n "$hook" 2>&1)"
+  rc=$?
+  assert_equals "$rc" 0 "$output"
+}
+
+# A second definition replaces the first without a word. Only the branches that run count: many
+# names have a definition for each platform or tool. The output must be the number of aliases,
+# with at least two digits.
+test_no_alias_is_defined_twice() {
+  local platform
+  for platform in darwin linux-gnu; do
+    assert_match "$(zsh -fc '
+      OSTYPE="$1"
+      typeset -A defined
+      function alias {
+        local definition name
+        for definition in "$@"; do
+          name="${definition%%=*}"
+          (( ${+defined[$name]} )) && print -r -- "$name is defined twice"
+          defined[$name]=1
+        done
+        builtin alias "$@"
+      }
+      source "$2"
+      print -r -- "${#defined} aliases"
+    ' zsh "$platform" "$DOTFILES_DIR/src/zsh/aliases.zsh" 2>&1 </dev/null)" \
+      '^[1-9][0-9]+ aliases$' "$platform"
+  done
 }
 
 test_completion_system() {
-  log "TRACE" "Testing shell completion system"
-
-  local output=$(
-    zsh -c "
-      source $DOTFILES_DIR/src/zsh/zshrc 2>/dev/null || true
-      compdef 2>&1 | head -1
-    " 2>&1
-  )
-
-  if [[ "$output" == *"command not found"* ]]; then
-    log "ERROR" "Completion system not loaded"
-    return 1
-  fi
-
-  log "INFO" "Completion system loaded"
-  return 0
+  assert_equals "$(zsh -c 'source "$1" >/dev/null 2>&1; print -r -- "${+functions[compdef]}"' \
+    zsh "$DOTFILES_DIR/src/zsh/zshrc" </dev/null)" 1 "zshrc loads the completion system"
 }
 
-test_lsp_server_availability() {
-  log "TRACE" "Testing LSP server configuration"
-
-  local output=$(timeout 10 nvim --headless -c "
-    lua vim.defer_fn(function()
-      local servers = {}
-      local lspconfig_ok, lspconfig = pcall(require, 'lspconfig')
-      if lspconfig_ok then
-        -- Check for common servers
-        local common = {'lua_ls', 'tsserver', 'pyright', 'gopls'}
-        for _, server in ipairs(common) do
-            if lspconfig[server] then
-                table.insert(servers, server)
-            end
-        end
-      end
-      print('lsp_servers:' .. table.concat(servers, ','))
-      vim.cmd('qa!')
-    end, 2000)
-  " 2>&1)
-
-  local servers=$(echo "$output" | grep -o "lsp_servers:.*" | cut -d':' -f2)
-
-  if [[ -z "$servers" ]]; then
-    log "WARNING" "No LSP servers configured"
-  else
-    log "INFO" "LSP servers available: $servers"
-  fi
-
-  return 0
-}
-
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
 run_test_functions
+run_tests

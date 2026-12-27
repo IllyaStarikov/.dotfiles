@@ -11,7 +11,9 @@ Smoke tests verify that the basic assumptions about the environment and configur
 - **Path validation** - Directories exist
 - **Dependency checks** - Required versions present
 - **Configuration syntax** - Files parse correctly, and a private tmux server accepts `tmux.conf`
-- **Code quality** - `make lint`: linters, formatters, and links between Markdown files
+- **Key functionality** - Theme switch, formatter, git hook, aliases, keymaps, language servers
+- **Code quality** - `make lint`: linters, formatters, links between Markdown files, and exit
+  statuses that `local` hides
 
 ## Why this exists
 
