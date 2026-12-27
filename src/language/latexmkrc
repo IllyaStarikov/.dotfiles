@@ -7,14 +7,17 @@
 # Use PDF mode (1 = pdflatex, 4 = lualatex, 5 = xelatex)
 $pdf_mode = 4;  # LuaLaTeX for modern font support
 
+# Shell escape stays at TeX's restricted default: with --shell-escape any document can run
+# commands as the user. A project that needs it opts in; see README.md in this directory.
+
 # LuaLaTeX configuration
-$lualatex = 'lualatex --interaction=nonstopmode --shell-escape --synctex=1 %O %S';
+$lualatex = 'lualatex --interaction=nonstopmode --synctex=1 %O %S';
 
 # Fallback to pdflatex if needed
-$pdflatex = 'pdflatex --interaction=nonstopmode --shell-escape --synctex=1 %O %S';
+$pdflatex = 'pdflatex --interaction=nonstopmode --synctex=1 %O %S';
 
 # XeLaTeX configuration (alternative)
-$xelatex = 'xelatex --interaction=nonstopmode --shell-escape --synctex=1 %O %S';
+$xelatex = 'xelatex --interaction=nonstopmode --synctex=1 %O %S';
 
 # PDF Viewer Configuration
 
@@ -35,8 +38,9 @@ if ($^O eq 'darwin') {
     }
 }
 
-# Update PDF viewer after successful compilation
-$pdf_update_method = 2;  # 2 = force update
+# These viewers reload a changed file by themselves (method 0). Method 2 sends the viewer a
+# hangup signal instead, which closes a program that does not handle it.
+$pdf_update_method = 0;
 
 # Build Optimization
 
@@ -48,13 +52,37 @@ $recorder = 1;
 
 # Bibtex/Biber configuration
 $bibtex = 'bibtex %O %S';
-$biber = 'biber --debug %O %S';
+$biber = 'biber %O %S';
+# Delete .bbl files on cleanup only when the .bib they come from exists. For the same reason
+# bbl is in neither of the lists below: a paper may ship with its .bbl and without its .bib.
+$bibtex_use = 1.5;
 
 # Index generation
 $makeindex = 'makeindex %O -o %D %S';
 
-# Glossary generation (with glossaries package)
-$makeglossaries = 'makeglossaries %O %S';
+# Glossary generation. Two packages write a .glo file: glossaries, which names its index style
+# in the .aux file and comes with makeglossaries, and doc, which writes a change history.
+add_cus_dep('glo', 'gls', 0, 'make_glossary');
+add_cus_dep('acn', 'acr', 0, 'make_glossary');
+
+# Both tools run in the directory that holds the files, because makeglossaries reads the .aux.
+sub make_glossary {
+    my ($name, $path) = fileparse($_[0]);
+    my $uses_glossaries = 0;
+    if (open(my $aux, '<', "$_[0].aux")) {
+        $uses_glossaries = grep { /\\\@istfilename/ } <$aux>;
+        close $aux;
+    }
+    my @command = $uses_glossaries
+        ? ('makeglossaries', $name)
+        : ('makeindex', '-s', 'gglo.ist', '-t', "$name.glg", '-o', "$name.gls", "$name.glo");
+
+    pushd $path;
+    my $status = system @command;
+    warn "latexmkrc: could not run $command[0]: $!\n" if $status == -1;
+    popd;
+    return $status;
+}
 
 # Cleanup Configuration
 
@@ -63,13 +91,13 @@ $makeglossaries = 'makeglossaries %O %S';
     aux idx ind fls lof lot out toc
     acn acr alg glg glo gls ist
     nav vrb snm
-    bbl bcf blg run.xml
+    bcf blg run.xml
     fdb_latexmk synctex.gz
     log
 );
 
 # Additional cleanup patterns
-$clean_ext = 'synctex.gz synctex.gz(busy) run.xml tex.bak bbl bcf fdb_latexmk';
+$clean_ext = 'synctex.gz synctex.gz(busy) run.xml tex.bak bcf fdb_latexmk';
 
 # Custom Build Commands
 

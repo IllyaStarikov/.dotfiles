@@ -1,25 +1,10 @@
 # Clangd Language Server Configuration
 # Documentation: https://clangd.llvm.org/config
-# Style Guide: https://google.github.io/styleguide/cppguide.html
 #
-# Global configuration for C/C++ language server
-# Platform-specific includes are auto-detected by clangd
-CompileFlags:
-  Add:
-    - '-std=c++17'
-    - '-I/usr/local/include'
-    - '-I/usr/include'
-  Remove:
-    # Remove any system-specific flags that might cause issues cross-platform
-    - '-stdlib=libc++' # macOS-specific stdlib
-
-Diagnostics:
-  ClangTidy:
-    # Enable performance and modernization checks
-    # Full list: https://clang.llvm.org/extra/clang-tidy/checks/list.html
-    Add: [performance-*, modernize-*]
-    Remove: [modernize-use-trailing-return-type] # Conflicts with style guide
-
+# User-wide settings: they apply to every C and C++ file, in every project.
+# There is no -std flag here because clangd appends CompileFlags to the project's own command:
+# it would replace the standard a project chose, and -std=c++17 is an error in C files.
+# clang-tidy is off in src/neovim/lsp.lua, so no checks are listed either.
 InlayHints:
   Enabled: true
   ParameterNames: true

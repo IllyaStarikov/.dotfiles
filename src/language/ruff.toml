@@ -7,6 +7,11 @@
 # Maximum line length for code
 line-length = 100
 
+# There is no global target-version: this file is also ~/.ruff.toml, where one would override
+# the requires-python of other projects. src/cortex/setup.py declares 3.9.
+[per-file-target-version]
+"**/src/cortex/**" = "py39"
+
 # Code formatting configuration
 [format]
 # Double quotes: Black-compatible, matching pyproject.toml's Black config and
