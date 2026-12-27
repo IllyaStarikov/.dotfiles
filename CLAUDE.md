@@ -389,6 +389,7 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 - **File moves/renames**: Update ALL `require()` paths when moving Lua modules
 - **`timeout` in a test**: on `ubuntu-latest` it is the one of uutils, which reports 124 or 125 when it gets a signal itself. Pass `--preserve-status` where the test reads the status of the command
 - **Open files**: a CI runner allows few (macOS: 256), so a test must not open thousands at once, as `: >{1..20000}` does in zsh
+- **Output on a pty**: macOS throws it away about half a second after the program has ended. A test that reads a `zpty` terminal later than that loses it on a busy runner (`test/README.md`)
 - **Headless Neovim**: tests set `CI`, and with it the config downloads no matcher for blink.cmp. `VeryLazy` never fires without a UI, so Mason and the like are not loaded there
 - **A cancelled macOS job** is a shortage of runners at GitHub, not a failure: `gh run rerun <run-id> --failed`
 - **The job "stress and workflow tests"** of `e2e.yml` runs only on its schedule and for `gh workflow run e2e.yml`
