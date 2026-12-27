@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
 # Checks which snippets plugins/snippets.lua offers in filetypes that have no snippet file of
-# their own, together with the installed friendly-snippets, and what it asks of LuaSnip.
+# their own, together with the installed friendly-snippets, what it asks of LuaSnip, and the list
+# of snippets that <leader>sl opens.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -166,6 +167,48 @@ child.report("text", "text()", "ab = ab")
 LUA
 )"
   assert_equals "$out" "text=ab = ab"
+}
+
+# Press <leader>sl in a Python buffer, the given number of times, and describe the result.
+snippet_list_after() {
+  {
+    print -r -- "local presses = $1"
+    cat <<'LUA'
+child.lua([=[
+  vim.cmd.edit("a.py")
+
+  function _G.list()
+    local buf = vim.api.nvim_get_current_buf()
+    return ("%s, %d windows, main %s, modifiable %s, diagnostics %s"):format(
+      vim.api.nvim_buf_get_name(buf),
+      #vim.api.nvim_tabpage_list_wins(0),
+      vim.fn.search([[trigger = "main"]], "cnw") > 0,
+      vim.bo[buf].modifiable,
+      vim.diagnostic.is_enabled({ bufnr = buf })
+    )
+  end
+]=])
+for press = 1, presses do
+  child.lua("vim.cmd.wincmd('t')") -- back to the Python buffer
+  child.keys("\\sl")
+  -- Keys typed after the mapping wait until it has finished.
+  child.keys((":let g:pressed = %d<CR>"):format(press))
+  child.wait_for(("vim.g.pressed == %d"):format(press))
+end
+print(child.lua("return list()"))
+print("errors: " .. child.lua("return vim.v.errmsg"))
+LUA
+  } | run
+}
+
+test_the_snippet_list_opens_in_a_split() {
+  assert_equals "$(snippet_list_after 1)" \
+    $'LuaSnip://Snippets, 2 windows, main true, modifiable false, diagnostics false\nerrors: '
+}
+
+test_the_snippet_list_can_be_opened_again() {
+  assert_equals "$(snippet_list_after 2)" \
+    $'LuaSnip://Snippets, 2 windows, main true, modifiable false, diagnostics false\nerrors: '
 }
 
 run_test_functions

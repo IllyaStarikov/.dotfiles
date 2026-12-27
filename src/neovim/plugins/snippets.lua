@@ -9,6 +9,24 @@
 
 local M = {}
 
+-- Show the text of LuaSnip's snippet list in a split. LuaSnip's own display function needs
+-- vim.diagnostic.disable(), which Neovim 0.13 no longer has.
+local function show_snippet_list(text)
+  local name = "LuaSnip://Snippets"
+  pcall(vim.cmd.bwipeout, name) -- a list that is still open keeps the name taken
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, name)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n"))
+  vim.diagnostic.enable(false, { bufnr = buf })
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].modifiable = false
+
+  local win = vim.api.nvim_open_win(buf, true, { split = "right", win = -1 })
+  vim.wo[win][0].foldmethod = "indent"
+  vim.bo[buf].filetype = "lua"
+end
+
 function M.setup()
   local ok, luasnip = pcall(require, "luasnip")
   if not ok then
@@ -107,11 +125,8 @@ function M.setup()
     end
   end, { silent = true, desc = "Next choice in snippet" })
 
-  -- Snippet list (LuaSnip's built-in browser; the telescope-luasnip
-  -- extension this used to call was never installed, so the old mapping
-  -- errored on every press)
   vim.keymap.set("n", "<leader>sl", function()
-    require("luasnip.extras.snippet_list").open()
+    require("luasnip.extras.snippet_list").open({ display = show_snippet_list })
   end, { desc = "Show available snippets" })
 end
 

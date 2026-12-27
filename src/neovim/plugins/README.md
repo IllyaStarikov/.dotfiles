@@ -89,7 +89,8 @@ use the `javascript` ones. The list is in `snippets.lua`.
 
 **Snippet keys**: `<C-l>` expands or jumps forward, `<C-h>` jumps back, `<C-j>` and `<C-k>` cycle
 through choices. Outside a snippet `<C-h>` deletes a character and `<C-j>` starts a new line.
-`<C-k>` shows the signature, or starts a digraph where no language server offers one.
+`<C-k>` shows the signature, or starts a digraph where no language server offers one. In normal mode
+`<leader>sl` lists the snippets of the current filetype in a split.
 
 **AI items in the menu**: Buffers with ghost text (Python, C++, Lua) get no AI items in the
 completion menu, because the two would cancel each other's requests. `<leader>mt` turns ghost text

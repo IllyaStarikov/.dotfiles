@@ -42,7 +42,7 @@ function M.setup()
     -- Core modules
     bigfile = { enabled = true },
 
-    -- Picker configuration with vim.ui overrides
+    -- Also takes over vim.ui.select once a UI is attached
     picker = {
       enabled = true,
     },
@@ -82,14 +82,14 @@ function M.setup()
         { section = "header" },
         { section = "keys", gap = 1, padding = 1 },
         {
-          icon = " ",
+          icon = "\u{f15b} ",
           title = "Files",
           section = "recent_files",
           limit = 9,
           padding = 1,
         },
         {
-          icon = " ",
+          icon = "\u{f07c} ",
           title = "Projects",
           section = "projects",
           limit = 5,
@@ -113,17 +113,12 @@ function M.setup()
     },
     statuscolumn = { enabled = true },
     words = { enabled = true },
-    terminal = { enabled = true },
-    toggle = { enabled = true },
 
-    -- Input with vim.ui.input override
+    -- Takes over vim.ui.input once a UI is attached
     input = {
       enabled = true,
     },
 
-    git = { enabled = true },
-    rename = { enabled = true },
-    bufdelete = { enabled = true },
     scratch = {
       enabled = true,
       name = "Scratch",
@@ -138,13 +133,6 @@ function M.setup()
       -- (Lua already has built-in Snacks.debug.run() on <cr>)
       win_by_ft = scratch_run_keys({ "python", "javascript", "typescript", "sh", "go", "rust" }),
     },
-    lazygit = { enabled = true },
-
-    -- Git browse - open files in GitHub/GitLab
-    gitbrowse = { enabled = true },
-
-    -- Dim inactive code scopes for focus
-    dim = { enabled = true },
 
     -- Scope detection with text objects and navigation
     scope = { enabled = true },
@@ -176,12 +164,6 @@ function M.setup()
       },
     },
   })
-
-  -- Set up vim.ui overrides after setup (dressing.nvim was archived and removed).
-  -- Use the functions themselves: :checkhealth snacks compares against
-  -- Snacks.picker.select and Snacks.input.input (the module table only works via __call).
-  vim.ui.select = snacks.picker.select
-  vim.ui.input = snacks.input.input
 end
 
 return M
