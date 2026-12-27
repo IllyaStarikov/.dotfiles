@@ -484,18 +484,18 @@ LUA
     "a=1 Fixy error: stub error; Fixy formatting failed (exit code: 3)"
 }
 
-# Neovim cannot start a script whose interpreter is missing.
+# jobstart() raises this error for a script whose interpreter is missing. The case raises it itself:
+# after a job that could not start, Neovim 0.13.0 uses freed memory, and at times crashes.
 test_a_formatter_that_does_not_start_is_reported_and_leaves_no_state() {
   probe <<'LUA'
-local stub, broken = vim.g.dotfiles .. "/src/scripts/fixy", vim.env.CASE_DIR .. "/broken"
-vim.fn.writefile({ "#!/no/such/interpreter" }, broken)
-vim.fn.setfperm(broken, "rwx------")
 edit("f", { "a=1" })
-fixy.setup({ cmd = broken })
+vim.fn.jobstart = function(cmd)
+  error(('Vim:E903: Process failed to start: no such file or directory: "%s"'):format(cmd[1]), 0)
+end
 local ok = pcall(fixy.format_buffer)
 local result = ("ok=%s flag=%s autoread=%s reported=%s"):format(
   ok, vim.b._fixy_formatting, vim.bo.autoread, vim.startswith(notices[1] or "", "Failed to start"))
-fixy.setup({ cmd = stub })
+vim.fn.jobstart = nil -- the next use of vim.fn looks up the real one
 fixy.format_buffer()
 wait_idle()
 return result .. "; " .. text()
