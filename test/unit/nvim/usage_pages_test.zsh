@@ -14,11 +14,13 @@ source "$TEST_DIR/lib/nvim_full.zsh"
 
 USAGE="$DOTFILES_DIR/doc/usage"
 
-# The pages that these tests cover
+# The pages that these tests cover. Those in doc/setup are not listed by name, because no other
+# test checks the Neovim commands on a page that is added there.
+setup_pages=("$DOTFILES_DIR"/doc/setup/*.md(:t))
 pages=(
   README.md reference.md tools/{README,git,neovim}.md
   workflows/{README,daily,debugging,features,review}.md
-  ../setup/{README,linux,macos,migration,troubleshooting}.md
+  ../setup/$^setup_pages
 )
 
 nvim_full_setup || exit $?
