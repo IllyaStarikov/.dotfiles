@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.fakes import stand_in
+
 DOTFILES = Path(__file__).resolve().parents[3]
 WRAPPER = DOTFILES / "src" / "scripts" / "cortex"
 ZSH = shutil.which("zsh")
@@ -31,16 +33,9 @@ class TestWrapper(unittest.TestCase):
             directory.mkdir()
         (self.bin / "zsh").symlink_to(ZSH)
 
-    def add_python(self, path, body):
-        """Write a stand-in interpreter."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"#!/bin/sh\n{body}\n")
-        path.chmod(0o755)
-        return path
-
     def add_pyenv(self, root, version_file):
         """Write a pyenv whose python3 prints the version it was asked for."""
-        self.add_python(root / "shims" / "python3", 'echo "version=${PYENV_VERSION-unset}"')
+        stand_in(root / "shims" / "python3", 'echo "version=${PYENV_VERSION-unset}"')
         if version_file is not None:
             (root / "version").write_text(version_file)
 
@@ -65,7 +60,7 @@ class TestWrapper(unittest.TestCase):
 
     def test_runs_the_cli_with_its_arguments(self):
         """The real CLI gets the arguments, and calls itself cortex."""
-        self.add_python(self.bin / "python3", f'exec "{sys.executable}" "$@"')
+        stand_in(self.bin / "python3", f'exec "{sys.executable}" "$@"')
 
         result = self.run_wrapper("model", "--help")
 
@@ -74,7 +69,7 @@ class TestWrapper(unittest.TestCase):
 
     def test_modules_of_the_project_are_not_imported(self):
         """A file in the current directory never replaces a dependency."""
-        self.add_python(self.bin / "python3", f'exec "{sys.executable}" "$@"')
+        stand_in(self.bin / "python3", f'exec "{sys.executable}" "$@"')
         (self.project / "yaml.py").write_text("raise SystemExit('imported from the project')\n")
 
         result = self.run_wrapper("--help")
@@ -84,7 +79,7 @@ class TestWrapper(unittest.TestCase):
     def test_missing_dependencies(self):
         """An interpreter without the packages gives one line that says what to run."""
         # -S leaves out site-packages
-        self.add_python(self.bin / "python3", f'exec "{sys.executable}" -S "$@"')
+        stand_in(self.bin / "python3", f'exec "{sys.executable}" -S "$@"')
 
         result = self.run_wrapper("--help")
 
@@ -95,7 +90,7 @@ class TestWrapper(unittest.TestCase):
 
     def test_dotfiles_default_to_the_home_directory(self):
         """Without DOTFILES the package is the one in ~/.dotfiles."""
-        self.add_python(self.bin / "python3", 'echo "$DOTFILES $PYTHONPATH"')
+        stand_in(self.bin / "python3", 'echo "$DOTFILES $PYTHONPATH"')
 
         result = self.run_wrapper(DOTFILES="")
 
@@ -134,7 +129,7 @@ class TestWrapper(unittest.TestCase):
     def test_cortex_python_overrides_pyenv(self):
         """CORTEX_PYTHON names the interpreter to use."""
         self.add_pyenv(self.home / ".pyenv", "3.0.9\n")
-        python = self.add_python(self.tmp / "my venv" / "python", "echo chosen")
+        python = stand_in(self.tmp / "my venv" / "python", "echo chosen")
 
         result = self.run_wrapper(CORTEX_PYTHON=str(python))
 

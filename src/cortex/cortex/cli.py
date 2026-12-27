@@ -306,14 +306,8 @@ def _output_env_vars(config):
     providers = config.data.get("providers", {})
 
     # A running server may have been given another port with start --port
-    recorded = config.data.get("server_status", {})
-    if (
-        recorded.get("running")
-        and recorded.get("provider") == "mlx"
-        and servers.find_process(config.state.pid_file("mlx"), "mlx")
-    ):
-        mlx = {**providers.get("mlx", {}), "port": _server_port(config, "mlx")}
-        providers = {**providers, "mlx": mlx}
+    mlx = {**providers.get("mlx", {}), "port": _server_port(config, "mlx")}
+    providers = {**providers, "mlx": mlx}
 
     for line in shell_exports(current, providers):
         print(line)
@@ -497,8 +491,7 @@ def download(ctx, model, force, no_progress, validate):
         # Get model to download
         if model:
             model_id = model
-            current = config.data.get("current_model", {})
-            provider = infer_provider(model) or current.get("provider", "mlx")
+            provider = infer_provider(model) or "ollama"
         else:
             # Use current model
             current = config.data.get("current_model", {})
@@ -581,8 +574,9 @@ def download(ctx, model, force, no_progress, validate):
 
             # Update current model if this was a new model
             if model and model != config.data.get("current_model", {}).get("id"):
+                hint = "" if infer_provider(model_id) else f" --provider {provider}"
                 console.print("\n[dim]To use this model:[/dim]")
-                console.print(f"[cyan]cortex model {model_id}[/cyan]")
+                console.print(f"[cyan]cortex model {model_id}{hint}[/cyan]")
         else:
             raise click.ClickException(f"Failed to download {model_id}")
 
@@ -591,7 +585,7 @@ def download(ctx, model, force, no_progress, validate):
 
 def _log_download_stats(config, model_id, provider, download_time, success):
     """Log download statistics."""
-    stats = config.data.get("download_stats", [])
+    stats = config.reload("download_stats") or []
     stats.append(
         {
             "model_id": model_id,
@@ -604,7 +598,7 @@ def _log_download_stats(config, model_id, provider, download_time, success):
 
     # Keep only last 100 download records
     config.data["download_stats"] = stats[-100:]
-    config.save()
+    config.save("download_stats")
 
 
 def _format_context(model: ModelInfo) -> str:
@@ -1298,18 +1292,11 @@ def start(ctx, model, port, background, trust_remote_code):
         port = _ollama_port(config)
         if subprocess.run(["ollama", "list"], capture_output=True).returncode == 0:
             console.print("[green]✓[/green] Ollama server is already running")
-        else:
-            _start_in_background(config, provider, ["ollama", "serve"], port)
+            return
+        _start_in_background(config, provider, ["ollama", "serve"], port)
 
-    # Update server status in config
-    config.data["server_status"] = {
-        "provider": provider,
-        "model": model_id,
-        "port": port,
-        "started_at": datetime.now().isoformat(),
-        "running": True,
-    }
-    config.save()
+    record = {"model": model_id, "port": port, "started_at": datetime.now().isoformat()}
+    _record_server(config, provider, record)
 
 
 def _exit_code(returncode):
@@ -1322,20 +1309,49 @@ def _ollama_port(config):
     return config.data.get("providers", {}).get("ollama", {}).get("port", 11434)
 
 
+def _server_records(config):
+    """Return what was recorded about background servers when they were started, by provider."""
+    recorded = config.data.get("server_status") or {}
+    # Older versions kept one record, that of the server started last
+    return {recorded["provider"]: recorded} if "provider" in recorded else recorded
+
+
+def _record_server(config, provider, record):
+    """Save what start knows about a provider's server; None deletes it."""
+    config.reload("server_status")
+    records = {**_server_records(config), provider: record}
+    config.data["server_status"] = {name: known for name, known in records.items() if known}
+    config.save("server_status")
+
+
+def _find_server(config, provider):
+    """Return the process and the record of a server that cortex runs, or None and {}.
+
+    Only the PID file tells whether it still runs. A record can be out of date.
+    """
+    process = servers.find_process(config.state.pid_file(provider), provider)
+    return process, _server_records(config).get(provider, {}) if process else {}
+
+
 def _server_port(config, provider):
     """Return the port to look for a provider's server on."""
-    recorded = config.data.get("server_status", {})
-    if provider == "mlx" and recorded.get("provider") == "mlx" and recorded.get("port"):
-        # May have been given with start --port
-        return recorded["port"]
-    if provider == "mlx":
-        return config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
-    return _ollama_port(config)
+    if provider == "ollama":
+        return _ollama_port(config)
+    _, record = _find_server(config, provider)
+    # May have been given with start --port
+    return record.get("port") or config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
 
 
 def _start_in_background(config, provider, server_cmd, port):
     """Start a server that outlives cortex, and fail if it exits right away."""
     name = SERVER_NAMES[provider]
+    running, _ = _find_server(config, provider)
+    if running:
+        # Its port stays closed while it loads. A second server would take over the PID file.
+        raise click.ClickException(
+            f"cortex already runs an {name} server (PID {running.pid}); "
+            f"stop it with 'cortex stop -p {provider}'"
+        )
     if servers.port_open(port):
         raise click.ClickException(f"port {port} is already in use")
 
@@ -1377,28 +1393,40 @@ def _start_in_background(config, provider, server_cmd, port):
 
 
 @cli.command()
-@click.option("--provider", "-p", help="Provider to stop (auto-detect if not specified)")
+@click.option(
+    "--provider",
+    "-p",
+    type=click.Choice(list(SERVER_NAMES)),
+    help="Provider to stop (default: all that cortex started)",
+)
 @click.pass_context
 def stop(ctx, provider):
-    """Stop the running AI model server."""
+    """Stop the AI model servers that run in the background."""
 
     config = ctx.obj["config"]
 
-    if not provider:
-        # Check config for running server
-        server_status = config.data.get("server_status", {})
-        provider = server_status.get("provider")
-
-    if not provider:
+    if provider:
+        providers = [provider]
+    else:
+        providers = [name for name in SERVER_NAMES if _find_server(config, name)[0]]
+        # If there is none, name the servers of other programs, which keep running
+        providers = providers or [
+            name for name in SERVER_NAMES if servers.is_responding(name, _server_port(config, name))
+        ]
+    if not providers:
         console.print("[yellow]No server appears to be running.[/yellow]")
-        return
 
-    if provider in SERVER_NAMES:
+    failures = []
+    for provider in providers:
         name = SERVER_NAMES[provider]
         try:
             stopped = servers.stop_from_pid_file(config.state.pid_file(provider), provider)
         except (OSError, psutil.Error) as e:
-            raise click.ClickException(f"Failed to stop {name} server: {e}") from e
+            failures.append(f"Failed to stop {name} server: {e}")
+            continue
+
+        if provider in _server_records(config):
+            _record_server(config, provider, None)
 
         port = _server_port(config, provider)
         if stopped:
@@ -1410,14 +1438,10 @@ def stop(ctx, provider):
                 "in the background; it keeps running.[/yellow]",
                 soft_wrap=True,
             )
-            return
         else:
             console.print(f"[yellow]No {name} server found running[/yellow]")
-
-    # Update config
-    if "server_status" in config.data:
-        config.data["server_status"]["running"] = False
-        config.save()
+    if failures:
+        raise click.ClickException("\n".join(failures))
 
 
 @cli.command()
@@ -1465,33 +1489,35 @@ def status(ctx):
 
 
 def _show_server_status(config):
-    """Show the server started last, if it is still there."""
-    recorded = config.data.get("server_status", {})
-    provider = recorded.get("provider")
-
-    # What was recorded says only what to look for: the server may have exited since
-    title = None
-    if recorded.get("running") and provider in SERVER_NAMES:
+    """Show every local server that is there, whoever started it."""
+    found = False
+    for provider in SERVER_NAMES:
+        process, record = _find_server(config, provider)
         port = _server_port(config, provider)
         if servers.is_responding(provider, port):
             title, color = "Running", "green"
-        elif servers.find_process(config.state.pid_file(provider), provider):
+        elif process:
             title, color = "Starting or not responding", "yellow"
+        else:
+            continue
+        found = True
 
-    if not title:
+        table = Table(show_header=False, box=None)
+        table.add_column("Key", style="dim")
+        table.add_column("Value")
+        table.add_row("Provider", provider)
+        # Not known of a server that runs in the foreground or belongs to another program
+        if "model" in record:
+            table.add_row("Model", record["model"])
+        table.add_row("Port", str(port))
+        if "started_at" in record:
+            table.add_row("Started", record["started_at"])
+        console.print(
+            Panel(table, title=f"[{color}]Server Status ({title})[/{color}]", border_style=color)
+        )
+
+    if not found:
         console.print(Panel("[yellow]No server running[/yellow]", border_style="yellow"))
-        return
-
-    table = Table(show_header=False, box=None)
-    table.add_column("Key", style="dim")
-    table.add_column("Value")
-    table.add_row("Provider", provider)
-    table.add_row("Model", recorded.get("model", "Unknown"))
-    table.add_row("Port", str(port))
-    table.add_row("Started", recorded.get("started_at", "Unknown"))
-    console.print(
-        Panel(table, title=f"[{color}]Server Status ({title})[/{color}]", border_style=color)
-    )
 
 
 @cli.command()

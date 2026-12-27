@@ -253,9 +253,13 @@ class TestHealthMonitor(unittest.TestCase):
     def test_check_network_degraded(self):
         """Test that the network is healthy while most endpoints answer."""
         ok, failed = make_cm(make_response(200)), ConnectionError("refused")
+        # Without a key the endpoints answer 404 or 421, which shows that they are reachable
+        denied, down = make_cm(make_response(404)), make_cm(make_response(503))
         for answers, status, connectivity in (
             ([ok, failed, ok], "healthy", 200 / 3),
             ([failed, ok, failed], "degraded", 100 / 3),
+            ([denied, denied, down], "healthy", 200 / 3),
+            ([down, ok, down], "degraded", 100 / 3),
         ):
             with self.subTest(status=status):
                 session = MagicMock()
@@ -295,6 +299,11 @@ class TestHealthMonitor(unittest.TestCase):
         self.assertAlmostEqual(result["free_space_gb"], 50.0, places=1)
         # 3 paths * 3GB = 9GB total
         self.assertAlmostEqual(result["model_cache_gb"], 9.0, places=1)
+
+        # A model of a useful size no longer fits
+        mock_disk.free = 5 * (1024**3)
+        result = asyncio.run(self.monitor.check_disk_space())
+        self.assertEqual(result["status"], "warning")
 
     def test_check_model_cache(self):
         """Test that models are counted, and not the directories Ollama keeps them in."""

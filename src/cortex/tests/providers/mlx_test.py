@@ -10,6 +10,7 @@ Removed with the API rewrite (features no longer exist on MLXProvider):
 
 import asyncio
 import contextlib
+import json
 import os
 import shutil
 import tempfile
@@ -21,10 +22,10 @@ import aiohttp
 from cortex.providers import ModelCapability, ModelInfo, ProviderType
 from cortex.providers.mlx import MLXProvider, mlx_model_source
 
-from tests.fakes import make_cm, make_response, make_session_class
+from tests.fakes import make_cm, make_response, make_session_class, stand_in
 
 # Records its arguments, one per line. Like mlx_lm it does not write to an existing path.
-FAKE_MLX_LM = """#!/bin/sh
+FAKE_MLX_LM = """
 printf '%s\\n' "$@" > "$FAKE_DIR/args"
 printf '%s' "$HF_HUB_DISABLE_PROGRESS_BARS" > "$FAKE_DIR/no_bars"
 cat "$FAKE_DIR/stderr" >&2
@@ -63,7 +64,6 @@ class TestMLXProvider(unittest.TestCase):
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
         self.provider = MLXProvider({"models_dir": f"{self.temp_dir}/mlx", "port": 9999})
-        self.fake_name = "mlx_lm"
 
     def _plant(self, path, config="{}"):
         """Create a downloaded model."""
@@ -257,13 +257,19 @@ class TestMLXProvider(unittest.TestCase):
         # 82 million parameters, not tokens
         self.assertEqual(self.provider._extract_context("Kokoro-82M", {}), 0)
 
-    def _download(self, model_id, status=0, weights="new", stderr="", callback=None):
-        """Run download_model with a stand-in for mlx_lm; return (result, arguments, stderr)."""
+    def _download(
+        self, model_id, status=0, weights="new", stderr="", callback=None, config=None, hub=None
+    ):
+        """Run download_model with a stand-in for mlx_lm; return (result, arguments, stderr).
+
+        The hub serves config as the config.json of the model, unless hub says what
+        ClientSession.get() does instead.
+        """
         bin_dir = Path(self.temp_dir) / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        fake = bin_dir / self.fake_name
-        fake.write_text(FAKE_MLX_LM)
-        fake.chmod(0o755)
+        stand_in(bin_dir / "python", FAKE_MLX_LM)
+        self.hub_session = MagicMock()
+        response = make_response(200, text=json.dumps(config or {}))
+        self.hub_session.get = MagicMock(**(hub or {"return_value": make_cm(response)}))
         (bin_dir / "stderr").write_text(stderr)
         env = {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
@@ -272,7 +278,11 @@ class TestMLXProvider(unittest.TestCase):
             "FAKE_WEIGHTS": weights,
         }
         download = self.provider.download_model(model_id, callback)
-        with patch.dict(os.environ, env), patch("sys.executable", str(bin_dir / "python")):
+        with (
+            patch.dict(os.environ, env),
+            patch("sys.executable", str(bin_dir / "python")),
+            patch("aiohttp.ClientSession", make_session_class(self.hub_session)),
+        ):
             with tempfile.TemporaryFile() as captured, redirected_stderr(captured):
                 result = asyncio.run(asyncio.wait_for(download, 60))
                 captured.seek(0)
@@ -289,18 +299,54 @@ class TestMLXProvider(unittest.TestCase):
         result, command, _ = self._download("mlx-community/test-model")
 
         self.assertTrue(result)
-        self.assertEqual(command[0], "convert")
+        self.assertEqual(command[:3], ["-m", "mlx_lm", "convert"])
         self.assertEqual(command[command.index("--hf-path") + 1], "mlx-community/test-model")
         # Full-precision models get quantized on download
         self.assertIn("-q", command)
         self.assertEqual(self._files(), {"mlx-community_test-model/weights": "new"})
 
     def test_download_model_prequantized_skips_quantization(self):
-        """Test that pre-quantized models are not re-quantized."""
-        result, command, _ = self._download("mlx-community/test-model-4bit")
+        """Test that the model's own config decides, which mlx_lm looks at too."""
+        for config, quantize in (
+            ({"quantization": {"group_size": 32, "bits": 4, "mode": "mxfp4"}}, False),
+            ({"quantization_config": {"quant_method": "mxfp4"}}, False),
+            ({"quantization_config": None}, True),
+            ({"model_type": "llama"}, True),
+        ):
+            for model_id in ("mlx-community/Kimi-K2.5", "org/trained-with-4bit"):
+                with self.subTest(config=config, model_id=model_id):
+                    result, command, _ = self._download(model_id, config=config)
 
-        self.assertTrue(result)
-        self.assertNotIn("-q", command)
+                    self.assertTrue(result)
+                    self.assertEqual("-q" in command, quantize)
+                    self.hub_session.get.assert_called_once()
+                    self.assertEqual(
+                        self.hub_session.get.call_args[0][0],
+                        f"https://huggingface.co/{model_id}/resolve/main/config.json",
+                    )
+                    self.assertIsNotNone(self.hub_session.get.call_args[1]["timeout"].total)
+
+    def test_download_model_without_the_config_judges_by_the_name(self):
+        """Test a hub that cannot be reached, or wants a login, or answers nonsense."""
+        for hub in (
+            {"side_effect": aiohttp.ClientConnectionError("refused")},
+            {"side_effect": asyncio.TimeoutError()},
+            {"return_value": make_cm(make_response(401, text="Access denied"))},
+            {"return_value": make_cm(make_response(200, text="<html>"))},
+            {"return_value": make_cm(make_response(200, text="[]"))},
+        ):
+            for model_id, quantize in (
+                ("mlx-community/m-4bit", False),
+                ("mlx-community/m-5bit", False),
+                ("mlx-community/m-6-bit", False),
+                ("mlx-community/gpt-oss-20b-MXFP4-Q8", False),
+                ("mlx-community/m-oQ4e-mtp", False),
+                ("org/Qwen3-8B", True),
+            ):
+                with self.subTest(hub=hub, model_id=model_id):
+                    result, command, _ = self._download(model_id, hub=hub)
+                    self.assertTrue(result)
+                    self.assertEqual("-q" in command, quantize)
 
     def test_download_model_replaces_the_old_copy_only_on_success(self):
         """Test that a failed re-download keeps the model that is there."""
@@ -316,6 +362,25 @@ class TestMLXProvider(unittest.TestCase):
         result, _, _ = self._download("org/model")
         self.assertTrue(result)
         self.assertEqual(self._files(), {"org_model/weights": "new"})
+        self.assertEqual([p.name for p in self.provider.mlx_path.iterdir()], ["org_model"])
+
+    def test_download_model_that_cannot_be_moved_keeps_the_old_copy(self):
+        """Test that the old model comes back when the new one cannot take its place."""
+        self._download("org/model", weights="old")
+        rename = Path.rename
+
+        def fail(path, target):
+            if path.name.endswith(".partial"):
+                raise OSError("no space left")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", fail):
+            with self.assertLogs("cortex.providers.mlx", "ERROR") as logs:
+                result, _, _ = self._download("org/model")
+
+        self.assertFalse(result)
+        self.assertIn("no space left", logs.output[0])
+        self.assertEqual(self._files(), {"org_model/weights": "old"})
         self.assertEqual([p.name for p in self.provider.mlx_path.iterdir()], ["org_model"])
 
     def test_download_model_shows_the_output_of_the_tool(self):
@@ -334,9 +399,9 @@ class TestMLXProvider(unittest.TestCase):
             disabled = (Path(self.temp_dir) / "bin" / "no_bars").read_text()
             self.assertEqual(disabled, expected)
 
-    def test_download_model_without_the_mlx_lm_command(self):
-        """Test that the module of the running interpreter is used instead."""
-        self.fake_name = "python"
+    def test_download_model_ignores_the_mlx_lm_command(self):
+        """Test that another Python's command, such as a pyenv shim, is not used."""
+        stand_in(Path(self.temp_dir) / "bin" / "mlx_lm", "exit 127\n")
 
         result, command, _ = self._download("org/model")
 

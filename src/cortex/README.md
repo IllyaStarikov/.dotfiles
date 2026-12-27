@@ -45,13 +45,16 @@ cortex status
 - `list` - List all available models organized by provider and capability
 - `model` - Set the active model and configure environment variables
 - `download` - Download models with progress tracking
-- `start/stop` - Manage model servers (MLX, Ollama). `stop` leaves a server alone that cortex did
-  not start in the background, such as that of the Ollama app. An MLX model whose tokenizer needs its own
-  Python code has to be started with `--trust-remote-code`, which lets the repository run it
+- `start/stop` - Manage model servers (MLX, Ollama). With `-b` a server runs in the background, one
+  for each provider. `stop` ends all of these, or that of one provider with `-p`, and leaves a
+  server alone that cortex did not start, such as that of the Ollama app. An MLX model whose
+  tokenizer needs its own Python code has to be started with `--trust-remote-code`, which lets the
+  repository run it
 - `chat` - Interactive chat with the current model, or one answer: `chat "question"`. Local models
   only
 - `logs` - View the most recent server log, or that of one provider with `-p`
-- `status` - Check current configuration and server status
+- `status` - Show the current model and every local server that answers, whoever started it. An MLX
+  server is looked for on the port that `start -b` gave it, else on the configured one
 - `chat -e MODEL -e MODEL "question"` - Ask several local models in parallel
 
 ## Configuration

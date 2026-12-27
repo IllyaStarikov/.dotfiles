@@ -110,6 +110,24 @@ class TestOllamaProvider(unittest.TestCase):
             ],
         )
 
+    def test_fetch_models_without_details(self):
+        """Test that a model whose details cannot be read is listed from the list of tags."""
+        session = MagicMock()
+        session.get = MagicMock(return_value=make_cm(make_response(200, TAGS_PAYLOAD)))
+        refused = aiohttp.ClientConnectionError("refused")
+        for post in (
+            MagicMock(return_value=make_cm(make_response(500))),
+            MagicMock(side_effect=refused),
+        ):
+            session.post = post
+            with patch("aiohttp.ClientSession", make_session_class(session)):
+                models = asyncio.run(self.provider.fetch_models())
+
+            self.assertEqual([m.id for m in models], ["llama2:latest", "codellama:13b"])
+            self.assertEqual([m.size_gb for m in models], [3.6, 13.0])
+            self.assertEqual(models[0].metadata["parameter_size"], "7B")
+            self.assertIn(ModelCapability.CODE, models[1].capabilities)
+
     def test_fetch_models_fallback_when_offline(self):
         """Test the minimal fallback list when the Ollama API is unavailable."""
         session = MagicMock()

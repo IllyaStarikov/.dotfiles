@@ -5,10 +5,41 @@ No test in this suite may touch the network: providers are faked in-memory and
 aiohttp sessions are replaced with canned responses.
 """
 
+import contextlib
+import os
+import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 from cortex.providers import BaseProvider, ModelCapability, ModelInfo, ProviderType
 from cortex.system_utils import PerformanceTier, SystemInfo, SystemType
+
+STAND_IN = Path(__file__).resolve().parents[3] / "test" / "lib" / "stand_in.sh"
+
+
+def stand_in(path, script):
+    """Put a program at path that runs a script (bash), and return the path.
+
+    It is a link to a file that never changes, because macOS checks every new executable when
+    it is first started. That can take seconds. See test/lib/stand_in.sh.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name(f"{path.name}.sh").write_text(script)
+    path.unlink(missing_ok=True)
+    path.symlink_to(STAND_IN)
+    return path
+
+
+@contextlib.contextmanager
+def temporary_cwd():
+    """Run a block in a new directory, which is removed afterwards."""
+    before = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            yield
+        finally:
+            os.chdir(before)
 
 
 def make_model(model_id, provider, capabilities=None, ram_gb=2.0, online=False):

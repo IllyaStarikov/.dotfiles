@@ -2,9 +2,12 @@
 Tests for cli.py module.
 """
 
+import csv
 import glob
 import json
+import os
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from click.testing import CliRunner
@@ -13,7 +16,7 @@ from cortex.providers import ModelCapability, ProviderRegistry, infer_provider
 
 import cortex
 from cortex import cli as cli_module
-from tests.fakes import FakeProvider, make_model, make_system_info
+from tests.fakes import FakeProvider, make_model, make_system_info, temporary_cwd
 
 
 class CLITestBase(unittest.TestCase):
@@ -31,6 +34,9 @@ class CLITestBase(unittest.TestCase):
             },
             "current_model": {},
         }
+        self.mock_config.reload.side_effect = self.mock_config.data.get
+        # Empty, so that no server is found
+        self.mock_config.state.pid_file.return_value = Path(os.devnull)
 
         config_patcher = patch("cortex.cli.Config", return_value=self.mock_config)
         config_patcher.start()
@@ -178,7 +184,7 @@ class TestListCommand(CLITestBase):
 
     def test_list_export_json(self):
         """Test list command JSON export writes a parseable file."""
-        with self.runner.isolated_filesystem():
+        with temporary_cwd():
             result = self.runner.invoke(cli, ["list", "--export", "json"])
 
             self.assertEqual(result.exit_code, 0)
@@ -192,6 +198,48 @@ class TestListCommand(CLITestBase):
             ids = {entry["id"] for entry in data}
             self.assertIn("mlx-chat", ids)
             self.assertIn("tiny-llama:latest", ids)
+
+    def test_list_export_csv(self):
+        """Test that the CSV export has a header and one row for each model."""
+        with temporary_cwd():
+            result = self.runner.invoke(cli, ["list", "--export", "csv"])
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            (exported,) = glob.glob("cortex_models_*.csv")
+            with open(exported, newline="") as f:
+                rows = {row["Model ID"]: row for row in csv.DictReader(f)}
+
+        self.assertEqual(set(rows), {"mlx-chat", "mlx-coder", "tiny-llama:latest"})
+        self.assertEqual(rows["mlx-coder"]["Provider"], "mlx")
+        self.assertEqual(rows["mlx-coder"]["RAM (GB)"], "8.0")
+        self.assertEqual(rows["mlx-coder"]["Capabilities"], "chat, code")
+
+    def test_list_category_filter(self):
+        """Test that -c separates cloud models from local ones."""
+        cloud = FakeProvider("claude", [make_model("claude-x", "claude", ram_gb=0, online=True)])
+        self.registry.register(cloud)
+
+        for category, shown, hidden in (
+            ("online", "claude-x", "mlx-chat"),
+            ("offline", "mlx-chat", "claude-x"),
+            ("open_source", "mlx-chat", "claude-x"),
+        ):
+            with self.subTest(category=category):
+                result = self.runner.invoke(cli, ["list", "-c", category])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn(shown, result.output)
+                self.assertNotIn(hidden, result.output)
+
+    def test_list_recommended(self):
+        """Test that -r leaves out a model that does not fit in the free memory."""
+        self.mlx_provider._models.append(make_model("mlx-huge", "mlx", ram_gb=60.0))
+        self.assertIn("mlx-huge", self.runner.invoke(cli, ["list"]).output)
+
+        result = self.runner.invoke(cli, ["list", "-r"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("mlx-chat", result.output)
+        self.assertNotIn("mlx-huge", result.output)
 
 
 class TestModelCommand(CLITestBase):
@@ -241,6 +289,14 @@ class TestModelCommand(CLITestBase):
         model_info = self.mock_config.update_current_model.call_args[0][0]
         self.assertEqual(model_info["id"], "mlx-community/new-model")
         self.assertEqual(model_info["provider"], "mlx")
+
+    def test_model_set_says_how_to_download_a_local_model(self):
+        """Test the note about the next step, which a cloud model does not need."""
+        for model_id, noted in (("org/new-model", True), ("claude-x", False)):
+            with self.subTest(model_id=model_id):
+                result = self.runner.invoke(cli, ["model", model_id])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual("cortex download" in result.output, noted, result.output)
 
     def test_model_set_unknown_provider_fails(self):
         """Test setting a model with an unrecognizable id fails and sets nothing."""
@@ -335,13 +391,33 @@ class TestDownloadCommand(CLITestBase):
     """Test the download command."""
 
     def test_download_infers_provider(self):
-        """Test that the id decides, and the current provider only if it says nothing."""
-        self.mock_config.data["current_model"] = {"id": "x:1", "provider": "ollama"}
-        for model_id in ("org/repo", "hf.co/org/repo:Q4", "llama3.2"):
-            self.runner.invoke(cli, ["download", "--model", model_id])
+        """Test that the id alone decides, whatever the current model is, as in start and chat."""
+        for current in ("mlx", "ollama", "claude"):
+            with self.subTest(current=current):
+                self.mock_config.data["current_model"] = {"id": "x", "provider": current}
+                self.mlx_provider.download_calls = []
+                self.ollama_provider.download_calls = []
 
-        self.assertEqual(self.mlx_provider.download_calls, ["org/repo"])
-        self.assertEqual(self.ollama_provider.download_calls, ["hf.co/org/repo:Q4", "llama3.2"])
+                for model_id in ("org/repo", "hf.co/org/repo:Q4", "llama3.2"):
+                    self.runner.invoke(cli, ["download", "--model", model_id])
+
+                self.assertEqual(self.mlx_provider.download_calls, ["org/repo"])
+                self.assertEqual(
+                    self.ollama_provider.download_calls, ["hf.co/org/repo:Q4", "llama3.2"]
+                )
+
+    def test_download_names_the_command_that_selects_the_model(self):
+        """Test that the command shown after a download works for every id."""
+        for model_id, provider in (("org/repo", "mlx"), ("x:1", "ollama"), ("llama3.2", "ollama")):
+            with self.subTest(model_id=model_id):
+                output = self.runner.invoke(cli, ["download", "-m", model_id]).output
+                (command,) = (x for x in output.splitlines() if x.startswith("cortex model "))
+
+                result = self.runner.invoke(cli, command.split()[1:])
+
+                self.assertEqual(result.exit_code, 0, result.output)
+                model_info = self.mock_config.update_current_model.call_args[0][0]
+                self.assertEqual((model_info["id"], model_info["provider"]), (model_id, provider))
 
     def test_download_no_model_configured(self):
         """Test download with neither --model nor a configured model."""

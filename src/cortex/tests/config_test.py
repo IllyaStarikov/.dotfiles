@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import click
 import yaml
+from cortex.cli import _log_download_stats
 from cortex.config import Config, ConfigDefaults, StateDir
 
 
@@ -293,12 +294,12 @@ KEY_WITHOUT_VALUE=
         """Test that save() stores runtime keys in the state file and nothing else."""
         config = self._config()
         config.data["mode"] = "online"
-        config.data["server_status"] = {"provider": "mlx", "running": True}
-        config.save()
+        config.data["server_status"] = {"mlx": {"port": 1}}
+        config.save("server_status")
 
         saved = yaml.safe_load((self.state_dir / "state.yaml").read_text())
-        self.assertEqual(saved, {"server_status": {"provider": "mlx", "running": True}})
-        self.assertEqual(self._config().data["server_status"]["provider"], "mlx")
+        self.assertEqual(saved, {"server_status": {"mlx": {"port": 1}}})
+        self.assertEqual(self._config().data["server_status"], {"mlx": {"port": 1}})
         self.assertFalse((self.config_dir / "config.yaml").exists())
 
     def test_saved_model_replaces_the_configured_one(self):
@@ -316,11 +317,30 @@ KEY_WITHOUT_VALUE=
         config_file.write_text("current_model: {id: first}")
         config = self._config()
         config.data["download_stats"] = [{"model_id": "x"}]
-        config.save()
+        config.save("download_stats")
 
         config_file.write_text("current_model: {id: second}")
 
         self.assertEqual(self._config().data["current_model"]["id"], "second")
+
+    def test_download_keeps_what_was_saved_while_it_ran(self):
+        """Test that a download, which can take hours, does not write back old values."""
+        first, second = self._config(), self._config()
+        for selected in ("one", "two"):
+            with self.subTest(selected=selected):
+                # The second time, both downloads have read an earlier selection
+                self._config().update_current_model({"id": selected, "provider": "ollama"})
+                for download in (first, second):
+                    _log_download_stats(download, f"during-{selected}", "mlx", 1.0, True)
+
+                saved = self._config().data
+                self.assertEqual(saved["current_model"]["id"], selected)
+                self.assertEqual(
+                    [record["model_id"] for record in saved["download_stats"]][-2:],
+                    [f"during-{selected}"] * 2,
+                )
+                first, second = self._config(), self._config()
+        self.assertEqual(len(saved["download_stats"]), 4)
 
     def test_broken_state_file_is_ignored(self):
         """Test that an unreadable state file does not stop cortex."""

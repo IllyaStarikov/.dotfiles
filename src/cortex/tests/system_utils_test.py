@@ -153,6 +153,19 @@ class TestSystemDetector(unittest.TestCase):
         self.assertEqual(cpu_info, {"model": "AMD EPYC 7763", "cores": 10})
         mock_file.assert_called_once_with("/proc/cpuinfo", "r")
 
+    def test_nvidia_gpu(self):
+        """Test the output of nvidia-smi, of which the first GPU counts, and a host without it."""
+        output = "NVIDIA RTX 4090, 24576 MiB\nNVIDIA RTX 3060, 12288 MiB\n"
+        with patch("subprocess.run", return_value=MagicMock(stdout=output)):
+            gpu = SystemDetector._get_gpu_info(SystemType.LINUX)
+        self.assertEqual(
+            (gpu["name"], gpu["memory_gb"], gpu["has_cuda"]), ("NVIDIA RTX 4090", 24.0, True)
+        )
+
+        with patch("subprocess.run", side_effect=FileNotFoundError("nvidia-smi")):
+            gpu = SystemDetector._get_gpu_info(SystemType.LINUX)
+        self.assertEqual((gpu["name"], gpu["has_cuda"]), ("CPU only", False))
+
     def test_calculate_performance_tier(self):
         """Test every tier at its lower limit and just below it."""
         tiers = PerformanceTier

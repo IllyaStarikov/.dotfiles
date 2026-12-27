@@ -32,13 +32,15 @@ from tests.fakes import (
     make_response,
     make_session_class,
     make_system_info,
+    stand_in,
+    temporary_cwd,
 )
 
 MODEL = "mlx-community/test_model-4bit"
 
 # Records its arguments (NUL separated) and, for a one-shot prompt, its stdin. As a server
 # it runs for as long as the file "linger" exists.
-FAKE_PYTHON = """#!/bin/sh
+FAKE_PYTHON = """
 printf '%s\\0' "$@" > "$FAKE_DIR/args"
 case " $* " in *generate*) cat > "$FAKE_DIR/stdin" ;; esac
 cat "$FAKE_DIR/out"
@@ -48,7 +50,7 @@ exit "$(cat "$FAKE_DIR/status")"
 """
 
 # Shares the files of the stand-in interpreter. "ollama list" fails while no server runs.
-FAKE_OLLAMA = """#!/bin/sh
+FAKE_OLLAMA = """
 [ "$1" = list ] && exit "$(cat "$FAKE_DIR/list_status")"
 printf '%s\\0' "$@" > "$FAKE_DIR/args"
 [ "$1" = run ] && cat > "$FAKE_DIR/stdin"
@@ -58,7 +60,7 @@ while [ -e "$FAKE_DIR/linger" ]; do sleep 0.02; done
 exit "$(cat "$FAKE_DIR/status")"
 """
 
-FAKE_PKILL = """#!/bin/sh
+FAKE_PKILL = """
 echo "$@" >> "$FAKE_DIR/pkill.log"
 exit 1
 """
@@ -102,15 +104,9 @@ class RuntimeTestBase(unittest.TestCase):
         self.state_dir = self.tmp / "state" / "cortex"
 
         self.fake_dir = self.tmp / "fake"
-        self.fake_dir.mkdir()
-        fake_python = self.fake_dir / "python"
-        for name, script in (
-            ("python", FAKE_PYTHON),
-            ("ollama", FAKE_OLLAMA),
-            ("pkill", FAKE_PKILL),
-        ):
-            (self.fake_dir / name).write_text(script)
-            (self.fake_dir / name).chmod(0o755)
+        fake_python = stand_in(self.fake_dir / "python", FAKE_PYTHON)
+        stand_in(self.fake_dir / "ollama", FAKE_OLLAMA)
+        stand_in(self.fake_dir / "pkill", FAKE_PKILL)
         (self.fake_dir / "list_status").write_text("1")
         self.set_child(out="answer\n")
 
@@ -276,6 +272,15 @@ class TestChat(RuntimeTestBase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn("--system-prompt=-Be brief", self.child_args())
 
+    def test_generation_options_reach_mlx(self):
+        """-t and --max-tokens are passed on in both modes."""
+        for command in (["chat", "hi"], ["chat"]):
+            result = self.invoke(*command, "-t", "0.25", "--max-tokens", "7")
+            self.assertEqual(result.exit_code, 0, result.output)
+            args = self.child_args()
+            self.assertEqual(args[args.index("--temp") + 1], "0.25", command)
+            self.assertEqual(args[args.index("--max-tokens") + 1], "7", command)
+
     def test_system_prompt_is_refused_for_ollama(self):
         """ollama run has no such option, so it is not ignored silently."""
         result = self.invoke("chat", "-m", "llama3.2", "-s", "Be brief", "hi")
@@ -342,6 +347,23 @@ class TestServer(RuntimeTestBase):
         super().setUp()
         self.port = str(free_port())
 
+    def configured_port(self, provider):
+        """Return the port that config.yaml gives a provider."""
+        return yaml.safe_load(self.config_file.read_text())["providers"][provider]["port"]
+
+    def exported_port(self):
+        """Return the port of the endpoint that model --env exports."""
+        output = self.invoke("model", "--env").output
+        return re.search(r'CORTEX_ENDPOINT="http://localhost:(\d+)/v1"', output).group(1)
+
+    def answering(self, *expected):
+        """Let only the servers given as (provider, port) answer."""
+
+        def answers(provider, port):
+            return (provider, port) in expected
+
+        return patch.object(servers, "is_responding", side_effect=answers)
+
     def test_port_comes_from_the_config(self):
         """The configured port is used unless --port names another."""
         config = yaml.safe_load(self.config_file.read_text())
@@ -355,23 +377,18 @@ class TestServer(RuntimeTestBase):
 
     def test_exports_follow_the_running_server(self):
         """model --env names the port given to start for as long as that server runs."""
-        configured = yaml.safe_load(self.config_file.read_text())["providers"]["mlx"]["port"]
-
-        def endpoint():
-            output = self.invoke("model", "--env").output
-            return re.search(r'CORTEX_ENDPOINT="http://localhost:(\d+)/v1"', output).group(1)
-
+        configured = str(self.configured_port("mlx"))
         self.linger()
         self.invoke("start", "-b", "-p", self.port)
-        self.assertEqual(endpoint(), self.port)
+        self.assertEqual(self.exported_port(), self.port)
 
         self.invoke("stop")
-        self.assertEqual(endpoint(), str(configured))
+        self.assertEqual(self.exported_port(), configured)
 
         # The server died: what was recorded is out of date
         self.invoke("start", "-b", "-p", self.port)
         self.pid_file("mlx").write_text("999999999")
-        self.assertEqual(endpoint(), str(configured))
+        self.assertEqual(self.exported_port(), configured)
 
     def test_trust_remote_code_is_opt_in(self):
         """A downloaded model may not run its own code unless asked to."""
@@ -420,6 +437,48 @@ class TestServer(RuntimeTestBase):
             self.assertFalse(self.pid_file(provider).exists())
             self.assertNotIn("server_status", self.saved_state())
 
+    def test_failed_start_shows_only_its_own_log_lines(self):
+        """Not what an earlier run wrote to the same log."""
+        log_file = self.state_dir / "logs" / "mlx_server.log"
+        log_file.parent.mkdir(parents=True)
+        log_file.write_text("error of yesterday\n")
+        self.set_child(err="no such model\n", status=1)
+
+        with patch.object(cli_module, "START_GRACE_SECONDS", 30):
+            result = self.invoke("start", "-b", "-p", self.port)
+
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("no such model", result.output)
+        self.assertNotIn("yesterday", result.output)
+        self.assertEqual(log_file.read_text(), "error of yesterday\nno such model\n")
+
+    def test_background_server_outlives_the_terminal(self):
+        """It has a session of its own, so closing the terminal does not end it."""
+        self.linger()
+        self.invoke("start", "-b", "-p", self.port)
+
+        pid = int(self.pid_file("mlx").read_text())
+        self.assertNotEqual(os.getsid(pid), os.getsid(0))
+
+        self.invoke("stop")
+
+    def test_second_background_server_is_refused(self):
+        """The first may still be loading, with its port closed, and must stay under control."""
+        self.linger()
+        self.invoke("start", "-b", "-p", self.port)
+        pid = self.pid_file("mlx").read_text()
+
+        for port in (self.port, str(free_port())):
+            result = self.invoke("start", "-b", "-p", port)
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn(f"PID {pid}", result.output)
+            self.assertIn("cortex stop -p mlx", result.output)
+            self.assertEqual(self.pid_file("mlx").read_text(), pid)
+
+        self.assertEqual(self.exported_port(), self.port)
+        self.assertIn("MLX server stopped", self.invoke("stop").output)
+        self.assertFalse(psutil.pid_exists(int(pid)))
+
     def test_background_server_that_is_still_loading(self):
         """A live process with a closed port is no failure: loading can take minutes."""
         self.linger()
@@ -428,16 +487,21 @@ class TestServer(RuntimeTestBase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("still be loading", result.output)
-        self.assertTrue(self.saved_state()["server_status"]["running"])
+        self.assertEqual(self.saved_state()["server_status"]["mlx"]["model"], MODEL)
         self.assertIn("not responding", self.invoke("status").output)
 
         self.assertIn("MLX server stopped", self.invoke("stop").output)
+        self.assertEqual(self.saved_state()["server_status"], {})
         self.assertIn("No server running", self.invoke("status").output)
+        self.assertIn("No server appears to be running", self.invoke("stop").output)
 
     def test_background_server_that_is_up(self):
         """An open port ends the wait."""
         self.linger()
-        with patch.object(servers, "port_open", side_effect=[False, False, True]):
+        with (
+            patch.object(cli_module, "START_GRACE_SECONDS", 30),
+            patch.object(servers, "port_open", side_effect=[False, False, True]),
+        ):
             result = self.invoke("start", "-b", "-p", self.port)
 
         self.assertEqual(result.exit_code, 0, result.output)
@@ -479,17 +543,65 @@ class TestServer(RuntimeTestBase):
         self.assertIn("ollama is not installed", result.output)
 
     def test_status_asks_the_server(self):
-        """Running means that the server answers, whatever was recorded."""
+        """Running means that the server answers, whoever started it."""
+        port = self.configured_port("mlx")
+
+        with self.answering(("mlx", port)):
+            output = self.invoke("status").output
+
+        self.assertIn("Server Status (Running)", output)
+        self.assertRegex(output, rf"Port +{port}")
+        self.assertNotIn("No server running", output)
+        # Not known: a foreground server or one of another program is not recorded
+        self.assertNotIn("Started", output)
+
+    def test_servers_of_both_providers(self):
+        """Starting one does not hide the other, and one stop ends both."""
         self.linger()
+        self.invoke("start", "-b", "-p", self.port)
         self.invoke("start", "-m", "gpt-oss:20b")
-        port = yaml.safe_load(self.config_file.read_text())["providers"]["ollama"]["port"]
 
-        with patch.object(servers, "is_responding", return_value=True) as probe:
-            result = self.invoke("status")
+        with self.answering(("mlx", int(self.port))):
+            output = self.invoke("status").output
+        mlx, ollama = output.split("Server Status (Running)")[1].split("Server Status (Starting")
+        for text in (MODEL, self.port, "Started"):
+            self.assertIn(text, mlx)
+        for text in ("gpt-oss:20b", str(self.configured_port("ollama")), "Started"):
+            self.assertIn(text, ollama)
+        self.assertEqual(self.exported_port(), self.port)
 
-        self.assertIn("Server Status (Running)", result.output)
-        self.assertIn(str(port), result.output)
-        probe.assert_called_once_with("ollama", port)
+        output = self.invoke("stop").output
+        self.assertIn("MLX server stopped", output)
+        self.assertIn("Ollama server stopped", output)
+        self.assertIn("No server running", self.invoke("status").output)
+
+    def test_stop_of_a_provider_changes_nothing_else(self):
+        """The MLX server stays known when Ollama, or something unknown, is to be stopped."""
+        self.linger()
+        self.invoke("start", "-b", "-p", self.port)
+
+        for provider, status in (("ollama", 0), ("bogus", 2)):
+            result = self.invoke("stop", "-p", provider)
+            self.assertEqual(result.exit_code, status, result.output)
+            self.assertIn(provider, result.output.lower())
+            self.assertEqual(self.exported_port(), self.port)
+
+        self.assertIn("MLX server stopped", self.invoke("stop", "-p", "mlx").output)
+
+    def test_record_of_an_older_version(self):
+        """It described one server, the one started last."""
+        self.linger()
+        self.invoke("start", "-b", "-p", self.port)
+        record = self.saved_state()["server_status"]["mlx"]
+        record.update(provider="mlx", running=True)
+        (self.state_dir / "state.yaml").write_text(yaml.safe_dump({"server_status": record}))
+
+        self.assertEqual(self.exported_port(), self.port)
+        self.invoke("start", "-m", "gpt-oss:20b")
+        self.assertEqual(self.exported_port(), self.port)
+        self.assertEqual(set(self.saved_state()["server_status"]), {"mlx", "ollama"})
+
+        self.invoke("stop")
 
     def test_stop_with_a_stale_pid_file(self):
         """The file goes, the process that now has the PID stays, and nothing else is killed."""
@@ -515,33 +627,31 @@ class TestServer(RuntimeTestBase):
         (self.fake_dir / "list_status").write_text("0")
         self.invoke("start", "-m", "gpt-oss:20b")
 
-        with patch.object(servers, "is_responding", return_value=True) as probe:
-            result = self.invoke("stop")
-            self.assertIn("Server Status (Running)", self.invoke("status").output)
-            self.assertIn("not started by cortex", self.invoke("stop", "-p", "mlx").output)
-
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("Ollama server", result.output)
-        self.assertIn("not started by cortex", result.output)
+        for provider, name in (("ollama", "Ollama"), ("mlx", "MLX")):
+            with self.answering((provider, self.configured_port(provider))):
+                for options in ([], ["-p", provider]):
+                    result = self.invoke("stop", *options)
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertIn(f"The {name} server on port", result.output)
+                    self.assertIn("not started by cortex", result.output)
+                    self.assertEqual(result.output.count("server"), 1, result.output)
+                self.assertIn("Server Status (Running)", self.invoke("status").output)
         self.assertFalse((self.fake_dir / "pkill.log").exists())
-        config = yaml.safe_load(self.config_file.read_text())["providers"]
-        self.assertEqual(
-            [call.args for call in probe.call_args_list],
-            [("ollama", config["ollama"]["port"])] * 2 + [("mlx", config["mlx"]["port"])],
-        )
 
     def test_failed_stop_is_reported(self):
         """The PID file is kept for another try."""
         self.linger()
         self.invoke("start", "-b", "-p", self.port)
+        self.invoke("start", "-m", "gpt-oss:20b")
 
         with patch.object(psutil.Process, "terminate", side_effect=psutil.AccessDenied(1)):
             result = self.invoke("stop")
 
         self.assertEqual(result.exit_code, 1)
-        self.assertIn("Failed to stop", result.output)
-        self.assertTrue(self.pid_file("mlx").exists())
-        self.assertTrue(self.saved_state()["server_status"]["running"])
+        for provider, name in (("mlx", "MLX"), ("ollama", "Ollama")):
+            self.assertIn(f"Failed to stop {name} server", result.output)
+            self.assertTrue(self.pid_file(provider).exists())
+            self.assertIn(provider, self.saved_state()["server_status"])
 
 
 class TestShellExports(RuntimeTestBase):
@@ -660,6 +770,28 @@ class TestLogs(RuntimeTestBase):
         self.assertIn("No log for provider mlx", result.output)
         self.assertNotIn("from ollama", result.output)
 
+    def test_tail_limits_the_lines(self):
+        """--tail counts from the end of the log."""
+        self.write_log("mlx_server.log", "line 1\nline 2\nline 3\n", 1000)
+
+        result = self.invoke("logs", "--tail", "2")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("line 1", result.output)
+        self.assertIn("line 2", result.output)
+        self.assertIn("line 3", result.output)
+
+    def test_follow_keeps_reading_the_log(self):
+        """--follow leaves the log to tail -f."""
+        self.write_log("mlx_server.log", "one\n", 1000)
+        stand_in(self.fake_dir / "tail", """printf '%s\\0' "$@" > "$FAKE_DIR/args"\n""")
+
+        result = self.invoke("logs", "--follow")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        log_file = self.state_dir / "logs" / "mlx_server.log"
+        self.assertEqual(self.child_args(), ["-f", str(log_file)])
+
 
 class TestHealth(RuntimeTestBase):
     """Test the health command."""
@@ -674,6 +806,19 @@ class TestHealth(RuntimeTestBase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         run.assert_awaited_once_with(["system"])
+
+    def test_verbose_shows_a_healthy_check(self):
+        """Without -v only the overall status is shown while there are no issues."""
+        from cortex.health import health_monitor
+
+        checks = {"network": AsyncMock(return_value={"status": "healthy", "connectivity": 100.0})}
+        for options, shown in ([], False), (["-v"], True):
+            with patch.dict(health_monitor.checks, checks), patch.dict(health_monitor.status):
+                health_monitor.status.clear()
+                result = self.invoke("health", "-c", "network", *options)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("Overall Status", result.output)
+            self.assertEqual("Connectivity: 100%" in result.output, shown, result.output)
 
     def test_answer_of_another_program_is_reported(self):
         """Something else on the configured port is an error, not a crash."""
@@ -726,7 +871,7 @@ class TestState(RuntimeTestBase):
 
         state = yaml.safe_load((self.state_dir / "state.yaml").read_text())
         self.assertEqual(state["current_model"]["id"], "mlx-community/other")
-        self.assertFalse(state["server_status"]["running"])
+        self.assertEqual(state["server_status"], {})
         self.assertEqual(state["download_stats"][0]["model_id"], "mlx-community/new")
         self.assertIn("mlx-community/other", (self.state_dir / "cortex.env").read_text())
         self.assertTrue((self.state_dir / "logs" / "mlx_server.log").exists())
@@ -789,7 +934,7 @@ class TestList(RuntimeTestBase):
 
     def test_detailed_and_export(self):
         """The detail panel says so, and an export has no size."""
-        with CliRunner().isolated_filesystem():
+        with temporary_cwd():
             result = self.invoke("list", "--detailed", "--export", "json")
             exported = json.loads(next(Path(".").glob("cortex_models_*.json")).read_text())
 

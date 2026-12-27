@@ -2,7 +2,6 @@
 Configuration management for Cortex.
 """
 
-import copy
 import logging
 import os
 import re
@@ -211,10 +210,7 @@ class Config:
         self.private_dir = self.DEFAULT_PRIVATE_DIR
 
         # Load configuration, then what earlier runs saved on top of it
-        self._configured = self._load_config()
-        saved_state = self._load_state()
-        self._saved_keys = set(saved_state)
-        self.data = {**copy.deepcopy(self._configured), **saved_state}
+        self.data = {**self._load_config(), **self._load_state()}
 
         # Load API keys from private directory
         self._load_api_keys()
@@ -332,18 +328,23 @@ class Config:
         if not any(variable in os.environ for variable in variables):
             os.environ[variables[0]] = value
 
-    def save(self):
-        """Save the runtime keys to the state file; config.yaml is never written.
+    def reload(self, key: str) -> Any:
+        """Return a runtime key as it is saved now, to change it and save it again.
 
-        A key that still has its configured value is left out, so that a later edit of
-        config.yaml takes effect.
+        A download takes hours, in which another cortex process may have changed it.
         """
-        state = {
-            key: self.data[key]
-            for key in self.RUNTIME_KEYS
-            if key in self.data
-            and (key in self._saved_keys or self.data[key] != self._configured.get(key))
-        }
+        saved_state = self._load_state()
+        if key in saved_state:
+            self.data[key] = saved_state[key]
+        return self.data.get(key)
+
+    def save(self, *keys: str):
+        """Save these runtime keys to the state file; config.yaml is never written.
+
+        The others stay as they are in the file. One that nobody saved is not in it, so that
+        a later edit of config.yaml takes effect.
+        """
+        state = {**self._load_state(), **{key: self.data[key] for key in keys}}
         state_file = self.state.state_file
         partial_file = state_file.with_name(f"{state_file.name}.{os.getpid()}.tmp")
         try:
@@ -351,7 +352,6 @@ class Config:
             with open(partial_file, "w") as f:
                 yaml.safe_dump(state, f, default_flow_style=False, sort_keys=False)
             os.replace(partial_file, state_file)
-            self._saved_keys = set(state)
             logger.info(f"Saved state to {state_file}")
         except Exception as e:
             partial_file.unlink(missing_ok=True)
@@ -361,8 +361,7 @@ class Config:
     def update_current_model(self, model_info: Dict[str, Any]):
         """Update the current model configuration."""
         self.data["current_model"] = model_info
-        self._saved_keys.add("current_model")
-        self.save()
+        self.save("current_model")
         self._update_env_file(model_info)
 
     def _update_env_file(self, model_info: Dict[str, Any]):

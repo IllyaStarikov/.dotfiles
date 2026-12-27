@@ -76,6 +76,7 @@ class MLXProvider(BaseProvider):
     """Provider for MLX models on Apple Silicon."""
 
     MLX_HUB_API = "https://huggingface.co/api/models"
+    CONFIG_URL = "https://huggingface.co/{model_id}/resolve/main/config.json"
     HUB_TIMEOUT = aiohttp.ClientTimeout(total=30)
     HUB_FIELDS = ("safetensors", "pipeline_tag", "tags", "downloads", "likes", "library_name")
 
@@ -369,6 +370,27 @@ class MLXProvider(BaseProvider):
 
         return models
 
+    async def _is_quantized(self, model_id: str) -> bool:
+        """Whether a model on HuggingFace is quantized, which mlx_lm refuses to do again.
+
+        It says so only after it has downloaded the model.
+        """
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    self.CONFIG_URL.format(model_id=model_id), timeout=self.HUB_TIMEOUT
+                ) as response:
+                    if response.status == 200:
+                        # Not response.json(), because the hub serves the file as text/plain
+                        config = json.loads(await response.text())
+                        return "quantization" in config or bool(config.get("quantization_config"))
+                    reason = f"HTTP {response.status}"
+        except Exception as e:
+            reason = repr(e)
+        # Offline, for example, or a model that asks for a login
+        logger.debug(f"No config.json for {model_id}, judging by its name: {reason}")
+        return bool(re.search(r"\d-?bit|mxfp\d|-q\d|oq\d", model_id.lower()))
+
     async def download_model(self, model_id: str, progress_callback=None) -> bool:
         """Download an MLX model from HuggingFace.
 
@@ -382,10 +404,7 @@ class MLXProvider(BaseProvider):
         old_path = final_path.with_name(f".{final_path.name}.old")
 
         try:
-            # Check if model is already quantized (has "bit" in name)
-            is_quantized = any(
-                x in model_id.lower() for x in ["-4bit", "-8bit", "-2bit", "-3bit", "-6bit"]
-            )
+            is_quantized = await self._is_quantized(model_id)
 
             # Ensure MLX models directory exists
             self.mlx_path.mkdir(parents=True, exist_ok=True)
@@ -394,9 +413,10 @@ class MLXProvider(BaseProvider):
             if output_path.exists():
                 shutil.rmtree(output_path)
 
-            # The command may be missing although the running Python has the module
-            cmd = ["mlx_lm"] if shutil.which("mlx_lm") else [sys.executable, "-m", "mlx_lm"]
-            cmd += ["convert", "--hf-path", model_id, "--mlx-path", str(output_path)]
+            # Not the mlx_lm command, which may belong to another Python than the one that
+            # runs cortex: the shim of pyenv exists as soon as any version has the package
+            cmd = [sys.executable, "-m", "mlx_lm", "convert"]
+            cmd += ["--hf-path", model_id, "--mlx-path", str(output_path)]
             if not is_quantized:
                 cmd.append("-q")
 
