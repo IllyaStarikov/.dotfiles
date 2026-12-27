@@ -290,7 +290,8 @@ probe personal <<'LUA'
 vim.cmd("Minuet change_preset claude")
 out("minuet_provider", require("minuet").config.provider)
 
-open("symbols.py", { "x = 1", "def one():", "    pass", "def two():", "    pass" })
+-- Lua, because its parser comes with Neovim. A CI runner has no others.
+open("symbols.lua", { "local x = 1", "function one()", "end", "function two()", "end" })
 local function line_after(keys)
   press(keys)
   -- The first use loads aerial, which then waits for its symbols.
@@ -1550,15 +1551,16 @@ local lua = open("b.lua", { "local a = 1" })
 out("lua_treesitter", vim.treesitter.highlighter.active[lua] ~= nil)
 
 -- One buffer before and after its file grows. The file has a hole, so that it takes no space.
--- Not a Lua buffer: Neovim itself starts treesitter there.
-local python = open("large.py", { "a = 1" })
-out("small_treesitter", vim.treesitter.highlighter.active[python] ~= nil)
-vim.treesitter.stop(python)
-local file = assert(vim.uv.fs_open(vim.api.nvim_buf_get_name(python), "r+", 0))
+-- A C buffer: the C parser comes with Neovim, but unlike for Lua, Neovim does not start treesitter
+-- there itself.
+local c = open("large.c", { "int a = 1;" })
+out("small_treesitter", vim.treesitter.highlighter.active[c] ~= nil)
+vim.treesitter.stop(c)
+local file = assert(vim.uv.fs_open(vim.api.nvim_buf_get_name(c), "r+", 0))
 assert(vim.uv.fs_ftruncate(file, 11 * 1024 * 1024))
 vim.uv.fs_close(file)
-vim.bo[python].filetype = "python"
-out("large_treesitter", vim.treesitter.highlighter.active[python] ~= nil)
+vim.bo[c].filetype = "c"
+out("large_treesitter", vim.treesitter.highlighter.active[c] ~= nil)
 LUA
 
 for order in first second; do
@@ -1568,7 +1570,7 @@ for order in first second; do
   expect_fact "The $order such file keeps its regex highlighting" ${order}_syntax make
 done
 expect_fact "Treesitter highlights a language with a highlights query" lua_treesitter true
-expect_fact "Treesitter highlights a small Python file" small_treesitter true
+expect_fact "Treesitter highlights a small C file" small_treesitter true
 expect_fact "Treesitter leaves a file of more than 10 MB alone" large_treesitter false
 
 # VimTeX finds math and conceals macros with its own syntax rules. The first file and later ones
