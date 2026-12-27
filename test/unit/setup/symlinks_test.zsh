@@ -6,6 +6,10 @@
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
+# A test that forgets fresh_home must not reach the caller's home.
+export HOME="$TEST_TMP_DIR/home"
+mkdir -p "$HOME"
+
 readonly PRISTINE_PATH="$PATH"
 
 # The script writes below $HOME/.config and $HOME/.cache, and git reads
@@ -331,6 +335,28 @@ test_backs_up_a_foreign_neovim_link() {
   assert_equals "${#saved[@]}" 1 "the link itself should be in the backup"
   assert_equals "$(readlink "${saved[1]:-/nonexistent}")" "/elsewhere/nvim"
   assert_equals "$(readlink "$HOME/.config/nvim")" "$DOTFILES_DIR/src/neovim"
+}
+
+# The name of a backup is the time in seconds.
+test_runs_in_the_same_second_keep_their_own_backups() {
+  fresh_home same_second
+  local bin="$TEST_TMP_DIR/symlinks/bin-date" content file
+  local -a contents=()
+  mkdir -p "$bin"
+  stand_in "$bin/date" <<<'echo 20260101_000000'
+  export PATH="$bin:$PRISTINE_PATH"
+  for content in first second third; do
+    # Without the rm this would write through the link, into the checkout.
+    rm -f "$HOME/.zshrc"
+    print -r -- "$content" >"$HOME/.zshrc"
+    run_symlinks >/dev/null
+    assert_success $?
+  done
+  export PATH="$PRISTINE_PATH"
+  for file in "$HOME"/.dotfiles.backups/20260101_000000*/.zshrc(N); do
+    contents+=("$(<"$file")")
+  done
+  assert_equals "${(j: :)${(@o)contents}}" "first second third" "a backup was overwritten"
 }
 
 # =============================================================================

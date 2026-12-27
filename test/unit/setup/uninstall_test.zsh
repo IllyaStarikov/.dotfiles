@@ -8,6 +8,10 @@
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
+# A test that forgets new_home must not reach the caller's home.
+export HOME="$TEST_TMP_DIR/home"
+mkdir -p "$HOME"
+
 readonly WORK="$TEST_TMP_DIR/uninstall"
 readonly REPO="$WORK/dotfiles"
 readonly PRISTINE_PATH="$PATH"
@@ -555,6 +559,23 @@ test_full_refuses_when_work_would_be_lost() {
   assert_full_refused "$repo" "never pushed" --yes
 }
 
+test_full_refuses_when_another_branch_was_never_pushed() {
+  new_home
+  new_pushed_repo full
+  git -C "$REPLY" checkout -q -b side
+  git -C "$REPLY" commit -q --allow-empty -m "only on side"
+  git -C "$REPLY" checkout -q -
+  assert_full_refused "$REPLY" "only on side" --yes
+}
+
+test_full_refuses_when_a_detached_commit_would_be_lost() {
+  new_home
+  new_pushed_repo full
+  git -C "$REPLY" checkout -q --detach
+  git -C "$REPLY" commit -q --allow-empty -m "on no branch"
+  assert_full_refused "$REPLY" "on no branch" --yes
+}
+
 test_full_checks_the_nested_private_repo() {
   new_home
   new_pushed_repo full
@@ -601,6 +622,21 @@ test_full_removes_only_the_repo() {
   [[ ! -L "$HOME/.zshrc" ]] || fail "the link into the removed repo is still there"
   assert_directory_exists "$REPLY-other"
   assert_directory_exists "$REPLY.git"
+}
+
+# The link would be left pointing at nothing.
+test_full_keeps_the_repo_when_a_link_cannot_be_removed() {
+  (( EUID == 0 )) && { skip "root can write to a read-only directory"; return }
+  new_home
+  new_pushed_repo full
+  chmod 555 "$HOME"
+  local output rc
+  output=$(run_uninstall "$REPLY" --full --yes)
+  rc=$?
+  chmod 755 "$HOME"
+  assert_failure "$rc"
+  assert_contains "$output" "Failed to remove: $HOME/.zshrc"
+  assert_file_exists "$REPLY/src/setup/uninstall.sh" "the repository was deleted"
 }
 
 test_full_force_accepts_the_loss() {
