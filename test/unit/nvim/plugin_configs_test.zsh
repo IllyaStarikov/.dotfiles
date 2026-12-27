@@ -281,7 +281,8 @@ report_windows("others", {
   { "<C-t>", "NvMenu" },
 })
 
-child.lua("vim.notify('a note')")
+-- Without a timeout only the key can take the note away.
+child.lua("vim.notify('a note', nil, { timeout = false })")
 child.wait_for("vim.tbl_contains(shown(), 'snacks_notif')", limit)
 child.keys("<Space>nd")
 child.report("notes_gone", child.wait_for("not vim.tbl_contains(shown(), 'snacks_notif')", limit))

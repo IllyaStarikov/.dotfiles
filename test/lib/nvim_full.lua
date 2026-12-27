@@ -15,36 +15,13 @@ vim.uv.new_timer():start(RUN_LIMIT_MS, 0, function()
 end)
 
 -- Runs in the child before the configuration.
-local PRELUDE = [[
-  local function nothing() end
-  for name, module in pairs({
-    ["mason"] = { setup = nothing },
-    ["mason-lspconfig"] = { setup = nothing },
-    ["mason-registry"] = {
-      refresh = nothing,
-      on = nothing,
-      sources = { append = nothing },
-      get_installed_package_names = function() return {} end,
-      has_package = function() return false end,
-    },
-  }) do
-    package.preload[name] = function() return module end
-  end
-
-  -- blink.cmp has a matcher in Lua as well. For the other one it writes into the directory of the
-  -- plugin, whenever the installed one is missing or belongs to another release.
-  local config = vim.fn.stdpath("config")
-  package.preload["plugins.completion"] = function()
-    local options = dofile(config .. "/plugins/completion.lua")
-    options.fuzzy.implementation = "lua"
-    return options
-  end
-]]
+local OFFLINE = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/nvim_offline.lua"
+local PRELUDE = ("lua dofile(%q).setup()"):format(OFFLINE)
 
 --- Start Neovim on some files, below the current directory.
 ---@param files string[]
 function M.start(files)
-  local cmd = { vim.v.progpath, "--embed", "-i", "NONE", "-n", "--cmd", "lua " .. PRELUDE }
+  local cmd = { vim.v.progpath, "--embed", "-i", "NONE", "-n", "--cmd", PRELUDE }
   local job = vim.fn.jobstart(vim.list_extend(cmd, files), { rpc = true })
   assert(job > 0, "could not start Neovim")
 

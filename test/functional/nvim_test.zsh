@@ -105,6 +105,13 @@ expect_fact "Editing leaves no message" messages_after_editing ""
 test_case "The installed plugins are only read"
 assert_equals "$(cat "$matcher/version")" v1.0.0 && pass
 
+test_case "Mason does not start to download its packages"
+if [[ -e "$XDG_DATA_HOME/nvim/mason" ]]; then
+  fail "It made $(cd "$XDG_DATA_HOME/nvim" && find mason)"
+else
+  pass
+fi
+
 test_case "It is written to the file"
 assert_equals "$(cat "$NVIM_FULL_FILES/app.py")" $'print(1)\nprint(2)' && pass
 
