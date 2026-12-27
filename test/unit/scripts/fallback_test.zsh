@@ -60,6 +60,14 @@ test_pass_multiple_arguments_correctly() {
   assert_equals "arg1 arg2 arg3" "$output"
 }
 
+test_stops_when_the_library_does_not_load() {
+  local output rc=0
+  output=$(DOTFILES="$TEST_TMP_DIR/nowhere" "$FALLBACK" echo -- "it ran" 2>&1) || rc=$?
+  assert_equals "$rc" 1
+  assert_contains "$output" "DOTFILES directory not found"
+  assert_not_contains "$output" "it ran"
+}
+
 run_test_functions
 cleanup_test
 run_tests

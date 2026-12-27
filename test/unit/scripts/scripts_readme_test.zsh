@@ -59,6 +59,28 @@ test_the_examples_use_options_that_exist() {
   assert_greater_than "$checked" 5 "The README should have examples with options"
 }
 
+# Fail for each word that the README does not show after a command.
+# Usage: assert_shown <command> <word>...
+assert_shown() {
+  local command="$1" word
+  shift
+  assert_not_empty "$*" "$command --help should list something to look for"
+  for word in "$@"; do
+    code_lines | grep -qE -e "^$command $word *\$" || fail "'$command $word' is not shown"
+  done
+}
+
+test_the_examples_show_every_mode_of_tmux_utils() {
+  # The first line of the help is "Usage: <path> {cpu|memory|...}"
+  local modes="$("${COMMANDS[tmux-utils]}" --help 2>&1 | sed -n 's/^Usage: .*{\(.*\)}.*/\1/p')"
+  assert_shown tmux-utils ${(s:|:)modes}
+}
+
+test_the_examples_show_what_update_can_leave_out_or_add() {
+  local options="$("${COMMANDS[update]}" --help | grep -oE -e '^  --[a-z-]+')"
+  assert_shown update ${=options}
+}
+
 test_the_test_commands_match_test_files() {
   local line name
   local -a files names=()

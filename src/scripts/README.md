@@ -9,7 +9,7 @@ Custom productivity tools that automate daily development tasks.
 | **fixy**             | Universal code formatter (20+ languages) | `fixy file.py`        |
 | **theme**            | System-wide theme switcher               | `theme dark`          |
 | **tmux-utils**       | System monitoring for tmux status        | `tmux-utils battery`  |
-| **tmux-auto**        | Auto-create/attach tmux sessions         | `tmux-auto [path]`    |
+| **tmux-auto**        | Create or enter a project's tmux session | `tmux-auto [path]`    |
 | **scratchpad**       | Quick temporary file editor              | `scratchpad`          |
 | **extract**          | Universal archive extractor              | `extract file.tar.gz` |
 | **fetch-quotes**     | Inspirational quotes from APIs           | `fetch-quotes`        |
@@ -38,6 +38,7 @@ fixy --dry-run file.rs    # Show what would run, change nothing
 - Parallel processing with CPU core detection
 - Config-driven via `/config/fixy.json`
 - Smart fallbacks and normalizations
+- Exits 1 when a file is missing or cannot be formatted
 
 ### theme - Theme Synchronization
 
@@ -61,6 +62,7 @@ update --skip-system      # Leave out the App Store and Linux packages
 update --skip-packages    # Leave out Homebrew
 update --skip-languages   # Leave out Node, pipx, Ruby, Rust and Go
 update --skip-tools       # Leave out Neovim, Zsh plugins and other tools
+update --docker-prune     # Also delete unused Docker containers, images and volumes
 ```
 
 Updates: Homebrew, Neovim plugins, Zsh plugins, pipx packages, LSPs and more.
@@ -73,6 +75,7 @@ script under `src/scripts/` by that name.
 tmux-utils battery     # Battery status
 tmux-utils cpu         # CPU usage
 tmux-utils memory      # Memory usage
+tmux-utils clock       # Time with a clock face
 ```
 
 Smart icons, real-time monitoring, optimized for tmux status bar.
@@ -146,8 +149,8 @@ shadowing ImageMagick's `display` or GNU `screen`. `disp wake` pulses a 1s
 `UserIsActive` assertion to wake dimmed screens and blocks directly on
 `caffeinate` with zero shell polling. `disp sleep` loops `pmset displaysleepnow`
 and watches `HIDIdleTime` with a wake countdown (or `--idle-resleep`), optional
-`--keep-awake`, and a 30s heartbeat re-sleep. Both accept human durations (`45s`,
-`30m`, `8h`, `1h30m`, `1.5h`) positionally or via `-d`/`-f`/`--for`.
+`--keep-awake`, and a 30s heartbeat re-sleep (`-r`, at least 4s). Both accept human
+durations (`45s`, `30m`, `8h`, `1h30m`, `1.5h`) positionally or via `-d`/`-f`/`--for`.
 
 ### wifi-debug - Read and Test the Current Wi-Fi (macOS)
 
@@ -193,7 +196,7 @@ extract archive.tar.gz # Extract files
 
 ## Performance
 
-- fixy: < 100ms per file
+- fixy: about 30ms per file, plus the formatter itself
 - theme: < 500ms switching
 - update: 1-5 minutes
 - scratchpad: < 50ms

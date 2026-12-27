@@ -204,6 +204,20 @@ test_errors_go_to_stderr() {
   assert_empty "$OUT"
 }
 
+# Without the library, extract would report installed tools as missing.
+test_stops_when_the_library_does_not_load() {
+  local dir="$(fresh_dir)"
+  print -r -- "$CONTENT" >"$dir/note.txt"
+  tar cf "$dir/a.tar" -C "$dir" note.txt
+  rm "$dir/note.txt"
+
+  DOTFILES="$WORK/nowhere" extract_in "$dir" a.tar
+  assert_failure "$RC"
+  assert_contains "$ERR" "extract: cannot load the dotfiles library"
+  assert_empty "$OUT"
+  assert_equals "$(print -l "$dir"/*(N:t))" "a.tar" "Nothing should be unpacked"
+}
+
 test_no_argument_shows_usage() {
   extract_in "$WORK"
   assert_failure "$RC"

@@ -18,8 +18,12 @@
 #
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
-# Shared shell library (command_exists, colors, logging)
-source "${0:A:h}/../lib/init.zsh"
+# Shared shell library (command_exists, colors, logging). Without it, every tool
+# below would look as if it were not installed.
+source "${0:A:h}/../lib/init.zsh" || {
+  print -u2 "extract: cannot load the dotfiles library"
+  exit 1
+}
 
 # Report a failure of tar even though its output goes through sed.
 setopt pipefail
