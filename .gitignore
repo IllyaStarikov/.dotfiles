@@ -1,19 +1,8 @@
 # Generated Vim spell files
 *.spl
-# Spell directory (moved to private dotfiles)
-src/neovim/spell/
 # Generated Neovim colorscheme files (live in $XDG_CACHE_HOME/nvim/colors/).
 # Safety net in case an old generator writes back here.
 src/neovim/colors/
-
-# Neovim plugin lock file at repo root (not used; lazy.nvim's actual
-# lock file lives at src/neovim/lazy-lock.json which IS tracked).
-src/lazy-lock.json
-
-# Re-include the actual lazy.nvim lock file. It is tracked so that
-# CI cache keys can hash it and so plugin versions are reproducible
-# across machines (per lazy.nvim's documentation).
-!src/neovim/lazy-lock.json
 
 # Runtime generated files
 .netrwhist
@@ -26,10 +15,10 @@ src/.claude/
 
 # Debug and log files
 vimlog.txt
-debug-neovim-config.sh
 *.log
 test/logs/
 test/reports/
+test/test-results.xml
 bugreport_*/
 dotfiles_bugreport_*.tar.gz
 
@@ -37,6 +26,10 @@ dotfiles_bugreport_*.tar.gz
 .zcompdump
 .zcompdump-*
 src/zsh/.zcompdump
+
+# Python bytecode, and the metadata of `pip install -e src/cortex`
+__pycache__/
+*.egg-info/
 
 # Backup and temporary files
 *.backup
@@ -55,9 +48,3 @@ src/kitty/theme.conf
 
 # Private dotfiles (now untracked)
 .dotfiles.private/
-template/public/
-
-# Debug logs
-log.txt
-log_2.txt
-test/test-results.xml

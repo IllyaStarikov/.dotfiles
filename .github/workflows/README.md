@@ -46,8 +46,7 @@ Behaviour to keep in mind with the current majors (all run on Node 24):
   `.git/config`; v7 refuses fork-PR checkouts under `pull_request_target`/`workflow_run`
   unless `allow-unsafe-pr-checkout` is set.
 - `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after
-  the assets upload; with `generate_release_notes: true` a rerun replaces the notes, keeping
-  `body_path` as the intro.
+  the assets upload; with `generate_release_notes: true` a rerun replaces the notes.
 
 ## Tokens and Input
 
@@ -119,7 +118,8 @@ commits that are no secrets.
 
 Runs for a `v*` tag, or by hand. The version has to look like `v1.2.3` or `v1.2.3-rc.1`. The
 archives hold the repository as `git archive` writes it, without the styleguide submodule, plus
-`install.sh` in the root.
+`install.sh` in the root. GitHub writes the notes: the pull requests merged since the last release,
+and a link to all commits.
 
 ### E2E (`e2e.yml`)
 

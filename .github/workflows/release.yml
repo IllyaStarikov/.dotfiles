@@ -23,7 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: determine version
@@ -39,43 +38,6 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
-
-      - name: generate changelog
-        id: changelog
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          # Get previous tag
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-
-          # Get commit range
-          if [[ -z "$PREV_TAG" ]]; then
-            COMMITS=$(git log --oneline --no-merges)
-          else
-            COMMITS=$(git log --oneline --no-merges "${PREV_TAG}..HEAD")
-          fi
-
-          # Generate changelog
-          cat > CHANGELOG.md << EOF
-          ## 🎉 Release ${VERSION}
-
-          ### ✨ Features
-          $(echo "$COMMITS" | grep -E "^[a-f0-9]+ feat(\(.*\))?:" | sed 's/^[a-f0-9]* /- /' || echo "- No new features")
-
-          ### 🐛 Bug Fixes
-          $(echo "$COMMITS" | grep -E "^[a-f0-9]+ fix(\(.*\))?:" | sed 's/^[a-f0-9]* /- /' || echo "- No bug fixes")
-
-          ### 📚 Documentation
-          $(echo "$COMMITS" | grep -E "^[a-f0-9]+ docs(\(.*\))?:" | sed 's/^[a-f0-9]* /- /' || echo "- No documentation updates")
-
-          ### 🔧 Maintenance
-          $(echo "$COMMITS" | grep -E "^[a-f0-9]+ (chore|refactor|test)(\(.*\))?:" | sed 's/^[a-f0-9]* /- /' | head -5 || echo "- No maintenance updates")
-
-          ---
-          **Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG:-initial}...${VERSION}
-          EOF
-
-          cat CHANGELOG.md
 
       # The whole repository but the styleguide submodule, and an installer in its root
       - name: create release assets
@@ -94,7 +56,6 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.version }}
           name: ${{ steps.version.outputs.version }}
-          body_path: CHANGELOG.md
           draft: false
           prerelease: ${{ contains(steps.version.outputs.version, '-rc') || contains(steps.version.outputs.version, '-beta') }}
           files: |

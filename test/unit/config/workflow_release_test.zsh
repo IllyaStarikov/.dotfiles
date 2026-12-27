@@ -70,13 +70,10 @@ test_anything_but_a_version_is_refused() {
   assert_equals "$(git -C "$WORKSPACE" status --porcelain)" ""
 }
 
-test_changelog_names_the_version_and_the_repository() {
-  new_runner
-  run_step release release "generate changelog" VERSION=v9.9.9 GITHUB_REPOSITORY=user/repo
-  assert_equals "$RC" 0 "$OUT"
-  local changelog="$(<"$WORKSPACE/CHANGELOG.md")"
-  assert_contains "$changelog" "Release v9.9.9"
-  assert_contains "$changelog" "https://github.com/user/repo/compare/initial...v9.9.9"
+# GitHub lists the merged pull requests and links to all changes. A body would be a second list.
+test_github_writes_the_notes() {
+  assert_equals "$(uses_of release release softprops/action-gh-release \
+    | jq -r '"\(.generate_release_notes) \(.body) \(.body_path)"')" "true null null"
 }
 
 test_archives_hold_the_whole_repository_and_the_installer() {
