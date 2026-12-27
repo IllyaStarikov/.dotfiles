@@ -43,18 +43,19 @@ migration_keys() {
 }
 
 cd "$NVIM_FULL_FILES" || exit 1
-print 'local x = 1' >example.lua
+# Text, for which lsp.lua has no server: the keys must not come from one that is installed here.
+print 'some text' >example.txt
 for page in "$PAGES"/*.md; do
   editor_commands "$page" | sed "s|^|${page:t}	|"
 done >commands
 migration_keys >keys
 grep -oE '<leader>[^` ]+' "$PAGES/migration.md" | sed 's/\\|/|/' | sort -u >leader_keys
 
-nvim_full_run example.lua <<'LUA'
+nvim_full_run example.txt <<'LUA'
 child.lua([[
-  -- A language server without a process. The buffer gets its keys when one attaches.
-  vim.lsp.start({
-    name = "stand-in",
+  -- A language server without a process. lsp.lua gives a buffer its keys when a server attaches
+  -- that is enabled, so vim.lsp.start alone would not do.
+  vim.lsp.config("stand-in", {
     cmd = function()
       return {
         request = function(method, _, callback)
@@ -67,6 +68,7 @@ child.lua([[
       }
     end,
   })
+  vim.lsp.enable("stand-in")
 
   -- What a mapping says that it does, or nil. In Visual mode when there is none in Normal mode.
   function _G.description_of(key)
