@@ -61,7 +61,8 @@ test_prompt_renders_without_warnings() {
   local shown warnings="$HOME/warnings"
   shown="$(cd "$HOME" && STARSHIP_LOG=warn starship prompt 2>"$warnings")"
   assert_contains "$(plain "$shown")" "❯"
-  assert_empty "$(<"$warnings")"
+  # On a Mac whose power source lacks a value, starship logs this and, on the next line, its name.
+  assert_empty "$(sed '/Unable to access battery information/{N;d;}' "$warnings")"
 }
 
 run_test_functions
