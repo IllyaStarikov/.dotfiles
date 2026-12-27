@@ -82,7 +82,7 @@ nvim "+Telescope find_files"  # Fuzzy find everything
 
 | Tool       | What You Get                                                         |
 | ---------- | -------------------------------------------------------------------- |
-| **Neovim** | 50+ plugins, ~75ms startup, LSP for 20+ languages, AI built-in       |
+| **Neovim** | 50+ plugins, ~70ms startup, LSP for 20+ languages, AI built-in       |
 | **Zsh**    | Starship prompt, syntax highlighting, completions that actually work |
 | **tmux**   | Vim-style keys, live CPU, memory and battery, theme-aware            |
 | **Theme**  | 57 themes in 17 families, one command syncs everything                |
@@ -107,9 +107,9 @@ Full reference: [Neovim keybindings](doc/usage/keybindings/neovim.md)
 
 | What           | Time      | Notes                                      |
 | -------------- | --------- | ------------------------------------------ |
-| Neovim startup | ~75ms     | ~125ms with a Lua file                     |
-| Zsh startup    | 100-200ms | Warm caches                                |
-| Theme switch   | ~150ms    | Without the reload of running applications |
+| Neovim startup | ~70ms     | ~115ms with a Lua file                     |
+| Zsh startup    | ~95ms     | Warm caches                                |
+| Theme switch   | ~140ms    | Without the reload of running applications |
 
 Measured on an M1 Max that was busy with other work. To measure yours:
 

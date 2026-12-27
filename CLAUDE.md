@@ -310,14 +310,14 @@ src/neovim/
 **Performance Standards:**
 
 `./test/runner.zsh performance/performance_test.zsh -v` measures these and checks the limits. Times
-on an M1 Max that was busy with other work, December 2026:
+on an M1 Max that was busy with other work (load average 6 to 7), December 2026:
 
-- Neovim startup: ~75ms, with a Lua file ~125ms (limits: 225ms and 300ms)
-- Loading six plugins on first use: ~75ms (limit: 250ms)
-- Zsh startup with warm caches: ~100ms (limit: 200ms)
-- Theme switch, without the reload of running applications: ~150ms (limit: 750ms)
-- tmux status line, nothing cached: ~75ms (limit: 250ms)
-- `fixy --help`, which is the time before a formatter starts: ~35ms (limit: 200ms)
+- Neovim startup: ~70ms, with a Lua file ~115ms (limits: 225ms and 300ms)
+- Loading six plugins on first use: ~60ms (limit: 250ms)
+- Zsh startup with warm caches: ~95ms (limit: 200ms)
+- Theme switch, without the reload of running applications: ~140ms (limit: 750ms)
+- tmux status line, nothing cached: ~65ms (limit: 250ms)
+- `fixy --help`, which is the time before a formatter starts: ~25ms (limit: 200ms)
 - Neovim memory with a Lua file open, without the language server: ~25MB (limit: 100MB)
 
 ## Critical Behavioral Notes

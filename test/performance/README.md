@@ -20,14 +20,14 @@ belong to: `unit/config/zsh_startup_test.zsh` for the shell and
 
 | What is measured | Limit | Typical |
 | --- | --- | --- |
-| Neovim: start without a file | 225 ms | 75 ms |
-| Neovim: start with a Lua file | 300 ms | 120 ms |
-| Neovim: load six plugins that wait for their first use | 250 ms | 65 ms |
+| Neovim: start without a file | 225 ms | 70 ms |
+| Neovim: start with a Lua file | 300 ms | 115 ms |
+| Neovim: load six plugins that wait for their first use | 250 ms | 60 ms |
 | Neovim: most memory used with a Lua file open | 100 MB | 25 MB |
 | Zsh: start of an interactive shell on a terminal, with warm caches | 200 ms | 95 ms |
-| Theme switch, without the reload of running applications | 750 ms | 150 ms |
+| Theme switch, without the reload of running applications | 750 ms | 140 ms |
 | tmux status line: all segments, nothing cached | 250 ms | 65 ms |
-| `fixy`, `scratchpad`, `tmux-utils` and `update.sh`: `--help` | 200 ms | 10-35 ms |
+| `fixy`, `scratchpad`, `tmux-utils` and `update.sh`: `--help` | 200 ms | 5-30 ms |
 
 The typical values are from an Apple Silicon Mac that was busy with other work. A
 limit has to be far enough above them that a busy machine does not reach it, and low
