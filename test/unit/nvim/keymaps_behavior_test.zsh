@@ -200,6 +200,7 @@ test_visual_grep_searches_the_current_selection() {
     package.loaded["telescope.builtin"] = {
       grep_string = function(opts) table.insert(searched, opts.search) end,
     }
+    require("commands") -- has the search that the key runs
     require("keymaps")
     buffer({ "alpha beta gamma", "delta" })
     feed("viw<Space>fg<Esc>")
@@ -576,8 +577,14 @@ test_join_takes_a_count_and_leaves_marks_alone() {
 
     vim.bo.modifiable = false
     vim.v.errmsg = ""
+    local echo, highlight = vim.api.nvim_echo, nil
+    vim.api.nvim_echo = function(chunks, history, opts)
+      highlight = chunks[1][2] or opts.err and "ErrorMsg"
+      return echo(chunks, history, opts)
+    end
     feed("J")
     check("a buffer that cannot change", vim.v.errmsg:match("^E%d+"), "E21")
+    check("the message looks like an error", highlight, "ErrorMsg")
 LUA
 }
 
@@ -692,7 +699,13 @@ test_diagnostic_keys_jump_and_show_the_message() {
       at(0, severity.ERROR), at(1, severity.WARN), at(3, severity.WARN), at(4, severity.ERROR),
     })
     local editor = vim.api.nvim_get_current_win()
-    for key, line in vim.spairs({ ["]w"] = 4, ["[w"] = 2, ["]W"] = 5, ["[W"] = 1 }) do
+    for key, line in vim.spairs({
+      ["]w"] = 4, ["[w"] = 2, ["2]w"] = 5, ["2[w"] = 1,
+      -- One error is on each side, so the second one is found around the end of the buffer.
+      ["]W"] = 5, ["[W"] = 1, ["2]W"] = 1, ["2[W"] = 5,
+      -- Neovim's own keys
+      ["]d"] = 4, ["[d"] = 2, ["2]d"] = 5, ["]D"] = 5, ["[D"] = 1,
+    }) do
       vim.api.nvim_win_set_cursor(editor, { 3, 0 })
       feed(key)
       local float

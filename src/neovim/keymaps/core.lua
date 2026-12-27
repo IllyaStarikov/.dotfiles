@@ -59,8 +59,10 @@ map("n", "J", function()
   local joined, err = pcall(vim.cmd, "normal! " .. vim.v.count1 .. "J")
   vim.fn.winrestview(view)
   if not joined then
-    -- Only the message, without the Lua traceback
-    vim.api.nvim_echo({ { err:gsub("^.*Vim%(normal%):", "") } }, true, { err = true })
+    -- Only the message, without the Lua traceback. gsub returns a count as well, which nvim_echo
+    -- would take for a highlight group.
+    local message = err:gsub("^.*Vim%(normal%):", "")
+    vim.api.nvim_echo({ { message } }, true, { err = true })
   end
 end, { desc = "Join lines" })
 

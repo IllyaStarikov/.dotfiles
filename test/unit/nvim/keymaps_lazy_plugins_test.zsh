@@ -1,83 +1,23 @@
 #!/usr/bin/env zsh
 # Test: leader keys whose plugin lazy.nvim has not loaded yet
 #
-# Boots the whole configuration in headless Neovim with a private HOME and types the keys, once per
-# case, so that each case starts with nothing loaded. The installed plugins are only read: Mason is
-# replaced by a stand-in, CI=true keeps lazy.nvim from installing anything, and `curl` is a
+# Boots the whole configuration in headless Neovim (see test/lib/nvim_full.zsh for its private HOME)
+# and types the keys, once per case, so that each case starts with nothing loaded. `curl` is a
 # stand-in that fails unless a case creates the file $SERVER_UP.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
-if ! command -v nvim >/dev/null 2>&1; then
-  echo "[SKIP] nvim is not installed"
-  exit 77
-fi
-if ! nvim_plugins_synced; then
-  echo "[SKIP] the Neovim plugins are not installed"
-  exit 77
-fi
+nvim_full_setup || exit $?
+trap nvim_full_cleanup EXIT
 
-setup_test
+export SERVER_UP="$NVIM_FULL/server-up"
+stand_in "$NVIM_FULL/bin/curl" <<<'[ -e "$SERVER_UP" ] || exit 7'
 
-plugin_data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
-sandbox="${TEST_TMP_DIR:A}/keymaps-lazy"
-export HOME="$sandbox/home"
-export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
-export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
-export CI=true
-unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON MACHINE_TYPE HOSTNAME
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/nvim" "$XDG_STATE_HOME/nvim/lazy" "$XDG_CACHE_HOME"
-ln -s "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
-# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
-# would download the right one into its directory, and note in the file "version" that it did.
-# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
-zmodload -F zsh/files b:zf_mkdir b:zf_ln
-matcher="$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release"
-zf_mkdir -p "$matcher"
-touch "$matcher"/libblink_cmp_fuzzy.{dylib,so}
-print -n v1.0.0 >"$matcher/version"
-for plugin in "$plugin_data"/lazy/*(-/); do
-  zf_mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
-  for entry in "$plugin"/*(DN); do
-    [[ "$entry" == */blink.cmp/target ]] \
-      || zf_ln -s "$entry" "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/${entry:t}"
-  done
-done
-[[ -d "$plugin_data/site" ]] && ln -s "$plugin_data/site" "$XDG_DATA_HOME/nvim/site"
-# A fresh time of the last check keeps lazy.nvim from fetching updates.
-print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$XDG_STATE_HOME/nvim/lazy/state.json"
-# Dotfiles without a private clone, so that this is a personal machine.
-mkdir -p "$sandbox/dotfiles" "$sandbox/files" "$sandbox/bin"
-ln -s "$DOTFILES_DIR/src" "$sandbox/dotfiles/src"
-export SERVER_UP="$sandbox/server-up"
-print '#!/bin/sh\n[ -e "$SERVER_UP" ] || exit 7' >"$sandbox/bin/curl"
-chmod +x "$sandbox/bin/curl"
-export PATH="$sandbox/bin:$PATH"
-
-cat >"$sandbox/before.lua" <<'LUA'
-local function nothing() end
-vim.lsp.enable = nothing
--- The byte-code cache puts a file's whole path in one file name, which gets too long here.
-vim.loader.enable = nothing
--- For its matcher in Lua, blink.cmp needs neither a download nor a note in its own directory.
-package.preload["plugins.completion"] = function()
-  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
-  options.fuzzy.implementation = "lua"
-  return options
-end
-for name, module in pairs({
-  ["mason"] = { setup = nothing },
-  ["mason-lspconfig"] = { setup = nothing },
-  ["mason-registry"] = {
-    refresh = nothing,
-    on = nothing,
-    sources = { append = nothing },
-    get_installed_package_names = function() return {} end,
-    has_package = function() return false end,
-  },
-}) do
-  package.preload[name] = function() return module end
-end
+cat >"$NVIM_FULL/before.lua" <<'LUA'
+dofile(vim.env.TEST_DIR .. "/lib/nvim_offline.lua").setup()
+-- No language server is needed here.
+vim.lsp.enable = function() end
 
 local failures = {}
 
@@ -118,16 +58,15 @@ LUA
 
 # Runs the Lua on stdin in the booted configuration. Fails with the checks that did not hold.
 run_case() {
-  export CASE="$sandbox/case.lua" REPORT="$sandbox/report"
+  export CASE="$NVIM_FULL/case.lua" REPORT="$NVIM_FULL/report"
   local errors
   rm -f "$REPORT"
   cat >"$CASE"
-  errors="$(cd "$sandbox/files" && DOTFILES="$sandbox/dotfiles" timeout 90 \
-    nvim --headless -i NONE --cmd "luafile $sandbox/before.lua" -c "lua run_case()" \
+  errors="$(cd "$NVIM_FULL_FILES" && timeout 90 \
+    nvim --headless -i NONE --cmd "luafile $NVIM_FULL/before.lua" -c "lua run_case()" \
     2>&1 </dev/null)"
   [[ -f "$REPORT" ]] || { fail "the case did not finish: $errors"; return 1 }
-  assert_equals "$(<"$REPORT")" "done" || return
-  assert_equals "$(<"$matcher/version")" v1.0.0 "blink.cmp changed the installed plugin"
+  assert_equals "$(<"$REPORT")" "done"
 }
 
 describe "Keys of plugins that load on demand"
@@ -137,9 +76,9 @@ test_symbol_keys_work_before_the_outline_was_opened() {
   local keys
   print -l 'local outer = {}' 'function outer.one()' '  local function inner()' \
     '    return 1' '  end' '  return inner' 'end' 'function outer.two()' '  return 2' 'end' \
-    >"$sandbox/files/symbols.lua"
+    >"$NVIM_FULL_FILES/symbols.lua"
   # Large enough that treesitter is still at work when the key is typed.
-  print -l "local function big"{1..3000}$'()\n  return { 1, 2 }\nend' >"$sandbox/files/big.lua"
+  print -l "local function big"{1..3000}$'()\n  return { 1, 2 }\nend' >"$NVIM_FULL_FILES/big.lua"
   # keys, file, name the cursor starts on, line it goes to
   for keys in "<Space>cn symbols.lua outer.one 3" "<Space>cp symbols.lua outer.two 3" \
     "<Space>cN symbols.lua inner 8" "<Space>cP symbols.lua inner 2" \
@@ -158,7 +97,7 @@ test_symbol_keys_work_before_the_outline_was_opened() {
 LUA
   done
 
-  print 'no symbols here' >"$sandbox/files/symbols.txt"
+  print 'no symbols here' >"$NVIM_FULL_FILES/symbols.txt"
   run_case <<'LUA'
     vim.cmd("edit symbols.txt")
     feed("<Space>cn")
@@ -243,7 +182,7 @@ LUA
 }
 
 test_every_command_a_mapping_runs_exists() {
-  : >"$sandbox/files/any.txt"
+  : >"$NVIM_FULL_FILES/any.txt"
   local machine
   # On a work machine some plugins are turned off.
   for machine in personal acme; do
@@ -318,6 +257,3 @@ LUA
 
 run_test_functions
 run_tests
-rc=$?
-cleanup_test
-exit $rc

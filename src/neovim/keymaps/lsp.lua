@@ -5,16 +5,19 @@
 
 local map = vim.keymap.set
 
--- Jump to another diagnostic and show its message.
-local function jump(count, severity)
+-- Every jump to another diagnostic shows its message. This is also for Neovim's own keys: [d, ]d,
+-- [D and ]D.
+vim.diagnostic.config({
+  jump = {
+    on_jump = function(_, bufnr)
+      vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+    end,
+  },
+})
+
+local function jump(direction, severity)
   return function()
-    vim.diagnostic.jump({
-      count = count,
-      severity = severity,
-      on_jump = function(_, bufnr)
-        vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
-      end,
-    })
+    vim.diagnostic.jump({ count = direction * vim.v.count1, severity = severity })
   end
 end
 

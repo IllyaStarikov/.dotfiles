@@ -319,20 +319,7 @@ map(
   { desc = "Find Grep (+hidden)" }
 )
 map("n", "<leader>f/", telescope_builtin("grep_string"), { desc = "Find Word" })
-map("x", "<leader>fg", function()
-  local selection = require("utils").get_visual_selection()
-  if #selection ~= 1 then
-    -- ripgrep searches line by line, so text with a line break never matches
-    vim.notify("Select text within one line to search for it", vim.log.levels.WARN)
-    return
-  end
-  local ok, builtin = pcall(require, "telescope.builtin")
-  if ok and builtin.grep_string then
-    builtin.grep_string({ search = selection[1] })
-  else
-    vim.notify("Telescope not available", vim.log.levels.WARN)
-  end
-end, { desc = "Find Grep Selection" })
+map("x", "<leader>fg", "<Cmd>SearchSelection<CR>", { desc = "Find Grep Selection" })
 
 -- Navigation
 map("n", "<leader>fm", telescope_builtin("marks"), { desc = "Find Marks" })
