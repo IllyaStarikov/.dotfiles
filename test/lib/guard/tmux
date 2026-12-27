@@ -1,0 +1,128 @@
+#!/bin/sh
+# Test guard for tmux. The runner and test/lib/test_helpers.zsh put this directory first
+# in PATH.
+#
+# Plain tmux reaches the live server far too easily for a test: through $TMUX, and through
+# /tmp whenever $TMUX_TMPDIR names a directory that does not exist (any more). A kill-server
+# sent that way ends every session the owner has open. This guard works out which socket a
+# command would use, refuses the live one, and otherwise runs the real tmux with that socket
+# named, so that nothing is left for tmux to fall back from.
+#
+# The live server is the default one in /tmp, and the one whose socket is in
+# $TMUX_GUARD_LIVE: the server that the tests were started in.
+
+uid=$(id -u)
+self_dir=$(cd -P "$(dirname "$0")" && pwd)
+
+# The real tmux: the first one in PATH that is not a guard. A checkout under test brings a
+# guard of its own, and two guards would start each other for ever.
+real=""
+old_ifs=$IFS
+IFS=:
+set -f
+for dir in $PATH; do
+  [ -n "$dir" ] && [ -x "$dir/tmux" ] || continue
+  case "$(cd -P "$dir" 2>/dev/null && pwd)" in
+    "$self_dir" | */test/lib/guard) continue ;;
+  esac
+  real="$dir/tmux"
+  break
+done
+set +f
+IFS=$old_ifs
+if [ -z "$real" ]; then
+  echo "tmux (test guard): tmux is not installed" >&2
+  exit 127
+fi
+
+refuse() {
+  echo "tmux (test guard): refused, $1. Name a socket of the test's own with -S." >&2
+  exit 1
+}
+
+# Print a path with the links in its directory resolved. The file need not exist.
+resolve() {
+  printf '%s/%s\n' "$(cd -P "$(dirname "$1")" 2>/dev/null && pwd)" "$(basename "$1")"
+}
+
+# True when the socket belongs to the live server, whatever path it is reached by.
+is_live() {
+  for live in "/tmp/tmux-$uid/default" "${TMUX_GUARD_LIVE:-}"; do
+    [ -n "$live" ] || continue
+    [ "$1" -ef "$live" ] && return 0
+    [ "$(resolve "$1")" = "$(resolve "$live")" ] && return 0
+  done
+  return 1
+}
+
+socket=""
+label=""
+
+# Usage: read_option <letter> <value>
+read_option() {
+  case "$1" in
+    S)
+      [ -n "$2" ] || refuse "the socket path after -S is empty"
+      socket=$2
+      ;;
+    L) label=$2 ;;
+  esac
+}
+
+# Read the options that come before the tmux command. As in getopt, letters can be joined
+# (-uv), and a value can follow its letter directly (-uS/path) or as the next argument.
+expect=""
+for arg in "$@"; do
+  if [ -n "$expect" ]; then
+    read_option "$expect" "$arg"
+    expect=""
+    continue
+  fi
+  case "$arg" in
+    -- | -) break ;;
+    -*) ;;
+    *) break ;;
+  esac
+  letters=${arg#-}
+  while [ -n "$letters" ]; do
+    letter=${letters%"${letters#?}"}
+    letters=${letters#?}
+    case "$letter" in
+      V) exec "$real" "$@" ;;
+      S | L | c | f | T)
+        if [ -n "$letters" ]; then
+          read_option "$letter" "$letters"
+          letters=""
+        else
+          expect=$letter
+        fi
+        ;;
+    esac
+  done
+done
+
+if [ -n "$socket" ]; then
+  is_live "$socket" && refuse "$socket is the live server"
+  exec "$real" "$@"
+fi
+
+if [ -n "$label" ] && [ "$label" != default ]; then
+  base=/tmp
+  [ -n "${TMUX_TMPDIR:-}" ] && [ -d "$TMUX_TMPDIR" ] && base=$TMUX_TMPDIR
+  is_live "$base/tmux-$uid/$label" && refuse "-L $label is the live server"
+  exec "$real" "$@"
+fi
+
+# With -L, tmux does not look at $TMUX. It also ignores one that has no path in it.
+[ -n "$label" ] || socket=${TMUX:-}
+socket=${socket%%,*}
+if [ -z "$socket" ]; then
+  [ -n "${TMUX_TMPDIR:-}" ] || refuse "neither a socket nor TMUX_TMPDIR is set"
+  [ -d "$TMUX_TMPDIR" ] \
+    || refuse "TMUX_TMPDIR ($TMUX_TMPDIR) does not exist, so tmux would use /tmp"
+  [ -d "$TMUX_TMPDIR/tmux-$uid" ] || mkdir -m 700 "$TMUX_TMPDIR/tmux-$uid" \
+    || refuse "cannot create $TMUX_TMPDIR/tmux-$uid"
+  socket="$TMUX_TMPDIR/tmux-$uid/default"
+fi
+is_live "$socket" && refuse "$socket is the live server"
+exec "$real" -S "$socket" "$@"

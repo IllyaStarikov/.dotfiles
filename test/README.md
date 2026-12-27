@@ -5,8 +5,11 @@ A focused, signal-driven test suite for validating dotfiles functionality.
 ## Quick Start
 
 ```bash
-# Run all tests
+# Run the unit and functional tests
 ./test/runner.zsh
+
+# Run everything
+./test/runner.zsh --all
 
 # Run with debug output
 ./test/runner.zsh --debug
@@ -29,6 +32,84 @@ relative path, by part of its path, or with a quoted glob. Several names are
 combined. Every category is searched unless a category (`--unit`) or a level
 (`--quick`) is given. A name that matches nothing is an error, and so is an
 unknown option.
+
+## How the Runner Works
+
+**Jobs.** Test files run one after the other. `-j N` runs up to N of them at the
+same time, `--parallel` one per processor core. The output of a test is then
+printed when it ends, in the same order as with one job. Performance and stress
+tests always run alone. With `-v` and one job, output appears while a test runs.
+On a busy machine, tests with a time limit can fail with more jobs.
+
+**Failures.** For a failed test the runner prints every failed check with the
+name of its test case, the last 20 lines of output, the path of the full output
+and the command to run the test again. The directory of a failed test is kept,
+everything else is removed at the end. `TEST_TMP_DIR` chooses where the runner
+creates its directory (default `/tmp`); nothing else in there is touched.
+
+**Interrupting.** Ctrl-C stops the running tests, prints the results so far and
+exits with 130.
+
+**Network.** `functional/optional_plugin_test.zsh` clones every Neovim plugin from
+GitHub at the commit that `lazy-lock.json` pins, and nothing else: no plugin is
+built or loaded. No option runs it, not even `--all`. Ask for it with a variable:
+
+```bash
+NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
+```
+
+### What a Test Can Rely On
+
+Every test file gets a home of its own, so that it cannot reach the real one
+whatever it runs:
+
+| Variable | Value |
+| --- | --- |
+| `TEST_TMP_DIR` | An empty directory for the test, removed when it passes |
+| `HOME` | An almost empty private home, outside `TEST_TMP_DIR` |
+| `XDG_{CONFIG,CACHE,STATE,DATA}_HOME` | The usual directories in that home |
+| `REAL_HOME` | The real home. Only for checks of the live machine; read only |
+| `DOTFILES_DIR`, `TEST_DIR` | The checkout under test and its `test/` |
+| `ZINIT_HOME` | The private view of the installed zinit, if there is one |
+| `PYENV_ROOT` | The real pyenv, if there is one |
+| `PATH` | Starts with `lib/guard`, whose `tmux` refuses the live server |
+| `TMUX_TMPDIR` | Private, so the default tmux server is not the live one |
+| `TMUX_GUARD_LIVE` | Socket of the tmux server the run was started in, if any |
+| `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | A test identity |
+| `VERBOSE`, `DEBUG` | `1` with `-v` or `-d`, otherwise `0` |
+
+`$XDG_CONFIG_HOME/nvim` holds links to the files in `src/neovim` and a copy of
+`lazy-lock.json`, because lazy.nvim rewrites the lock file when it installs
+something. The installed Neovim plugins, Mason packages, treesitter parsers and
+zinit plugins are linked into `XDG_DATA_HOME`, which means that tests need no
+network and that anything new is installed into the private directory only.
+
+Variables that lead to running programs (`TMUX`, `NVIM`, `KITTY_LISTEN_ON`) or to
+the real home (`ZDOTDIR`, `RIPGREP_CONFIG_PATH`) are unset. Tmux servers that a
+test leaves behind are stopped.
+
+None of this applies to a test file that is started directly with `zsh`, except
+for the tmux guard, which `lib/test_helpers.zsh` puts into `PATH` as well.
+
+### Tests and tmux
+
+You may be inside a tmux server while the tests run, and `tmux kill-server` in
+the wrong place ends every session in it. A private `TMUX_TMPDIR` does not
+prevent that: when the directory it names is gone, tmux uses `/tmp` instead,
+where the live server is, and says nothing. `lib/guard/tmux` therefore stands in
+front of the real tmux. It works out which server a command would reach, refuses
+the live one, and names the socket for the rest.
+
+The guard is the last line of defense. In a test:
+
+- Name the socket in every tmux command: `-S` with a path in a directory of the
+  test's own, or `-L` with a unique name. `-S` is best for anything that stops a
+  server.
+- Code under test that calls plain `tmux` gets a `TMUX_TMPDIR` that exists, and
+  its server is stopped with `tmux -S "$TMUX_TMPDIR/tmux-$UID/default" kill-server`.
+- Do not remove a socket directory while a process that uses it may still run.
+- Do not call tmux by its full path, and do not put its directory before the
+  guard in `PATH`. A directory with a stub named `tmux` may come first.
 
 ## Test Philosophy
 
@@ -93,7 +174,6 @@ test/
 
 ## Key Features
 
-- **Fast** - Quick tests complete in <10 seconds
 - **Comprehensive** - Unit, functional, integration, and performance tests
 - **Debuggable** - Detailed error messages and logging
 - **CI-Ready** - Runs in GitHub Actions on multiple platforms
@@ -112,7 +192,7 @@ a failed assertion fails whatever its exit status is, so an unconditional
 `run_test_functions`, a `test_*` function returning non-zero is counted as a
 failure even if it never calls `fail()`.
 
-Skips: a file that cannot run at all calls `skip "reason"` and exits 77; it is
+Skips: a file that cannot run at all calls `skip_file "reason"` (exit 77); it is
 counted as skipped, not passed. Single checks skipped with `skip "reason"` inside
 a file that runs are counted and listed at the end of the summary.
 
@@ -125,9 +205,9 @@ Put the alternative that actually matches first, or use a plain `if grep`
 with an explicit `pass`/`fail`/`skip`.
 
 Safety: test files that execute `install.sh`, `symlinks.sh`, `uninstall.sh`,
-or `switch-theme.sh` MUST sandbox `HOME` (and `XDG_CONFIG_HOME` where read)
-into `$TEST_TMP_DIR` first - never point them at the real home directory.
-`symlinks.sh` deletes and recreates `~/.config/nvim` on real runs.
+or `switch-theme.sh` MUST still sandbox `HOME` (and `XDG_CONFIG_HOME` where
+read) into `$TEST_TMP_DIR` first, because a test file can be started without the
+runner. `symlinks.sh` deletes and recreates `~/.config/nvim` on real runs.
 
 Before running `theme` or `switch-theme.sh`, call `sandbox_theme` (in
 `lib/test_helpers.zsh`). Sandboxing `HOME` is not enough for these: they also

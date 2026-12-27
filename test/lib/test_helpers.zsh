@@ -5,6 +5,17 @@
 : "${DOTFILES_DIR:?"DOTFILES_DIR must be set"}"
 : "${TEST_TMP_DIR:?"TEST_TMP_DIR must be set"}"
 
+# Keep every tmux command of a test, and of the code it runs, away from the live server:
+# plain tmux gets there through $TMUX, and through /tmp when $TMUX_TMPDIR is gone.
+# See test/lib/guard/tmux. Once set, TMUX_GUARD_LIVE stays: a server that $TMUX names
+# later is one that a test has started. Without tmux the guard is left out, so that a
+# test which asks for tmux learns that it is missing.
+() {
+  local guard="${${(%):-%x}:A:h}/guard"
+  whence -p tmux >/dev/null && path=("$guard" "${(@)path:#$guard}")
+  export TMUX_GUARD_LIVE="${TMUX_GUARD_LIVE-${${TMUX:-}%%,*}}"
+}
+
 # Load library for colors (provides $RED, $GREEN, $BLUE, $YELLOW, $CYAN, $NC)
 # Use DOTFILES_DIR since init.zsh needs DOTFILES
 export DOTFILES="${DOTFILES_DIR}"
@@ -83,6 +94,13 @@ nvim_plugins_synced() {
   [[ -d "$lazy_root/lazy.nvim" && -d "$lazy_root/tokyonight.nvim" && -d "$lazy_root/blink.cmp" ]]
 }
 
+# Skip the whole file, for example when it needs a tool that is not installed.
+# Usage: skip_file <reason>
+skip_file() {
+  skip "$1"
+  exit 77
+}
+
 # Timing helper
 measure_time_ms() {
   local start=$(date +%s%N)
@@ -99,26 +117,6 @@ describe() {
 it() {
   test_case "$1"
   return 0
-}
-
-# Mock framework
-mock_command() {
-  local cmd="$1"
-  local return_value="${2:-0}"
-  local output="${3:-}"
-
-  eval "
-  ${cmd}() {
-    [[ -n \"$output\" ]] && echo \"$output\"
-    return $return_value
-  }
-  export -f ${cmd}
-  "
-}
-
-unmock_command() {
-  local cmd="$1"
-  unset -f "$cmd" 2>/dev/null || true
 }
 
 # Cleanup helper
@@ -148,26 +146,6 @@ sandbox_theme() {
   export THEME_TTY=/dev/null
   unset TMUX TMUX_PANE
   mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-}
-
-# Run a command with timeout
-run_with_timeout() {
-  local timeout="$1"
-  shift
-  timeout "$timeout" "$@" 2>&1
-}
-
-# Parameterized test support
-run_parameterized_test() {
-  local test_name="$1"
-  shift
-  local params=("$@")
-
-  for param in "${params[@]}"; do
-    it "$test_name with $param" && {
-      eval "$test_name \"$param\""
-    }
-  done
 }
 
 # Run individual test with description
@@ -345,105 +323,6 @@ run_tests() {
   [[ $FAILED -eq 0 ]]
 }
 
-# Headless Neovim helper with timeout and error handling
-nvim_headless() {
-  local timeout=${2:-5000}
-  local output
-
-  output=$(timeout 10s nvim --headless --noplugin -u "$DOTFILES_DIR/src/neovim/init.lua" \
-    -c "set noswapfile" \
-    -c "$1" \
-    -c "qa!" 2>&1)
-
-  local exit_code=$?
-
-  if [[ $exit_code -eq 124 ]]; then
-    echo "TIMEOUT: Command took too long"
-    return 1
-  elif [[ $exit_code -ne 0 ]]; then
-    echo "ERROR: Neovim exited with code $exit_code"
-    echo "$output"
-    return 1
-  else
-    echo "$output"
-    return 0
-  fi
-}
-
-# Wait for LSP to attach
-wait_for_lsp() {
-  local file=$1
-  local timeout=${2:-5000}
-
-  nvim_headless "
-    edit $file
-    lua vim.wait($timeout, function()
-      return #vim.lsp.get_clients() > 0
-    end)
-    lua print(#vim.lsp.get_clients() > 0 and 'lsp-attached' or 'lsp-timeout')
-  " $((timeout + 1000))
-}
-
-# Check if a command exists in Neovim
-nvim_command_exists() {
-  local cmd=$1
-  nvim_headless "lua print(vim.fn.exists(':$cmd') > 0 and 'exists' or 'missing')"
-}
-
-# Check if a plugin is loaded
-nvim_plugin_loaded() {
-  local plugin=$1
-  nvim_headless "
-    lua vim.defer_fn(function()
-      local lazy = require('lazy')
-      local loaded = require('lazy.core.loader').is_loaded('$plugin')
-      print(loaded and 'loaded' or 'not-loaded')
-      vim.cmd('qa!')
-    end, 2000)
-  "
-}
-
-# Test keybinding exists
-nvim_key_mapped() {
-  local mode=$1
-  local key=$2
-
-  nvim_headless "
-    lua local map = vim.fn.maparg('$key', '$mode')
-    lua print(map ~= '' and 'mapped' or 'unmapped')
-  "
-}
-
-# Test if a Neovim plugin is loaded
-test_plugin_loaded() {
-  local plugin=$1
-  local module=${2:-$1}
-
-  local result=$(nvim --headless -c "lua local ok = pcall(require, '$module'); print(ok and '✓' or '✗'); vim.cmd('qa!')" 2>&1 | grep -E '✓|✗' | head -1)
-
-  if [[ "$result" == "✓" ]]; then
-    echo "  ✓ $plugin loaded"
-    return 0
-  else
-    echo "  ✗ $plugin not found"
-    return 1
-  fi
-}
-
-# Test if a Neovim command exists
-test_command_exists() {
-  local cmd=$1
-  local result=$(nvim --headless -c "lua print(vim.fn.exists(':$cmd') > 0 and 'exists' or 'missing')" -c "qa!" 2>&1 | grep -E 'exists|missing' | head -1)
-
-  if [[ "$result" == "exists" ]]; then
-    echo "  ✓ $cmd command available"
-    return 0
-  else
-    echo "  ✗ $cmd command not found"
-    return 1
-  fi
-}
-
 # Test suite: print a header and run each test function passed as an argument.
 # Usage: test_suite "Suite Name" test_func1 test_func2 ...
 test_suite() {
@@ -494,72 +373,6 @@ nvim_test() {
       return 0
     fi
   fi
-}
-
-# Create a test file with content
-create_test_file() {
-  local filename=$1
-  local content=$2
-
-  cat >"$TEST_TMP_DIR/$filename" <<EOF
-$content
-EOF
-}
-
-# Run a command and check exit code
-run_and_check() {
-  local cmd=$1
-  local expected_exit=${2:-0}
-
-  eval "$cmd" >/dev/null 2>&1
-  local actual_exit=$?
-
-  if [[ $actual_exit -eq $expected_exit ]]; then
-    return 0
-  else
-    echo "Expected exit code $expected_exit, got $actual_exit"
-    return 1
-  fi
-}
-
-# Check if a process is running
-is_process_running() {
-  local process=$1
-  pgrep -f "$process" >/dev/null 2>&1
-}
-
-# Cleanup helper
-cleanup_test_processes() {
-  # Kill any leftover Neovim instances
-  pkill -f "nvim.*--headless" 2>/dev/null || true
-
-  # Kill test tmux sessions
-  tmux kill-session -t test-session 2>/dev/null || true
-}
-
-# Setup test environment
-setup_test_env() {
-  # Ensure clean test directory
-  rm -rf "$TEST_TMP_DIR"
-  mkdir -p "$TEST_TMP_DIR"
-
-  # Set up test-specific config if needed
-  export NVIM_APPNAME="nvim-test"
-
-  # Disable any auto-commands that might interfere
-  export NVIM_TEST_MODE=1
-}
-
-# Teardown test environment
-teardown_test_env() {
-  cleanup_test_processes
-
-  # Clean up test directory
-  rm -rf "$TEST_TMP_DIR"
-
-  # Unset test variables
-  unset NVIM_APPNAME
-  unset NVIM_TEST_MODE
 }
 
 # Run every test_* function that the test file defined, in alphabetical order.

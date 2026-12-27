@@ -6,6 +6,7 @@ Shared test framework and helpers for all test suites.
 
 - `framework.zsh` - `test_helpers.zsh` plus `log` and default paths, for older tests
 - `test_helpers.zsh` - Main test framework (assertions, helpers, Neovim test utilities)
+- `guard/tmux` - Stands in front of the real tmux and refuses the live server
 
 ## Usage
 
@@ -39,7 +40,6 @@ assert_file_exists "/path"
 assert_command_exists "git"
 assert_equals "$actual" "$expected"
 assert_contains "$text" "substring"
-assert_command_succeeds "command"
 ```
 
 Every assertion takes an optional message as its last argument. A failure prints
@@ -53,6 +53,7 @@ to look for is empty.
 pass                    # Mark success
 fail "reason"          # Mark failure
 skip "reason"          # Skip test
+skip_file "reason"     # Skip the whole file and stop
 ```
 
 ### Running Test Functions
@@ -69,16 +70,34 @@ run_tests              # Print totals; status 1 on a failure or if nothing ran
 ```bash
 setup_test             # Prepare environment
 cleanup_test           # Clean up
-mock_command "cmd" 0 "output"
-run_with_timeout 5 command
+sandbox_theme          # Call before running `theme` or switch-theme.sh
 ```
+
+To replace a command, write a small executable into a directory in
+`$TEST_TMP_DIR` and put that directory first in `PATH`. A shell function does not
+work, because the scripts under test run in a process of their own.
+
+### The tmux Guard
+
+Where tmux is installed, sourcing `test_helpers.zsh` or `framework.zsh` puts
+`guard/` first in `PATH`, and the runner does the same for every test file. From
+then on `tmux` is a wrapper that
+
+- refuses a command that would reach the live server: the default one in `/tmp`,
+  or the one the tests were started in (`TMUX_GUARD_LIVE`, set from `$TMUX`);
+- refuses plain `tmux` when neither `TMUX` nor `TMUX_TMPDIR` names a server, or
+  when the directory in `TMUX_TMPDIR` is gone;
+- passes everything else on, with the socket named by `-S`.
+
+A refusal prints `tmux (test guard): refused` with the reason and exits with 1.
+It means that the test has to name a socket of its own; see "Tests and tmux" in
+[`../README.md`](../README.md) for the rules. `unit/framework/tmux_guard_test.zsh`
+tests the guard with a recorder in place of tmux.
 
 ## Features
 
 - Colored output with emoji indicators
 - Test counters and summary
-- Timeout support
-- Command mocking
 - Temporary file management
 - Performance benchmarking
 

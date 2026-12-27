@@ -6,6 +6,10 @@
 
 set -uo pipefail
 
+zmodload zsh/datetime zsh/zselect
+# Built-in ln and mkdir: preparing the plugin data makes about a thousand links.
+zmodload -F zsh/files b:zf_ln b:zf_mkdir
+
 # ============================================================================
 # CONFIGURATION
 # ============================================================================
@@ -14,16 +18,42 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export TEST_DIR="$SCRIPT_DIR"
 export DOTFILES_DIR="$(dirname "$TEST_DIR")"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
 
-# Test levels and options
+# Holds a `tmux` that refuses to talk to the live server. It comes first in the
+# PATH of every test.
+readonly GUARD_DIR="$TEST_DIR/lib/guard"
+
+# The home directory this run was started with. Tests get private ones.
+export REAL_HOME="$HOME"
+
+# Every run works in a new directory below this one. The default is not $TMPDIR:
+# on macOS that is so long that tmux socket paths below it exceed their limit.
+readonly TMP_PARENT="${TEST_TMP_DIR:-/tmp}"
+unset TEST_TMP_DIR
+RUN_ROOT=""
+
+# Print the numeric value of an on/off environment variable. Numbers are kept
+# (VERBOSE=2 asks tests for more detail), other values such as "true" mean 1.
+env_flag() {
+  case "${1:l}" in
+    "" | false | no) print 0 ;;
+    <->) print -r -- "$1" ;;
+    *) print 1 ;;
+  esac
+}
+
+# Test levels and options. The environment sets the defaults.
 TEST_LEVEL="standard"
-DEBUG=0
-VERBOSE=0
-CI_MODE=0
-NO_COLOR=0
-PARALLEL=0
+DEBUG="$(env_flag "${DEBUG:-}")"
+VERBOSE="$(env_flag "${VERBOSE:-}")"
+CI_MODE="$(env_flag "${CI_MODE:-}")"
+for _value in "${CI:-}" "${GITHUB_ACTIONS:-}"; do
+  (( $(env_flag "$_value") )) && CI_MODE=1
+done
+NO_COLOR="${NO_COLOR:+1}"
+NO_COLOR="${NO_COLOR:-0}"
 BAIL_ON_FAIL=0
+JOBS=1 # Test files run at the same time
 
 # Test selection
 RUN_UNIT=0
@@ -51,9 +81,14 @@ typeset -ra CATEGORIES=(
 typeset -a TEST_PATTERNS SELECTION
 EXCLUDE_PATTERN=""
 
-# Results the tests report to the runner. This directory is not exported and is
-# not inside TEST_TMP_DIR, which tests may empty.
-RESULTS_DIR=""
+# State of the test files of this run, by path below test/
+typeset -A TEST_ID        # Number of the file, which names its directory
+typeset -A TEST_PID       # Process of a running test
+typeset -A TEST_STARTED   # Start time
+typeset -A TEST_LIMIT     # Time limit in seconds
+typeset -A TEST_STATUS    # Exit status of a finished test
+typeset -A TEST_DURATION  # Run time in seconds
+INTERRUPTED=0
 
 # Checks skipped inside test files, as "test name: reason"
 typeset -a SKIPPED_CHECKS
@@ -68,7 +103,7 @@ typeset -a TEST_RESULTS
 
 setup_colors() {
   # Auto-detect CI environments and disable colors
-  if [[ -n "${CI:-}" ]] || [[ -n "${GITHUB_ACTIONS:-}" ]] || [[ $CI_MODE -eq 1 ]]; then
+  if (( CI_MODE )); then
     NO_COLOR=1
   fi
 
@@ -156,7 +191,7 @@ log() {
       echo -e "${RED}[${x_mark}]${NC} $message"
       ;;
     DEBUG)
-      [[ $DEBUG -eq 1 ]] && echo -e "${DIM}[DEBUG]${NC} ${timestamp} - $message" >&2
+      (( DEBUG )) && echo -e "${DIM}[DEBUG]${NC} ${timestamp} - $message" >&2
       ;;
     *)
       echo "$message"
@@ -214,8 +249,8 @@ ${BOLD}Selecting Tests:${NC}
   option, every category is searched. A TEST that matches nothing is an error.
 
 ${BOLD}Test Levels:${NC}
-  --quick         Run essential tests only (< 30s)
-  --standard      Run standard test suite (default, < 2min)
+  --quick         Run the unit tests only
+  --standard      Run the unit and functional tests (default)
   --full          Run complete test suite including performance tests
   --ci            CI mode with artifacts and reporting
 
@@ -231,6 +266,9 @@ ${BOLD}Test Categories:${NC}
   --workflows     Run workflow tests only
   --all           Run all test categories
 
+  optional_plugin_test clones every Neovim plugin from GitHub. No option runs it,
+  not even --all: set NETWORK_TESTS=1.
+
 ${BOLD}Output Options:${NC}
   -v, --verbose   Show detailed output
   -d, --debug     Enable debug logging
@@ -238,7 +276,9 @@ ${BOLD}Output Options:${NC}
   --junit         Output JUnit XML report
 
 ${BOLD}Execution Options:${NC}
-  --parallel      Currently a no-op (broken counters/races) — pending rewrite
+  -j, --jobs N    Run N test files at the same time (default: 1).
+                  Performance and stress tests always run one at a time.
+  --parallel      Run one test file per processor core
   --bail          Stop on first failure
   --exclude PAT   Exclude tests whose path below test/ matches a regex
 
@@ -252,10 +292,12 @@ ${BOLD}Examples:${NC}
   $0 --debug "*_zsh_test.zsh"  # Debug specific tests
 
 ${BOLD}Environment Variables:${NC}
-  TEST_TMP_DIR    Temporary directory for tests
+  TEST_TMP_DIR    Where to create the temporary directory of the run
+                  (default: /tmp)
   TEST_TIMEOUT    Time limit for each test file, in seconds
+  NETWORK_TESTS   Set to 1 to run optional_plugin_test
   CI              Set to 1 for CI mode
-  DEBUG           Set to 1 for debug output
+  DEBUG, VERBOSE  Set to 1 for debug or detailed output
   NO_COLOR        Set to 1 to disable colors
 
 ${BOLD}Exit Status:${NC}
@@ -387,26 +429,394 @@ Name a test file, a directory, part of a path below test/, or a quoted glob:
 # TEST EXECUTION
 # ============================================================================
 
-run_test() {
-  local test_file="$1"
-  local test_name=$(basename "$test_file" .zsh)
-  local test_dir=$(dirname "$test_file")
-  local start_time=$(date +%s)
+# Print the time limit for a test, in seconds.
+time_limit() {
+  local file="$1" limit=30
 
-  log DEBUG "Running test: $test_file"
+  # Tests that start Neovim many times can be slow.
+  [[ "${file:t}" == *(init|startup)* ]] && limit=60
 
-  # Create test-specific temp dir
-  local test_tmp="$TEST_TMP_DIR/$test_name"
-  mkdir -p "$test_tmp"
+  # Clones every Neovim plugin, if it is asked to.
+  [[ "${file:t}" == optional_plugin_test.zsh ]] && limit=600
 
-  # Set up test environment
-  export DOTFILES_DIR
-  export TEST_DIR
-  export TEST_TMP_DIR
+  # Runs this runner about a hundred times.
+  [[ "$file" == unit/framework/runner_test.zsh ]] && limit=180
 
-  # Create a wrapper script that sources helpers and runs the test
-  local wrapper_script="$test_tmp/wrapper.zsh"
-  cat >"$wrapper_script" <<'EOF'
+  # Stress tests run long on purpose: huge files, memory pressure, load.
+  [[ "$file" == stress/* ]] && limit=300
+
+  # Neovim plugins are slow on their first start in CI.
+  if [[ $CI_MODE -eq 1 || "${NONINTERACTIVE:-0}" == 1 || "${E2E_TEST:-0}" == 1 ]]; then
+    [[ "${file:t}" != *init* && "$file" != unit/framework/* ]] && limit=60
+  fi
+
+  print "${TEST_TIMEOUT:-$limit}"
+}
+
+# Set `reply` to the arguments for `env` that give a test a home of its own.
+# test/README.md lists what tests may rely on.
+# Usage: test_environment <directory of the test>
+test_environment() {
+  local dir="$1" home="$1/home" name
+  reply=()
+
+  # Ways out of the sandbox: running programs the tests could reach, and
+  # settings that point into the real home or at another git repository.
+  for name in TMUX TMUX_PANE NVIM NVIM_LISTEN_ADDRESS KITTY_LISTEN_ON WEZTERM_PANE \
+    WEZTERM_UNIX_SOCKET ZDOTDIR ZSH_CACHE_DIR ZINIT_HOME RIPGREP_CONFIG_PATH \
+    GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX; do
+    reply+=(-u "$name")
+  done
+
+  # Without tmux the guard would make it look installed.
+  whence -p tmux >/dev/null && reply+=(PATH="$GUARD_DIR:$PATH")
+
+  reply+=(
+    TMUX_GUARD_LIVE="${TMUX_GUARD_LIVE-${${TMUX:-}%%,*}}"
+    HOME="$home"
+    REAL_HOME="$REAL_HOME"
+    XDG_CONFIG_HOME="$home/.config"
+    XDG_CACHE_HOME="$home/.cache"
+    XDG_STATE_HOME="$home/.local/state"
+    XDG_DATA_HOME="$home/.local/share"
+    TEST_TMP_DIR="$dir/tmp"
+    TMUX_TMPDIR="$dir"
+    GIT_CONFIG_GLOBAL="$RUN_ROOT/gitconfig"
+    GIT_AUTHOR_NAME="Test User"
+    GIT_AUTHOR_EMAIL="test@example.com"
+    GIT_COMMITTER_NAME="Test User"
+    GIT_COMMITTER_EMAIL="test@example.com"
+  )
+  [[ -d "$RUN_ROOT/data/zinit/zinit.git" ]] \
+    && reply+=(ZINIT_HOME="$home/.local/share/zinit/zinit.git")
+  # Tools that look for their installation in the home directory
+  [[ -d "${PYENV_ROOT:-$REAL_HOME/.pyenv}" ]] \
+    && reply+=(PYENV_ROOT="${PYENV_ROOT:-$REAL_HOME/.pyenv}")
+}
+
+# Start a test in the background. Its directory holds the output, the counters,
+# its home and its TEST_TMP_DIR, which are separate because tests may empty the
+# latter. The names are short to keep socket paths below their limit.
+# Usage: start_test <path below test/>
+start_test() {
+  local file="$1" dir entry
+  local -a reply command
+
+  log DEBUG "Running test: $file"
+  TEST_ID[$file]=$((${#TEST_ID} + 1))
+  dir="$RUN_ROOT/$TEST_ID[$file]"
+  zf_mkdir -p "$dir/tmp" "$dir/home"/{.config,.cache/nvim,.local/state,.local/share}
+  zf_ln -s "$RUN_ROOT/nvim" "$dir/home/.config/nvim"
+  for entry in "$RUN_ROOT"/data/*(N/); do
+    [[ "${entry:t}" == nvim ]] || zf_ln -s "$entry" "$dir/home/.local/share/${entry:t}"
+  done
+  zf_mkdir -p "$dir/home/.local/share/nvim"
+  for entry in "$RUN_ROOT"/data/nvim/*(N/); do
+    zf_ln -s "$entry" "$dir/home/.local/share/nvim/${entry:t}"
+  done
+  [[ -f "$RUN_ROOT/mason-registry-update" ]] \
+    && cp "$RUN_ROOT/mason-registry-update" "$dir/home/.cache/nvim/"
+
+  TEST_LIMIT[$file]="$(time_limit "$file")"
+  test_environment "$dir"
+  command=(env "${reply[@]}")
+  if (( $+commands[gtimeout] )); then
+    command+=(gtimeout --kill-after=5 "$TEST_LIMIT[$file]")
+  elif (( $+commands[timeout] )); then
+    command+=(timeout --kill-after=5 "$TEST_LIMIT[$file]")
+  fi
+  command+=(zsh "$RUN_ROOT/wrapper.zsh" "$TEST_DIR/$file" "$dir/counts")
+
+  TEST_STARTED[$file]=$EPOCHREALTIME
+  if (( VERBOSE && JOBS == 1 )); then
+    # With one test at a time its output can be shown while it runs.
+    "${command[@]}" 2>&1 </dev/null &
+  else
+    "${command[@]}" >"$dir/output.log" 2>&1 </dev/null &
+  fi
+  TEST_PID[$file]="$!" # zsh does not expand an unquoted $! here
+}
+
+# Record the tests that have finished. Returns 1 when there is none.
+collect_finished() {
+  local file rc found=1
+  local -i duration
+  for file in "${(@k)TEST_PID}"; do
+    kill -0 "$TEST_PID[$file]" 2>/dev/null && continue
+    wait "$TEST_PID[$file]" 2>/dev/null
+    rc=$?
+    TEST_STATUS[$file]=$rc
+    duration=$((EPOCHREALTIME - TEST_STARTED[$file]))
+    TEST_DURATION[$file]=$duration
+    unset "TEST_PID[$file]"
+    found=0
+  done
+  return $found
+}
+
+# Stop the tests that are still running and wait until they are gone, so that
+# their directories can be removed.
+stop_running_tests() {
+  local file
+  for file in "${(@k)TEST_PID}"; do
+    kill -TERM "$TEST_PID[$file]" 2>/dev/null
+  done
+  for file in "${(@k)TEST_PID}"; do
+    wait "$TEST_PID[$file]" 2>/dev/null
+    stop_escaped_processes "$file"
+    remove_test_dir "$file"
+  done
+  TEST_PID=()
+}
+
+# Stop processes that survive the end of an aborted test because they have a
+# terminal of their own. They are found by the unique directory of the test in
+# their command line.
+stop_escaped_processes() {
+  # An empty part would turn the pattern into "/", which matches nearly every process.
+  [[ -n "${RUN_ROOT:-}" && -n "${TEST_ID[$1]:-}" ]] || return 0
+  pkill -KILL -f -- "$RUN_ROOT/$TEST_ID[$1]/" 2>/dev/null
+  return 0
+}
+
+# Remove what a test left behind, including tmux servers it did not stop.
+remove_test_dir() {
+  [[ -n "${TEST_ID[$1]:-}" ]] || return 0
+  local dir="$RUN_ROOT/$TEST_ID[$1]" socket
+  for socket in "$dir"/**/tmux-<->/*(N=); do
+    # A link can lead to the socket of a server that is not the test's own.
+    [[ "${socket:A}" == "${dir:A}"/* ]] || continue
+    "$GUARD_DIR/tmux" -S "$socket" kill-server 2>/dev/null
+  done
+  rm -rf "$dir"
+}
+
+progress_enabled() {
+  (( ! VERBOSE && ! NO_COLOR ))
+}
+
+clear_progress() {
+  progress_enabled && printf "\r%-80s\r" " "
+  return 0
+}
+
+# Print the part of a failed test's output that explains the failure: each
+# failed check with the name of its test case, then the end of the output.
+print_failure() {
+  local log_file="$1" tail_lines=20 i case_line="" in_failure=0
+  local -a lines=("${(@f)$(<$log_file)}")
+  local tail_start=$((${#lines} - tail_lines + 1))
+  (( tail_start < 1 )) && tail_start=1
+
+  for ((i = 1; i < tail_start; i++)); do
+    if [[ "$lines[i]" == *▶* ]]; then
+      case_line="$lines[i]"
+      in_failure=0
+    elif [[ "$lines[i]" == *"✗ FAILED"* ]]; then
+      [[ -n "$case_line" ]] && print -r -- "$case_line"
+      case_line=""
+      in_failure=1
+      print -r -- "$lines[i]"
+    elif (( in_failure )) && [[ "$lines[i]" == "    "* ]]; then
+      # The compared values and the line of the test
+      print -r -- "$lines[i]"
+    else
+      in_failure=0
+    fi
+  done
+  (( tail_start > 1 )) && print -r -- "... last $tail_lines lines of output:"
+  print -rl -- "${(@)lines[tail_start,-1]}"
+}
+
+# Count a finished test and print its result. Returns 1 when it failed.
+# Usage: report_test <path below test/>
+report_test() {
+  local file="$1" name="${1:t:r}" rc="$TEST_STATUS[$1]" duration="$TEST_DURATION[$1]"
+  local dir="$RUN_ROOT/${TEST_ID[$1]:-none}" failed_checks=0 reason title message _
+  local -a skip_reasons output
+
+  # A failed assertion fails the test whatever its exit status is.
+  if [[ -s "$dir/counts" ]]; then
+    skip_reasons=("${(@f)$(<$dir/counts)}")
+    read -r _ failed_checks _ <<<"$skip_reasons[1]"
+    shift skip_reasons
+  fi
+  (( failed_checks > 0 )) && [[ $rc -eq 0 || $rc -eq 77 ]] && rc=1
+
+  [[ -f "$dir/output.log" ]] && output=("${(@f)$(<$dir/output.log)}")
+  clear_progress
+  (( VERBOSE )) && (( ${#output} )) && print -rl -- "${output[@]}"
+
+  if (( rc == 0 )); then
+    (( ${#skip_reasons} )) && duration+="s, ${#skip_reasons} skipped" || duration+="s"
+    log SUCCESS "$name ($duration)"
+    ((PASSED++))
+    TEST_RESULTS+=("$name|pass|$TEST_DURATION[$file]|")
+    SKIPPED_CHECKS+=("${(@)skip_reasons/#/$name: }")
+    remove_test_dir "$file"
+    return 0
+  fi
+
+  if (( rc == 77 )); then
+    # automake convention: the file cannot run here, e.g. a tool is missing
+    reason="${(j:; :)skip_reasons}"
+    reason="${reason:-${output[-1]:-no reason given}}"
+    log WARN "$name - SKIPPED ($reason)"
+    ((SKIPPED++))
+    TEST_RESULTS+=("$name|skip|$duration|$reason")
+    remove_test_dir "$file"
+    return 0
+  fi
+
+  ((FAILED++))
+  if (( rc == 124 || rc == 137 || rc == 143 )); then
+    # `timeout` exits 124, or 137 when it had to use SIGKILL
+    title="TIMEOUT (killed after $TEST_LIMIT[$file]s)"
+    message="TIMEOUT after $TEST_LIMIT[$file]s"
+    stop_escaped_processes "$file"
+  else
+    title="EXIT $rc"
+    message="Exit code $rc${output:+: ${(j: :)output[-5,-1]}}"
+  fi
+  log FAIL "$name - $title"
+  TEST_RESULTS+=("$name|fail|$duration|$message")
+  gh_annotation "error" "$TEST_DIR/$file" "Test failed: $name - $title"
+
+  if (( ${#output} && ! VERBOSE )); then
+    print_failure "$dir/output.log"
+  fi
+  if [[ -f "$dir/output.log" ]]; then
+    print -r -- "Full output: $dir/output.log"
+  else
+    print -r -- "Files of the test: $dir"
+  fi
+  print -r -- "Run it again:  $TEST_DIR/runner.zsh $file -v"
+  return 1
+}
+
+# Run the selected tests of a category, up to JOBS at a time, and report them in
+# order. Returns 1 when --bail ends the run.
+run_test_category() {
+  local category="$1" jobs="$JOBS"
+  local -a test_files=("${(@)${(@M)SELECTION:#$category:*}#$category:}")
+  local total=${#test_files} started=0 reported=0 file
+
+  log INFO "Running $category tests..."
+  log INFO "Found $total $category test(s)"
+
+  # These measure time and load, so nothing else may run next to them.
+  [[ "$category" == (performance|stress) ]] && jobs=1
+
+  progress_enabled && show_progress 1 "$total"
+  while (( reported < total )); do
+    while (( started < total && ${#TEST_PID} < jobs )); do
+      ((started++))
+      start_test "$test_files[started]"
+    done
+
+    # Poll, because zsh cannot wait for whichever of several jobs ends first.
+    collect_finished || (( ${#TEST_PID} == 0 )) || zselect -t 2
+
+    while (( reported < total )); do
+      file="$test_files[reported+1]"
+      (( ${+TEST_STATUS[$file]} )) || break
+      ((reported++))
+      if ! report_test "$file" && (( BAIL_ON_FAIL )); then
+        stop_running_tests
+        return 1
+      fi
+      (( reported < total )) && progress_enabled && show_progress "$((reported + 1))" "$total"
+    done
+  done
+
+  echo
+  return 0
+}
+
+# ============================================================================
+# TEST ENVIRONMENT
+# ============================================================================
+
+cpu_count() {
+  getconf _NPROCESSORS_ONLN 2>/dev/null || print 1
+}
+
+# Recreate a directory with links to the files of another one. Directories are
+# recreated down to a depth and linked below it. A program that adds, replaces or
+# removes something above that depth changes only the copy.
+# Usage: link_tree <from> <to> <depth>
+link_tree() {
+  local from="$1" to="$2" depth="$3" dir
+  local -a entries
+
+  zf_mkdir -p "$to"
+  if (( depth == 0 )); then
+    entries=("$from"/*(ND))
+  else
+    entries=("$from"/*(ND^-/))
+    for dir in "$from"/*(ND-/); do
+      link_tree "$dir" "$to/${dir:t}" $((depth - 1))
+    done
+  fi
+  (( ${#entries} )) && zf_ln -s "${entries[@]}" "$to/"
+  return 0
+}
+
+# Prepare the installed plugins and the Neovim configuration for the tests.
+#
+# Tests use what is installed so that they need no network, but must not change
+# it: lazy.nvim installs what it misses and then rewrites lazy-lock.json next to
+# the configuration, and Mason downloads its registry once a day.
+prepare_plugins() {
+  local data="${XDG_DATA_HOME:-$REAL_HOME/.local/share}"
+  local state="${XDG_CACHE_HOME:-$REAL_HOME/.cache}/nvim/mason-registry-update"
+  local dir
+  local -a state_lines
+
+  # lazy.nvim only accepts real directories as installed plugins.
+  for dir in nvim/lazy nvim/mason nvim/site zinit; do
+    [[ -d "$data/$dir" ]] && link_tree "$data/$dir" "$RUN_ROOT/data/$dir" 1
+  done
+
+  if [[ -d "$data/nvim/mason/registries" ]]; then
+    rm -rf "$RUN_ROOT/data/nvim/mason/registries"
+    cp -R "$data/nvim/mason/registries" "$RUN_ROOT/data/nvim/mason/registries"
+    # A checksum and the time of the last download. A current time stops Mason
+    # from downloading the registry again in every test.
+    if [[ -f "$state" ]]; then
+      state_lines=("${(@f)$(<$state)}")
+      print -rn -- "$state_lines[1]"$'\n'"$EPOCHSECONDS" >"$RUN_ROOT/mason-registry-update"
+    fi
+  fi
+
+  if [[ -d "$DOTFILES_DIR/src/neovim" ]]; then
+    link_tree "$DOTFILES_DIR/src/neovim" "$RUN_ROOT/nvim" 0
+    if [[ -f "$RUN_ROOT/nvim/lazy-lock.json" ]]; then
+      rm "$RUN_ROOT/nvim/lazy-lock.json"
+      cp "$DOTFILES_DIR/src/neovim/lazy-lock.json" "$RUN_ROOT/nvim/"
+    fi
+  fi
+}
+
+setup_test_environment() {
+  zf_mkdir -p "$TMP_PARENT"
+  RUN_ROOT="$(mktemp -d "${TMP_PARENT:A}/dotfiles_test.XXXXXX")" || exit 1
+
+  prepare_plugins
+  cat >"$RUN_ROOT/gitconfig" <<'EOT'
+[init]
+	defaultBranch = main
+[safe]
+	directory = *
+EOT
+  write_wrapper >"$RUN_ROOT/wrapper.zsh"
+  log DEBUG "Test environment ready: $RUN_ROOT"
+}
+
+# Print the script that runs one test file.
+# Usage of the script: wrapper.zsh <test file> <file for the counters>
+write_wrapper() {
+  cat <<'EOT'
 #!/usr/bin/env zsh
 # Source test helpers if not already sourced
 if ! type test_case >/dev/null 2>&1; then
@@ -418,20 +828,6 @@ fi
 # Add missing test functions that some tests expect
 if ! type test_suite >/dev/null 2>&1; then
   test_suite() { echo "=== $* ==="; }
-fi
-
-if ! type test_plugin_loaded >/dev/null 2>&1; then
-  test_plugin_loaded() {
-    # Simple check if plugin exists in lazy directory
-    local plugin=$1
-    if [[ -d "$HOME/.local/share/nvim/lazy/$plugin" ]]; then
-      echo "  ✓ $plugin loaded"
-      return 0
-    else
-      echo "  ✗ $plugin not found"
-      return 1
-    fi
-  }
 fi
 
 if ! type nvim_test >/dev/null 2>&1; then
@@ -447,7 +843,7 @@ fi
 # Fail fast instead of falling back to a single user's hardcoded path.
 : "${DOTFILES_DIR:?DOTFILES_DIR must be set by the test runner}"
 : "${TEST_DIR:=$DOTFILES_DIR/test}"
-: "${TEST_TMP_DIR:=/tmp/test-$$}"
+: "${TEST_TMP_DIR:?TEST_TMP_DIR must be set by the test runner}"
 
 # Tests that source src/zsh/zshrc must never trigger zinit's network
 # bootstrap (sandboxed HOMEs have no zinit checkout).
@@ -469,235 +865,27 @@ set -- "$1"
 
 # Run the actual test
 source "$1"
-EOF
-
-  # Run test through wrapper with timeout
-  local test_output
-  local test_status
-  local test_timeout=30 # Default 30 second timeout per test
-
-  # Special handling for init tests which load Neovim and can be slow
-  if [[ "$test_name" == *"init"* ]] || [[ "$test_name" == *"startup"* ]]; then
-    test_timeout=60 # Much longer timeout for initialization tests
-  fi
-
-  # optional_plugin_test downloads >50 plugins from GitHub and runs
-  # `make`/`cargo` builds for several of them; allow up to 10 minutes.
-  if [[ "$test_name" == "optional_plugin_test" ]]; then
-    test_timeout=600
-  fi
-
-  # Stress tests intentionally exercise long-running scenarios
-  # (extreme file sizes, memory pressure, sustained load). Give them
-  # 5 minutes instead of the 30s default.
-  if [[ "$test_dir" == */stress ]]; then
-    test_timeout=300
-  fi
-
-  # In CI mode, use a longer default timeout for tests that load Neovim
-  # plugins (Mason/treesitter installs are slow on first run).
-  if [[ "${CI_MODE:-0}" == "1" ]] || [[ "${NONINTERACTIVE:-0}" == "1" ]] || [[ "${E2E_TEST:-0}" == "1" ]] || [[ "${CI:-0}" == "true" ]]; then
-    [[ "$test_name" != *"init"* ]] && test_timeout=60
-
-    # Permanent CI skip: optional_plugin_test downloads >50 plugins from
-    # GitHub on each run. The full plugin install (Mason + treesitter parsers)
-    # takes >5 minutes and frequently times out on hosted runners. Run locally
-    # via `./test/runner.zsh --full` if you need to validate plugin downloads.
-    if [[ "$test_name" == "optional_plugin_test" ]]; then
-      [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
-      log WARN "$test_name - SKIPPED (plugin downloads timeout in CI)"
-      ((SKIPPED++))
-      TEST_RESULTS+=("$test_name|skip|0|plugin downloads timeout in CI")
-      rm -rf "$test_tmp"
-      return 0
-    fi
-  fi
-
-  test_timeout="${TEST_TIMEOUT:-$test_timeout}"
-
-  # Use timeout command (macOS doesn't support --kill-after)
-  # Using arrays to properly handle command and arguments
-  local -a timeout_cmd
-  local counts_file="$RESULTS_DIR/counts"
-  rm -f "$counts_file"
-  local -a test_cmd=(zsh "$wrapper_script" "$test_file" "$counts_file")
-  local has_timeout=1
-
-  if command -v gtimeout >/dev/null 2>&1; then
-    # Use GNU timeout if available (installed via coreutils on macOS)
-    timeout_cmd=(gtimeout --kill-after=5)
-  elif command -v timeout >/dev/null 2>&1; then
-    # Check if timeout exists at all
-    if [[ "$(uname)" == "Linux" ]]; then
-      # Linux has GNU timeout with --kill-after
-      timeout_cmd=(timeout --kill-after=5)
-    else
-      # Basic timeout without kill-after
-      timeout_cmd=(timeout)
-    fi
-  else
-    # No timeout command available - will run without timeout
-    has_timeout=0
-  fi
-
-  if [[ $VERBOSE -eq 1 ]]; then
-    # Run with or without timeout in verbose mode
-    if [[ $has_timeout -eq 1 ]]; then
-      "${timeout_cmd[@]}" $test_timeout "${test_cmd[@]}" 2>&1 </dev/null
-    else
-      "${test_cmd[@]}" 2>&1 </dev/null
-    fi
-    test_status=$?
-  else
-    # Run with or without timeout in quiet mode
-    if [[ $has_timeout -eq 1 ]]; then
-      test_output=$("${timeout_cmd[@]}" $test_timeout "${test_cmd[@]}" 2>&1 </dev/null)
-    else
-      test_output=$("${test_cmd[@]}" 2>&1 </dev/null)
-    fi
-    test_status=$?
-  fi
-
-  local end_time=$(date +%s)
-  local duration=$((end_time - start_time))
-
-  # A failed assertion fails the test whatever its exit status is.
-  local failed_checks=0 _
-  local -a skip_reasons
-  if [[ -s "$counts_file" ]]; then
-    skip_reasons=("${(@f)$(<$counts_file)}")
-    read -r _ failed_checks _ <<<"$skip_reasons[1]"
-    shift skip_reasons
-  fi
-  if (( failed_checks > 0 )) && [[ $test_status -eq 0 || $test_status -eq 77 ]]; then
-    test_status=1
-  fi
-
-  # Process result
-  if [[ $test_status -eq 77 ]]; then
-    # automake convention: the file cannot run here, e.g. a tool is missing
-    local reason="${(j:; :)skip_reasons}"
-    if [[ -z "$reason" ]]; then
-      local -a output_lines=("${(@f)${test_output:-no reason given}}")
-      reason="$output_lines[-1]"
-    fi
-    [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
-    log WARN "$test_name - SKIPPED ($reason)"
-    ((SKIPPED++))
-    TEST_RESULTS+=("$test_name|skip|$duration|$reason")
-  elif [[ $test_status -eq 0 ]]; then
-    # Clear the rest of the line after the progress bar for clean output
-    # Only clear if progress bar was shown (not in CI/NO_COLOR mode)
-    [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
-    log SUCCESS "$test_name (${duration}s)"
-    ((PASSED++))
-    TEST_RESULTS+=("$test_name|pass|$duration|")
-    SKIPPED_CHECKS+=("${(@)skip_reasons/#/$test_name: }")
-  elif [[ $test_status -eq 124 ]] || [[ $test_status -eq 137 ]] || [[ $test_status -eq 143 ]]; then
-    # Timeout exit codes: 124 (timeout), 137 (SIGKILL), 143 (SIGTERM)
-    [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
-    local error_msg="TIMEOUT after ${test_timeout}s"
-    log FAIL "$test_name - TIMEOUT (killed after ${test_timeout}s)"
-    ((FAILED++))
-    TEST_RESULTS+=("$test_name|fail|$duration|$error_msg")
-    gh_annotation "error" "$test_file" "Test timeout: $test_name (killed after ${test_timeout}s)"
-    if [[ $VERBOSE -eq 0 ]] && [[ -n "${test_output:-}" ]]; then
-      echo "$test_output" | grep -v "^[a-z_]* ()" | head -20
-    fi
-    # Bail on timeout if requested
-    [[ $BAIL_ON_FAIL -eq 1 ]] && return 1
-  else
-    [[ $VERBOSE -eq 0 ]] && [[ $NO_COLOR -eq 0 ]] && printf "\r%-80s\r" " "
-    # Capture last few lines of output for error context
-    local error_context=""
-    if [[ -n "${test_output:-}" ]]; then
-      error_context=$(echo "$test_output" | grep -v "^[a-z_]* ()" | tail -5 | tr '\n' ' ')
-    fi
-    local error_msg="Exit code $test_status${error_context:+: $error_context}"
-    log FAIL "$test_name - EXIT $test_status"
-    ((FAILED++))
-    TEST_RESULTS+=("$test_name|fail|$duration|$error_msg")
-    gh_annotation "error" "$test_file" "Test failed: $test_name (exit $test_status)"
-    if [[ $VERBOSE -eq 0 ]] && [[ -n "${test_output:-}" ]]; then
-      echo "$test_output" | grep -v "^[a-z_]* ()" | head -20
-    fi
-
-    # Bail on first failure if requested
-    [[ $BAIL_ON_FAIL -eq 1 ]] && return 1
-  fi
-
-  # Clean up test temp dir
-  rm -rf "$test_tmp"
-
-  return 0
+EOT
 }
 
-run_test_category() {
-  local category="$1"
-  local -a test_files=("${(@)${(@M)SELECTION:#$category:*}#$category:}")
-  local total=${#test_files}
-
-  log INFO "Running $category tests..."
-  log INFO "Found $total $category test(s)"
-
-  # --parallel was a known-broken option: PASSED/FAILED counters are not
-  # atomic across subshells, parallel tests race with the cleanup
-  # `rm -rf $TEST_TMP_DIR`, and per-test results were getting lost.
-  # Until someone rewrites it as `xargs -P` with per-test result files,
-  # honour --parallel as a hint only and run sequentially.
-  if [[ $PARALLEL -eq 1 ]]; then
-    log WARN "--parallel is currently a no-op (broken counters/races); running sequentially"
-  fi
-
-  local count=0 rc=0 test_file
-  for test_file in "${test_files[@]}"; do
-    ((count++))
-
-    # Show progress bar before running test
-    [[ $VERBOSE -eq 0 ]] && show_progress "$count" "$total"
-
-    run_test "$TEST_DIR/$test_file"
-    rc=$?
-
-    # After the last test, ensure we have a clean line
-    if [[ $count -eq $total ]] && [[ $VERBOSE -eq 0 ]]; then
-      echo # Add newline after the completed progress bar
-    fi
-
-    if [[ $rc -ne 0 ]] && [[ $BAIL_ON_FAIL -eq 1 ]]; then
-      return 1
-    fi
-  done
-
-  [[ $VERBOSE -eq 0 ]] && echo # New line after progress bar
-  return 0
-}
-
-# ============================================================================
-# TEST HELPERS
-# ============================================================================
-
-setup_test_environment() {
-  # Create temp directory
-  mkdir -p "$TEST_TMP_DIR"
-  RESULTS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles_results.XXXXXX")" || exit 1
-
-  # Export environment variables for tests
-  export DOTFILES_DIR
-  export TEST_DIR
-  export TEST_TMP_DIR
-
-  log DEBUG "Test environment ready"
-}
-
+# Remove the directory of this run, unless it holds the output of a failed test.
 cleanup_test_environment() {
-  # Clean up temp directory
-  if [[ -d "$TEST_TMP_DIR" ]]; then
-    rm -rf "$TEST_TMP_DIR"
-  fi
-  rm -rf "$RESULTS_DIR"
+  [[ -n "$RUN_ROOT" ]] || return 0
+  (( FAILED )) || rm -rf "$RUN_ROOT"
+}
 
-  log DEBUG "Test environment cleaned up"
+# Stop on a signal: end the running tests, show the results so far and clean up.
+# Usage: interrupt <exit status>
+interrupt() {
+  trap '' HUP INT TERM
+  INTERRUPTED=1
+  if [[ -n "$RUN_ROOT" ]]; then
+    clear_progress
+    stop_running_tests
+    TOTAL_TIME=$((EPOCHSECONDS - RUN_STARTED))
+    generate_report
+  fi
+  exit "$1"
 }
 
 # ============================================================================
@@ -759,7 +947,9 @@ generate_report() {
     echo
   fi
 
-  if [[ $FAILED -eq 0 && $PASSED -eq 0 ]]; then
+  if (( INTERRUPTED )); then
+    echo "${RED}${BOLD}Interrupted: not every selected test ran${NC}"
+  elif [[ $FAILED -eq 0 && $PASSED -eq 0 ]]; then
     echo "${YELLOW}${BOLD}No test ran: everything was skipped${NC}"
   elif [[ $FAILED -eq 0 ]]; then
     echo "${GREEN}${BOLD}All tests passed!${NC}"
@@ -862,7 +1052,7 @@ EOF
 # ============================================================================
 
 main() {
-  local start_time=$(date +%s)
+  RUN_STARTED=$EPOCHSECONDS
 
   # Parse arguments
   local level_given=0
@@ -935,12 +1125,12 @@ main() {
 
       # Output options
       -v | --verbose)
-        VERBOSE=1
+        (( VERBOSE )) || VERBOSE=1
         shift
         ;;
       -d | --debug)
         DEBUG=1
-        VERBOSE=1
+        (( VERBOSE )) || VERBOSE=1
         shift
         ;;
       --no-color)
@@ -953,8 +1143,13 @@ main() {
         ;;
 
       # Execution options
+      -j | --jobs)
+        [[ "${2:-}" == <1-> ]] || usage_error "$1 needs a number of test files, 1 or more"
+        JOBS="$2"
+        shift 2
+        ;;
       --parallel)
-        PARALLEL=1
+        JOBS="$(cpu_count)"
         shift
         ;;
       --bail)
@@ -985,6 +1180,7 @@ main() {
   done
 
   setup_colors
+  export DEBUG VERBOSE
 
   # Determine what to run based on level
   if [[ $RUN_ALL -eq 1 ]]; then
@@ -1062,22 +1258,23 @@ main() {
     fi
   done
 
-  # Calculate total time
-  local end_time=$(date +%s)
-  TOTAL_TIME=$((end_time - start_time))
+  TOTAL_TIME=$((EPOCHSECONDS - RUN_STARTED))
 
   # Generate reports
   generate_report
   [[ "${JUNIT:-0}" -eq 1 ]] && generate_junit_report "$TEST_DIR/test-results.xml"
   generate_github_summary
 
-  # Cleanup
-  cleanup_test_environment
-
   # Exit with appropriate code
   (( FAILED == 0 && PASSED > 0 )) && exit 0
   exit 1
 }
 
-# Run main function
+# These are set here because zsh runs an EXIT trap that is set inside a function
+# when that function returns.
+trap cleanup_test_environment EXIT
+trap 'interrupt 129' HUP
+trap 'interrupt 130' INT
+trap 'interrupt 143' TERM
+
 main "$@"

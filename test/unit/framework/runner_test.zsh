@@ -184,10 +184,12 @@ run_runner -- --stress
 check "an empty category" rejects "No tests"
 
 run_runner -- --quik
-check "a mistyped option" rejects --quik
+check "a mistyped option" rejects "Unknown option: --quik"
 
 run_runner -- --unit --exclude
 check "--exclude without a value" rejects --exclude
+leftovers=("$WORK"/nested/dotfiles_test.*(N))
+check "a usage error leaves no directory behind" test "${#leftovers}" -eq 0
 
 describe "Exit status"
 
@@ -240,6 +242,15 @@ if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   run_runner TEST_TIMEOUT=1 -- unit/i_hang
   check "a test over its time limit" exits 1
   check "it is reported as a timeout" says TIMEOUT
+
+  # A process on a terminal of its own is not in the process group of the test.
+  add_test unit/i_hang_test.zsh 'print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"' \
+    'print "print \$\$ >$REAL_HOME/child" >>"$TEST_TMP_DIR/child.zsh"' \
+    'print "while :; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"' \
+    'zmodload zsh/zpty' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'sleep 30'
+  run_runner TEST_TIMEOUT=1 -- unit/i_hang
+  check "a process that left its process group is stopped as well" \
+    eval '[[ -s "$WORK/home/child" ]] && ! kill -0 "$(<$WORK/home/child)" 2>/dev/null'
 else
   test_case "a test over its time limit"
   skip "neither timeout nor gtimeout is installed"
@@ -255,9 +266,330 @@ check "runs every category when all tests pass" selects unit/a_test.zsh function
 
 add_test unit/a_test.zsh 'fail "boom"'
 add_test unit/c_test.zsh pass
-run_runner -- --bail
+run_runner -- --bail -j 1
 check "stops after the first failure" ran unit/a_test.zsh
 check "and fails" exits 1
+
+run_runner -- --bail -j 4
+check "with several jobs, only the first failure is counted" says "Total:       1"
+check "and fails" exits 1
+
+describe "Output of a failed test"
+
+rm -rf "$FIXTURE"/test/{unit,functional}
+passes=()
+for i in {1..15}; do passes+=("test_case 'case $i'" pass); done
+
+add_test unit/late_test.zsh "${passes[@]}" 'test_case "the broken case"' \
+  'fail "THE REASON <a> & b"'
+run_runner -- unit/late
+check "shows a failure that comes after many passing checks" says "THE REASON <a> & b"
+check "names the failing case" says "the broken case"
+check "does not show the start of the output" silent_about "case 1"$'\n'
+check "says how to run the test again" says "runner.zsh unit/late_test.zsh -v"
+
+add_test unit/early_test.zsh 'test_case "the broken case"' \
+  'assert_equals got want "THE REASON"' "${passes[@]}"
+run_runner -- unit/early
+check "shows a failure that comes before many passing checks" says "THE REASON"
+check "with its case" says "the broken case"
+check "and the compared values" says "Expected 'want' but got 'got'"
+
+add_test unit/bare_test.zsh 'for i in {1..25}; do print "line $i"; done' 'exit 1'
+run_runner -- unit/bare
+check "shows the end of the output when no check failed" says "line 25"
+check "but not its start" silent_about "line 1"$'\n'
+kept="$(sed -n 's/^Full output: //p' <<<"$RUN_OUT")"
+check "keeps the full output and prints its path" grep -qx "line 1" "$kept"
+
+describe "The environment of a test"
+
+rm -rf "$FIXTURE/test/unit" "$WORK/nested"
+mkdir -p "$WORK/nested"
+print keep >"$WORK/nested/keep"
+add_test unit/a_test.zsh 'touch "$TEST_TMP_DIR/leftover" "$HOME/leftover"' pass
+add_test unit/b_test.zsh \
+  'found=("$TEST_TMP_DIR"/*(N) "$HOME"/*(N))' '(( ${#found} == 0 )) && pass || fail "$found"'
+run_runner -- -j 1
+check "files of one test are not visible to the next" exits 0
+check "a directory given as TEST_TMP_DIR keeps its files" test -f "$WORK/nested/keep"
+leftovers=("$WORK"/nested/dotfiles_test.*(N))
+check "nothing is left behind after a passing run" test "${#leftovers}" -eq 0
+
+real_data="$WORK/home/.local/share"
+mkdir -p "$WORK/home/.config" "$FIXTURE/src/neovim" \
+  "$real_data"/nvim/{lazy/one.nvim/lua,mason/packages/tool,mason/registries/r,site/parser}
+ln -s "$FIXTURE/src/neovim" "$WORK/home/.config/nvim"
+print locked >"$FIXTURE/src/neovim/lazy-lock.json"
+print init >"$FIXTURE/src/neovim/init.lua"
+print plugin >"$real_data/nvim/lazy/one.nvim/lua/one.lua"
+print registry >"$real_data/nvim/mason/registries/r/registry.json"
+print parser >"$real_data/nvim/site/parser/one.so"
+
+rm -rf "$FIXTURE/test/unit"
+add_test unit/a_test.zsh \
+  'rm -rf "$HOME/.config/nvim"' 'touch "$HOME/written"' \
+  '[[ "$HOME" == "${TEST_TMP_DIR:h}"/* ]] || fail "HOME is $HOME"' \
+  '[[ "$XDG_CONFIG_HOME:$XDG_CACHE_HOME:$XDG_STATE_HOME:$XDG_DATA_HOME" ==' \
+  '  "$HOME/.config:$HOME/.cache:$HOME/.local/state:$HOME/.local/share" ]] || fail XDG' \
+  "assert_equals \"\$REAL_HOME\" ${(q)WORK}/home"
+run_runner -- unit/a_test.zsh
+check "HOME and the XDG directories are private" exits 0
+check "a test that deletes ~/.config/nvim leaves the real link alone" \
+  test -L "$WORK/home/.config/nvim"
+check "a test that writes to HOME leaves the real one alone" test ! -e "$WORK/home/written"
+
+add_test unit/a_test.zsh setup_test \
+  'assert_file_contains "$HOME/.config/nvim/init.lua" init' \
+  'assert_file_contains "$XDG_DATA_HOME/nvim/lazy/one.nvim/lua/one.lua" plugin' \
+  'assert_file_contains "$XDG_DATA_HOME/nvim/site/parser/one.so" parser' \
+  'assert_directory_exists "$XDG_DATA_HOME/nvim/mason/packages/tool"' \
+  '[[ ! -L "$XDG_DATA_HOME/nvim/lazy/one.nvim" ]] || fail "lazy.nvim ignores linked plugins"' \
+  'print changed >"$XDG_CONFIG_HOME/nvim/lazy-lock.json"' \
+  'print changed >"$XDG_DATA_HOME/nvim/mason/registries/r/registry.json"' \
+  'mkdir "$XDG_DATA_HOME/nvim/lazy/two.nvim"' 'touch "$XDG_DATA_HOME/nvim/site/parser/two.so"' \
+  'touch "$XDG_DATA_HOME/nvim/lazy/one.nvim/new"'
+run_runner -- unit/a_test.zsh
+check "tests see the checkout's Neovim configuration and the installed plugins" exits 0
+check "the lock file of the checkout is out of reach" \
+  grep -qx locked "$FIXTURE/src/neovim/lazy-lock.json"
+check "so is Mason's registry" grep -qx registry "$real_data/nvim/mason/registries/r/registry.json"
+added=("$real_data"/nvim/{lazy/two.nvim,site/parser/two.so,lazy/one.nvim/new}(N))
+check "new plugins and parsers are not added to the installed ones" test "${#added}" -eq 0
+check "removing the test's home keeps the installed plugins" \
+  test -f "$real_data/nvim/lazy/one.nvim/lua/one.lua"
+
+add_test unit/a_test.zsh \
+  'for name in TMUX KITTY_LISTEN_ON NVIM ZDOTDIR GIT_DIR; do' \
+  '  (( ${+parameters[$name]} )) && fail "$name is set"' 'done' \
+  '[[ "$TMUX_TMPDIR" == "${TEST_TMP_DIR:h}" ]] || fail "TMUX_TMPDIR is $TMUX_TMPDIR"' true
+run_runner TMUX=/x,1,0 KITTY_LISTEN_ON=unix:/x NVIM=/x ZDOTDIR=/x GIT_DIR=/x TMUX_TMPDIR=/x \
+  -- unit/a_test.zsh
+check "running programs of the user are out of reach" exits 0
+
+if command -v git >/dev/null; then
+  add_test unit/a_test.zsh 'cd "$TEST_TMP_DIR" && git init -q && git commit -q --allow-empty -m x' \
+    'assert_equals "$(git log -1 --format="%an <%ae>") $(git branch --show-current)" \' \
+    '  "Test User <test@example.com> main"'
+  print '[user]\n  name = Someone\n  signingkey = none\n[commit]\n  gpgsign = true' \
+    >"$WORK/home/.gitconfig"
+  run_runner -- unit/a_test.zsh
+  check "git has an identity and does not read the user's configuration" exits 0
+fi
+
+describe "tmux"
+
+# A recorder in place of the real tmux: nothing here can reach a server.
+readonly RECORDED="$WORK/tmux.log"
+mkdir -p "$WORK/recorder"
+print -r -- '#!/bin/sh'$'\n'"echo \"\$@\" >>${(q)RECORDED}" >"$WORK/recorder/tmux"
+chmod +x "$WORK/recorder/tmux"
+
+# Usage: run_recorded [NAME=value]... Runs unit/a_test.zsh with the recorder as tmux.
+run_recorded() {
+  rm -f "$RECORDED"
+  : >"$RECORDED"
+  run_runner "PATH=$WORK/recorder:$PATH" "$@" -- unit/a_test.zsh
+}
+
+# A test file with a framework of its own does not get the guard from the helpers.
+cp "$FIXTURE/test/lib/test_helpers.zsh" "$WORK/helpers.zsh"
+print 'test_case() { :; }' >"$FIXTURE/test/lib/test_helpers.zsh"
+add_test unit/a_test.zsh '[[ "$(whence -p tmux)" == "$TEST_DIR/lib/guard/tmux" ]]'
+run_recorded
+check "a test that does not use the helpers gets the guard as well" exits 0
+
+add_test unit/a_test.zsh 'mkdir "$TEST_TMP_DIR/gone" && rmdir "$TEST_TMP_DIR/gone"' \
+  'export TMUX_TMPDIR="$TEST_TMP_DIR/gone"' '! tmux kill-server'
+run_recorded
+check "its kill-server without a server of its own is refused" exits 0
+check "and never reaches tmux" test ! -s "$RECORDED"
+
+# Tests ask `command -v tmux` whether they have to be skipped.
+base_path=/usr/bin:/bin:/usr/sbin:/sbin
+if PATH="$base_path" whence -p tmux >/dev/null; then
+  test_case "a test can see that tmux is not installed"
+  skip "tmux is next to the tools that the runner needs"
+else
+  add_test unit/a_test.zsh '! command -v tmux'
+  run_runner "PATH=$base_path" -- unit/a_test.zsh
+  check "a test can see that tmux is not installed" exits 0
+fi
+
+add_test unit/a_test.zsh '[[ -z "${TMUX:-}" ]] && ! tmux -S /run/owner/main kill-server'
+run_recorded TMUX=/run/owner/main,1,0
+check "the guard knows the server that the runner was started in" exits 0
+check "and that server is out of reach" test ! -s "$RECORDED"
+cp "$WORK/helpers.zsh" "$FIXTURE/test/lib/test_helpers.zsh"
+
+# Socket paths have a length limit, so the socket is made from its own directory.
+mkdir -p "$WORK/tmux-1"
+(cd "$WORK/tmux-1" && zmodload zsh/net/socket && zsocket -l main)
+add_test unit/a_test.zsh 'ln -s "$REAL_HOME/../tmux-1" "$TEST_TMP_DIR/tmux-1"' \
+  '[[ -S "$TEST_TMP_DIR/tmux-1/main" ]] && pass || fail "no socket"'
+run_recorded
+check "a link to the directory of another server does not stop that server" \
+  eval 'exits 0 && [[ ! -s "$RECORDED" ]]'
+
+add_test unit/a_test.zsh 'mkdir "$TEST_TMP_DIR/tmux-1" && cd "$TEST_TMP_DIR/tmux-1"' \
+  'zmodload zsh/net/socket && zsocket -l main && pass || fail "no socket"' \
+  "pwd -P >${(q)WORK}/socket_dir"
+run_recorded
+check "the server of a test is stopped through its own socket" \
+  eval '[[ "$(<$RECORDED)" == "-S $(<$WORK/socket_dir)/main kill-server" ]]'
+
+test_case "a real server left by a test is stopped"
+socket="${WORK:A}/nested/dotfiles_test.XXXXXX/1/tmux-$UID/default"
+if ! command -v tmux >/dev/null; then
+  skip "tmux is not installed"
+elif (( ${#socket} > 103 )); then
+  skip "the temporary directory has too long a path for a socket"
+else
+  add_test unit/a_test.zsh 'tmux -f /dev/null new-session -d "sleep 60"' \
+    "tmux display-message -p '#{pid}' >${(q)WORK}/tmux_pid" pass
+  run_runner -- unit/a_test.zsh
+  check "a real server left by a test is stopped" \
+    eval '[[ -s "$WORK/tmux_pid" ]] && ! kill -0 "$(<$WORK/tmux_pid)" 2>/dev/null'
+fi
+
+describe "Variables and options"
+
+rm -rf "$FIXTURE/test/unit"
+add_test unit/a_test.zsh 'print "V=${VERBOSE-unset} D=${DEBUG-unset}"' pass
+for args in "-d|V=1 D=1" "-v|V=1 D=0" "DEBUG=1 -- -v|V=1 D=1" "DEBUG=true -- -v|V=1 D=1" \
+  "DEBUG=0 -- -v|V=1 D=0" "VERBOSE=1|V=1 D=0" "VERBOSE=2 -- -v|V=2 D=0" \
+  "VERBOSE=2 -- -v -j 2|V=2 D=0"; do
+  words=(${(s: :)args%%|*})
+  [[ "${words[1]}" == -* ]] && words=(-- "${words[@]}")
+  run_runner "${words[@]}"
+  check "${args%%|*} reaches the tests as ${args#*|}" says "${args#*|}"
+done
+
+run_runner
+check "the output of a passing test is hidden by default" silent_about "V="
+for setting in NO_COLOR=1 NO_COLOR=yes CI=1 CI=true GITHUB_ACTIONS=true CI_MODE=1; do
+  run_runner $setting
+  check "$setting gives plain output" says "[PASS] a_test"
+done
+run_runner CI=false
+check "CI=false is not CI mode" silent_about "[PASS]"
+
+describe "The test that downloads plugins"
+
+# The real file, with recorders in place of the programs it would start.
+mkdir -p "$FIXTURE/test/functional" "$WORK/downloader"
+cp "$TEST_DIR/functional/optional_plugin_test.zsh" "$FIXTURE/test/functional/"
+print '{}' >"$FIXTURE/src/neovim/lazy-lock.json"
+for name in nvim git; do
+  print -r -- '#!/bin/sh'$'\n'"echo $name >>${(q)WORK}/downloads" >"$WORK/downloader/$name"
+  chmod +x "$WORK/downloader/$name"
+done
+readonly NETWORK_TEST=functional/optional_plugin_test.zsh
+for args in "" --functional --full --all "$NETWORK_TEST"; do
+  rm -f "$WORK/downloads"
+  run_runner "PATH=$WORK/downloader:$PATH" -- ${(z)args}
+  check "does nothing for '$args'" test ! -e "$WORK/downloads"
+  check "and is reported as skipped, with the way to run it" \
+    eval 'says "optional_plugin_test - SKIPPED" && says "set NETWORK_TESTS=1"'
+done
+run_runner "PATH=$WORK/downloader:$PATH" NETWORK_TESTS=1 -- "$NETWORK_TEST"
+check "runs with NETWORK_TESTS=1" test -s "$WORK/downloads"
+
+describe "Running several tests at the same time"
+
+# Each test waits until all of them have started, which only works in parallel.
+rm -rf "$FIXTURE"/test/{unit,functional}
+together=('touch "$REAL_HOME/started.$$"'
+  'for i in {1..100}; do started=("$REAL_HOME"/started.*(N))'
+  '  (( ${#started} >= 3 )) && break; sleep 0.1; done'
+  '(( ${#started} >= 3 )) && pass || fail "only ${#started} running"')
+for name in a b c; do add_test unit/${name}_test.zsh "${together[@]}"; done
+run_runner -- -j 3
+check "-j 3 runs three tests together" exits 0
+rm -f "$WORK"/home/started.*
+run_runner -- --parallel
+check "--parallel uses the processor cores" \
+  eval 'exits 0 || (( $(getconf _NPROCESSORS_ONLN) < 3 ))'
+rm -f "$WORK"/home/started.*
+
+# Each test takes a lock and holds it for a moment.
+alone=('mkdir "$REAL_HOME/lock" || fail "not alone"' 'sleep 0.1' 'rmdir "$REAL_HOME/lock"')
+for name in performance/a performance/b stress/c stress/d; do
+  add_test ${name}_test.zsh "${alone[@]}"
+done
+run_runner -- --performance --stress -j 4
+check "performance and stress tests always run alone" exits 0
+rm -rf "$FIXTURE"/test/{performance,stress}
+
+for name in a b c; do add_test unit/${name}_test.zsh "${alone[@]}"; done
+run_runner -- --unit
+check "one test runs at a time by default" exits 0
+rm -f "$FIXTURE"/test/unit/c_test.zsh
+
+add_test unit/a_test.zsh 'sleep 0.5' 'print "output of a"' pass
+add_test unit/b_test.zsh 'print "output of b"' 'fail "boom"'
+add_test unit/c_test.zsh 'print "output of c"' 'skip_file "no gadget"'
+add_test unit/d_test.zsh pass 'skip "no widget"'
+results() {
+  print -rl -- ${(M)${(f)RUN_OUT}:#(*(PASS|FAIL|SKIPPED)*|*(Passed|Failed|Skipped|Total):*)}
+}
+run_runner NO_COLOR=1 -- -j 1
+serial="$(results | sed -E 's/[0-9:]{8}|\([0-9]+s/T/g')"
+check "skip_file skips the file with its reason" says "c_test - SKIPPED (no gadget)"
+check "it is not counted as passed" says "Passed:      2"
+check "a file with skipped checks says so" says "s, 1 skipped)"
+run_runner NO_COLOR=1 -- -j 4
+check "gives the same results in the same order as one job" \
+  test "$(results | sed -E 's/[0-9:]{8}|\([0-9]+s/T/g')" = "$serial"
+check "and fails like it" exits 1
+run_runner NO_COLOR=1 -- -j 4 -v
+check "verbose output of a test is printed whole, in order" \
+  eval '[[ "$RUN_OUT" == *"output of a"*"a_test ("*"output of b"*"b_test - "*"output of c"* ]]'
+
+for args in "-j" "-j 0" "-j many" "--jobs -v"; do
+  run_runner -- ${(z)args}
+  check "'$args' is a usage error" rejects "needs a number"
+done
+
+describe "Interrupting a run"
+
+# Usage: interrupt_run <signal>. Sets RUN_RC, RUN_OUT, RUN_SECONDS and SURVIVOR.
+interrupt_run() {
+  local runner i
+  rm -rf "$WORK/nested" "$WORK/home/running"
+  : >"$RAN_LOG"
+  env -i PATH="$PATH" HOME="$WORK/home" TEST_TMP_DIR="$WORK/nested" \
+    zsh "$FIXTURE/test/runner.zsh" -j 2 >"$WORK/interrupted.log" 2>&1 </dev/null &
+  runner=$!
+  for i in {1..100}; do
+    [[ -s "$WORK/home/running" ]] && grep -q "a_test (" "$WORK/interrupted.log" && break
+    sleep 0.1
+  done
+  RUN_SECONDS=$SECONDS
+  kill -$1 $runner
+  wait $runner
+  RUN_RC=$?
+  RUN_SECONDS=$((SECONDS - RUN_SECONDS))
+  RUN_OUT="$(<$WORK/interrupted.log)"
+  SURVIVOR="$(<$WORK/home/running)"
+}
+
+rm -rf "$FIXTURE/test/unit"
+add_test unit/a_test.zsh pass
+add_test unit/b_test.zsh 'print $$ >"$REAL_HOME/running"' 'sleep 45'
+add_test unit/c_test.zsh 'sleep 45'
+add_test unit/d_test.zsh pass
+for signal in INT:130 TERM:143; do
+  interrupt_run ${signal%:*}
+  check "SIG${signal%:*} ends the run with status ${signal#*:}" exits ${signal#*:}
+  check "stops the running tests" eval '[[ -n "$SURVIVOR" ]] && ! kill -0 "$SURVIVOR" 2>/dev/null'
+  check "does not wait for them to finish" test "$RUN_SECONDS" -lt 30
+  leftovers=("$WORK"/nested/dotfiles_test.*(N))
+  check "removes the temporary directory" test "${#leftovers}" -eq 0
+  check "shows the results so far" \
+    eval 'says "Passed:      1" && says Interrupted && silent_about "All tests passed"'
+  check "does not start the remaining tests" eval '[[ "$(<$RAN_LOG)" != *unit/d_test* ]]'
+done
 
 rm -rf "$WORK"
 exit $(( BROKEN > 0 ))

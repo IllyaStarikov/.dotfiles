@@ -196,13 +196,29 @@ check "fails when a check failed" eval '(( PROBE_RC != 0 )) && counts 0 1 0'
 probe test_helpers 'test_a() { true; }' run_tests
 check "fails when nothing was checked" rejected
 
+describe "skip_file"
+
+probe test_helpers 'skip_file "no tool"' 'fail "still running"'
+check "ends the file with status 77" eval '(( PROBE_RC == 77 ))'
+check "and gives the reason" says "no tool"
+
+describe "The helpers stay away from other processes"
+
+# A test may run next to other tests and to the programs of the user.
+test_case "nothing in test/lib stops processes by name"
+if found="$(grep -nE '\b(pkill|killall)\b|tmux kill-se' "$TEST_DIR"/lib/*.zsh)"; then
+  (( BROKEN += 1 ))
+  fail "$found"
+else
+  pass
+fi
+
 describe "Test files run the tests they define"
 
 # A test_* function that is defined and never called looks like coverage and
 # checks nothing.
 for file in "$TEST_DIR"/**/*_test.zsh(N.); do
-  text="$(<$file)"
-  [[ "$text" == *$'\n'run_test_functions* ]] && continue
+  grep -q '^[[:space:]]*run_test_functions' "$file" && continue
   uncalled=()
   for name in ${(f)"$(sed -nE 's/^(test_[A-Za-z0-9_]+)\(\).*/\1/p' "$file")"}; do
     (( $(grep -cw -- "$name" "$file") > 1 )) || uncalled+=("$name")
