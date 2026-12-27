@@ -2,7 +2,7 @@
 # Unit tests for logging.zsh library
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
-source "${0:A:h:h:h}/lib/child_zsh.zsh"
+source "$TEST_DIR/lib/child_zsh.zsh"
 
 # Source the library under test, with colors even when the test run has them off
 unset NO_COLOR

@@ -2,7 +2,7 @@
 # Unit tests for die.zsh library
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
-source "${0:A:h:h:h}/lib/child_zsh.zsh"
+source "$TEST_DIR/lib/child_zsh.zsh"
 
 # Run code as run_child does, with a terminal for all output. Sets OUT to what the
 # terminal received, without carriage returns.

@@ -1,10 +1,9 @@
 #!/usr/bin/env zsh
 # Run code in a clean zsh, away from the variables and functions of the test.
 #
+#   source "$TEST_DIR/lib/child_zsh.zsh"    # after test_helpers.zsh
 #   run_child 'source $LIB/init.zsh; die 2 "bad flag"' LOG_LEVEL=DEBUG
 #   assert_equals "$RC" 2 && assert_empty "$OUT" && assert_contains "$ERR" "bad flag"
-#
-# Source test_helpers.zsh first.
 
 # Usage: run_child <code> [NAME=value]...
 # Sets RC, OUT and ERR. The code finds src/lib in $LIB. It runs from a script file, as in

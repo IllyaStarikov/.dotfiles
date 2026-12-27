@@ -2,7 +2,7 @@
 # Unit tests for init.zsh and lib.zsh (library loader)
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
-source "${0:A:h:h:h}/lib/child_zsh.zsh"
+source "$TEST_DIR/lib/child_zsh.zsh"
 
 # ============================================================================
 # init.zsh

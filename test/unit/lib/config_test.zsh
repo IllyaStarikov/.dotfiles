@@ -2,20 +2,13 @@
 # Unit tests for config.zsh library
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/child_zsh.zsh"
 
 # Source the library under test, then point it at a sandboxed config directory.
 typeset -g CONFIG_TEST_DIR="$TEST_TMP_DIR/config_test_$$"
 mkdir -p "$CONFIG_TEST_DIR"
 source "${DOTFILES_DIR}/src/lib/config.zsh"
 CONFIG_DIR="$CONFIG_TEST_DIR"
-
-# Run code in a clean zsh, in a script file as the callers do. None of the variables and
-# functions of this process reach it. The code finds the library in $LIB.
-run_child() {
-  print -r -- "$1" >"$TEST_TMP_DIR/child.zsh"
-  env -i PATH="$PATH" HOME="$TEST_TMP_DIR" LIB="$DOTFILES_DIR/src/lib" "${@:2}" \
-    CONFIG_FIXTURES="$CONFIG_TEST_DIR" zsh -f "$TEST_TMP_DIR/child.zsh" </dev/null
-}
 
 # ============================================================================
 # Test Fixtures
@@ -149,16 +142,15 @@ test_get_config_prints_backslashes_as_they_are() {
 test_malformed_file_falls_back_under_errexit() {
   command -v jq >/dev/null 2>&1 || { skip "jq not installed"; return; }
   setup_fixtures
-  local out rc=0
-  out=$(run_child 'set -euo pipefail
+  run_child 'set -euo pipefail
     source $LIB/config.zsh
     CONFIG_DIR=$CONFIG_FIXTURES
     value=$(get_config malformed.json .string_value fallback)
     items=(old)
     load_config_array items malformed.json .array_value
-    print -r -- "value=$value items=${#items}"' 2>"$TEST_TMP_DIR/stderr") || rc=$?
-  assert_success $rc && assert_equals "$out" "value=fallback items=0" \
-    && assert_equals "$(grep -c 'invalid JSON in .*/malformed.json' "$TEST_TMP_DIR/stderr")" 2 \
+    print -r -- "value=$value items=${#items}"' CONFIG_FIXTURES="$CONFIG_TEST_DIR"
+  assert_success "$RC" "$ERR" && assert_equals "$OUT" "value=fallback items=0" \
+    && assert_equals "$(grep -c 'invalid JSON in .*/malformed.json' <<<"$ERR")" 2 \
       "each reader names the bad file"
   teardown_fixtures
 }
