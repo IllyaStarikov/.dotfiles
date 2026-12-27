@@ -79,7 +79,8 @@ has_command keep-sorted \
   || KEEP_SORTED_BIN="${GOBIN:-${${GOPATH:-$HOME/go}%%:*}/bin}/keep-sorted"
 
 # ${mapfile[path]} is the content of a file, byte for byte and without a process.
-zmodload zsh/mapfile
+# ${jobstates} holds the state of each background job.
+zmodload zsh/mapfile zsh/parameter
 
 # The config file as one flat table, filled by load_config. The keys look like
 # "extensions:py:formatters". A list is stored as words separated by spaces.
@@ -290,7 +291,7 @@ ensure_trailing_newline() {
 
 # Run keep-sorted on file to sort marked sections
 # Args: $1 - File path to process
-# Returns: 1 if keep-sorted is missing or refuses the file
+# Returns: 1 if keep-sorted failed, 2 if it is not installed
 run_keep_sorted() {
   local file="${1:?Error: file required}"
   
@@ -299,7 +300,7 @@ run_keep_sorted() {
     if [[ "${VERBOSE}" = true ]]; then
       print_color yellow "  → keep-sorted not found, skipping..."
     fi
-    return 1
+    return 2
   fi
   
   if [[ "${DRY_RUN}" = true ]]; then
@@ -310,18 +311,19 @@ run_keep_sorted() {
     fi
   else
     echo -n "  → Running keep-sorted... "
-    # Keep a copy in case something goes wrong
-    local backup
+    # Keep a copy: keep-sorted can sort a part of the file and still fail.
+    local backup REPLY
     backup=$(mktemp) || return 1
     cat "$file" > "$backup"
 
-    if "${KEEP_SORTED_BIN}" "$file" 2>/dev/null; then
+    if run_formatter "$file" "${KEEP_SORTED_BIN}" "$file"; then
       rm -f "$backup"
       print_color green "✓"
     else
       cmp -s "$backup" "$file" || cat "$backup" > "$file"
       rm -f "$backup"
-      print_color yellow "skipped (no sortable sections)"
+      print_color yellow "✗ (keep-sorted failed)"
+      print -rlu2 -- "keep-sorted failed on $file" ${REPLY:+"$REPLY"}
       return 1
     fi
   fi
@@ -721,8 +723,8 @@ process_file() {
   fi
 
   if [[ "${DO_SORTED}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    # Optional: its status does not tell a missing tool from a real problem.
-    run_keep_sorted "$file" || true
+    # A missing keep-sorted (2) is no failure.
+    run_keep_sorted "$file" || (( $? == 2 )) || rc=1
   fi
 
   if [[ "${DO_NEWLINE}" == true ]] || [[ "${DO_ALL}" = true ]]; then
@@ -843,6 +845,10 @@ while [[ $# -gt 0 ]]; do
       PARALLEL=true
       # Check if next argument is a number
       if [[ ${2:-} =~ ^[0-9]+$ ]]; then
+        if (( $2 == 0 )); then
+          print_color red "Error: $1 needs at least 1 job" >&2
+          exit 1
+        fi
         MAX_JOBS=$2
         shift 2
       else
@@ -997,7 +1003,7 @@ process_files_parallel() {
   # Ensure cleanup on exit
   trap "rm -rf '$tmpdir'" EXIT
   
-  local job_count=0
+  local -a running
   local file_index=0
   local total_files=$#
   default_max_jobs
@@ -1012,9 +1018,10 @@ process_files_parallel() {
   
   # Process all files
   for file in "$@"; do
-    # Wait if we've reached max parallel jobs
-    while (( $(jobs -r | wc -l) >= MAX_JOBS )); do
-      sleep 0.1
+    # Wait if we've reached max parallel jobs. A command substitution could not
+    # count them: it is a subshell, and `jobs` lists nothing there.
+    while running=(${(M)jobstates:#running*}) && (( ${#running} >= MAX_JOBS )); do
+      sleep 0.05
     done
     
     # Launch background job

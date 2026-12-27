@@ -52,6 +52,20 @@ make_bare_path() {
   done
 }
 
+# Wait for a fixy in the background, and stop one that does not end.
+# Usage: wait_for_fixy <pid>. Sets: RC
+wait_for_fixy() {
+  local pid="${1:?}" tries=0
+  while kill -0 $pid 2>/dev/null && (( tries++ < 200 )); do sleep 0.1; done
+  if kill -0 $pid 2>/dev/null; then
+    pkill -P $pid
+    kill $pid 2>/dev/null
+    fail "fixy was still running after 20 seconds"
+  fi
+  RC=0
+  wait $pid || RC=$?
+}
+
 # Compare a file with the exact expected bytes.
 # Usage: assert_content <path> <expected, with printf escapes> [message]
 assert_content() {
@@ -230,13 +244,7 @@ EOF
   mkfifo pipe
   exec {hold}<>pipe
   PATH="$DIR/bin:$PATH" "$FIXY" -f -c "$config" a.sh <&$hold >out 2>&1 &
-  local pid=$! tries=0
-  while kill -0 $pid 2>/dev/null && (( tries++ < 200 )); do sleep 0.1; done
-  if kill -0 $pid 2>/dev/null; then
-    pkill -P $pid
-    kill $pid 2>/dev/null
-    fail "fixy was still waiting for stdin after 20 seconds"
-  fi
+  wait_for_fixy $!
   exec {hold}>&-
   assert_content a.sh 'formatted\n' "$(<out)"
 }
@@ -406,6 +414,37 @@ test_keep_sorted_is_found_in_path_and_where_go_installs_it() {
 
   HOME="$DIR/home" PATH="$BARE_PATH:$DIR/on-path" fixy --sorted a.txt
   assert_content a.txt 'on-path\n' "$OUT"
+}
+
+test_keep_sorted_runs_by_default() {
+  fresh_dir
+  mkdir bin
+  stand_in bin/keep-sorted <<<'echo sorted >"$1"'
+  echo original >a.txt
+  PATH="$DIR/bin:$PATH" fixy --dry-run a.txt
+  assert_content a.txt 'original\n' "A dry run sorted the file"
+  PATH="$DIR/bin:$PATH" fixy a.txt
+  assert_success $RC "$OUT"
+  assert_content a.txt 'sorted\n'
+}
+
+# keep-sorted also fails after it has sorted a section that has an unknown option.
+test_failing_keep_sorted_is_reported_and_undone() {
+  fresh_dir
+  mkdir bin
+  stand_in bin/keep-sorted <<'EOF'
+echo half-sorted >"$1"
+echo "no matching end" >&2
+exit 1
+EOF
+  local flag
+  for flag in --sorted --all --parallel; do
+    printf 'b\na\n' >a.txt
+    PATH="$DIR/bin:$PATH" fixy $flag a.txt
+    assert_failure $RC "fixy $flag: $OUT"
+    assert_equals "$ERR" "keep-sorted failed on $DIR/a.txt"$'\n'"no matching end" "fixy $flag"
+    assert_content a.txt 'b\na\n' "fixy $flag"
+  done
 }
 
 # Without the library every tool looks missing, and fixy would blame jq for it.
@@ -758,6 +797,38 @@ test_tab_indented_heredoc_still_ends() {
   done
 }
 
+# A recipe in a Makefile has to start with a tab, and gofmt indents with tabs.
+test_significant_tabs_are_kept() {
+  fresh_dir
+  local recipe='all:\n\t@echo hi\n' go='package a\n\nfunc f() {\n\tprintln()\n}\n' flag
+  for flag in --all --tabs; do
+    printf "$recipe" | tee Makefile >a.mk
+    printf "$go" >a.go
+    fixy $flag Makefile a.mk a.go
+    assert_success $RC "$OUT"
+    assert_content Makefile "$recipe" "fixy $flag changed Makefile"
+    assert_content a.mk "$recipe" "fixy $flag changed a.mk"
+    assert_content a.go "$go" "fixy $flag changed a.go"
+  done
+}
+
+test_tab_width_depends_on_the_language() {
+  fresh_dir
+  printf 'if x:\n\ty = 1\n' | tee a.py >a.txt
+  fixy --tabs a.py a.txt
+  assert_success $RC "$OUT"
+  assert_content a.py 'if x:\n    y = 1\n'
+  assert_content a.txt 'if x:\n  y = 1\n'
+}
+
+test_trailing_removes_carriage_returns() {
+  fresh_dir
+  printf 'a\r\nb \t\r\n\r\n' >a.txt
+  fixy --trailing a.txt
+  assert_success $RC "$OUT"
+  assert_content a.txt 'a\nb\n\n'
+}
+
 test_tabs_in_code_are_left_to_the_formatter() {
   (( $+commands[stylua] )) || { skip "stylua not installed"; return }
   fresh_dir
@@ -969,6 +1040,45 @@ test_several_files_sequentially_and_in_parallel() {
     assert_content 1.txt 'one\n'
     assert_content 2.txt 'two\n'
   done
+}
+
+# Each formatter waits for a second one, which shows that two run at the same time, and then
+# long enough for a third one to start.
+test_parallel_runs_no_more_than_the_given_number_of_jobs() {
+  fresh_dir
+  mkdir bin
+  stand_in bin/slow <<EOF
+echo 1 >>"$DIR/log"
+tries=0
+while [ "\$(grep -c . "$DIR/log")" -lt 2 ]; do
+  [ "\$tries" -lt 200 ] || exit 1
+  tries=\$((tries + 1))
+  sleep 0.05
+done
+sleep 0.3
+echo -1 >>"$DIR/log"
+EOF
+  touch {1..6}.sh
+  local config="$(single_formatter_config sh slow slow '{file}')"
+  PATH="$DIR/bin:$PATH" fixy -f -c "$config" -p 2 {1..6}.sh
+  assert_success $RC "$OUT"
+  assert_contains "$OUT" "Processed: 6 files"
+  local change running=0 most=0
+  for change in $(<log); do
+    (( running += change, most = running > most ? running : most, 1 ))
+  done
+  assert_equals $running 0 "Some formatters were still running"
+  assert_less_than $most 3 "More than two formatters ran at the same time"
+}
+
+test_zero_parallel_jobs_are_an_error() {
+  fresh_dir
+  printf 'x  \n' >a.txt
+  "$FIXY" --parallel 0 a.txt >out 2>err </dev/null &
+  wait_for_fixy $!
+  assert_failure $RC "$(<out)"
+  assert_contains "$(<err)" "--parallel"
+  assert_content a.txt 'x  \n'
 }
 
 run_test_functions
