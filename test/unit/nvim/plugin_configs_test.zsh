@@ -34,6 +34,16 @@ end
 assert(#errors == 0, table.concat(errors, "\n"))
 LUA
 
+# bugreport and many tests start the config with CI set, where it must download nothing. For its
+# other matcher, blink.cmp downloads a library and writes into the directory of the plugin.
+test_case "blink.cmp matches in Lua when CI is set"
+matcher() { # nvim_sandbox_exec removes CI
+  env "$@" HOME="$NVIM_SANDBOX/home" timeout 60 nvim --clean --headless -i NONE \
+    -c "lua io.stdout:write(dofile(vim.env.DOTFILES_DIR ..
+      '/src/neovim/plugins/completion.lua').fuzzy.implementation)" -c 'qa!' 2>&1 </dev/null
+}
+assert_equals "$(matcher CI=true), $(matcher -u CI)" "lua, prefer_rust_with_warning" && pass
+
 # =============================================================================
 # WITH EVERY PLUGIN
 # =============================================================================

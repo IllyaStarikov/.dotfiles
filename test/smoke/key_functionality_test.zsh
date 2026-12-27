@@ -20,10 +20,8 @@ expect_in_nvim() {
 
   local -a items=("${(@)argv[2,-1]}")
   local list="${(j:, :)${(@qq)items}}"
-  # CI=true keeps lazy.nvim from installing a plugin that is missing, and nvim_offline.lua keeps
-  # Neovim from writing into the installed ones.
+  # CI=true keeps lazy.nvim from installing a plugin that is missing.
   output="$(env -u MACHINE_TYPE CI=true DOTFILES="$dotfiles" timeout 20 nvim --headless -i NONE \
-    --cmd "lua dofile(vim.env.TEST_DIR .. '/lib/nvim_offline.lua').setup()" \
     -c "lua io.stdout:write('ITEMS=' .. vim.iter({ $list }):filter($1):join(' '))" \
     -c "qa!" 2>&1 </dev/null)"
   assert_equals "${output##*ITEMS=}" "$items"

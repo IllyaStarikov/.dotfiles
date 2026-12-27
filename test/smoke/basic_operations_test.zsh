@@ -19,13 +19,11 @@ test_case "Can create and edit files with Neovim"
 test_file="$TEST_WORKSPACE/test_edit.txt"
 echo "Initial content" >"$test_file"
 
-# Without its plugins Neovim downloads them. CI=true keeps it from adding a missing one, and
-# nvim_offline.lua from writing into the installed ones.
+# Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
 if ! nvim_plugins_synced; then
   skip "the Neovim plugins are not installed"
 else
-  output=$(CI=true timeout 20 nvim --headless -i NONE \
-    --cmd "lua dofile(vim.env.TEST_DIR .. '/lib/nvim_offline.lua').setup()" "$test_file" \
+  output=$(CI=true timeout 20 nvim --headless -i NONE "$test_file" \
     -c "normal! Goadded line" -c "wq!" 2>&1 </dev/null)
   if [[ "$(<"$test_file")" == "Initial content"$'\n'"added line" ]]; then
     pass

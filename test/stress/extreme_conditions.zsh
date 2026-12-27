@@ -16,13 +16,11 @@ setup_test
 # Open files with the configuration of this checkout and run Lua code at the end
 # of the start. Prints the output and fails when Neovim hangs, stops with an error
 # or prints one: an error in an autocommand does not change the exit status.
-# CI=true keeps it from downloading plugins and parsers that are not installed, and
-# nvim_offline.lua from writing into the installed ones.
+# CI=true keeps it from downloading plugins and parsers that are not installed.
 # Usage: open_files <file>... <lua code>
 open_files() {
   local output rc
   output="$(CI=true timeout --kill-after=5 30 nvim --headless -i NONE \
-    --cmd "lua dofile(vim.env.TEST_DIR .. '/lib/nvim_offline.lua').setup()" \
     -u "$DOTFILES_DIR/src/neovim/init.lua" "${@[1,-2]}" \
     -c "lua vim.api.nvim_create_autocmd('VimEnter', { callback = function() ${@[-1]} end })" \
     -c 'autocmd VimEnter * qa!' 2>&1 </dev/null)"
