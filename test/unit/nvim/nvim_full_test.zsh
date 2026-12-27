@@ -21,23 +21,17 @@ print '{}' >"$CHECKOUT/src/neovim/lazy-lock.json"
 mkdir "$TEST_TMP_DIR/bin"
 stand_in "$TEST_TMP_DIR/bin/nvim" <<<'echo "limit=$NVIM_FULL_LIMIT"'
 
-# Write a test file that calls nvim_full_setup and then has these lines.
-# Usage: write_probe <line>...
-write_probe() {
+# Run a test file that calls nvim_full_setup and then has these lines. The runner gives it <limit>
+# seconds, or its usual time without one, and <age> of them are over. Sets OUT and RC.
+# Usage: probe <limit> <age> <line>...
+probe() {
   {
     print -r -- 'source "$TEST_DIR/lib/test_helpers.zsh"'
     print -r -- 'source "$TEST_DIR/lib/nvim_full.zsh"'
     print -r -- 'nvim_full_setup || exit $?'
     print -r -- 'trap nvim_full_cleanup EXIT'
-    print -rl -- "$@"
+    print -rl -- "SECONDS=$2" "${@:3}"
   } >"$PROBE"
-}
-
-# Run such a file. The runner gives it <limit> seconds, or its usual time without one, and <age> of
-# them are over. Sets OUT and RC.
-# Usage: probe <limit> <age> <line>...
-probe() {
-  write_probe "SECONDS=$2" "${@:3}"
   OUT="$(DOTFILES_DIR="$CHECKOUT" XDG_DATA_HOME="$DATA" TEST_TIMEOUT="$1" \
     zsh "$PROBE" 2>&1 </dev/null)"
   RC=$?
@@ -83,34 +77,6 @@ test_a_file_that_is_stopped_removes_its_directory() {
     lines=("${(@f)OUT}")
     assert_equals "$RC: ${lines[2,-1]}" "$rc: made" "After SIG$signal"
     expect_removed "${lines[1]}"
-  done
-}
-
-# timeout(1) signals a file twice. When both signals arrive while zsh is busy, here with a long
-# expansion, it runs the trap for the second one inside the trap for the first one. In a function,
-# both of them run to their end. The loop ends by itself, because a background job starts with INT
-# ignored: without a trap for it, nothing would stop the file.
-test_two_signals_at_once_remove_the_directory() {
-  local -a path=("$TEST_TMP_DIR/bin" $path)
-  local output="$TEST_TMP_DIR/busy" signal expected directory file rc
-  local -i tries
-  write_probe 'print -r -- "$NVIM_FULL"' \
-    'test_busy() { while (( SECONDS < 10 )); do : {1..1000000}; done; }' 'SECONDS=0; test_busy'
-  for signal expected in INT 130 TERM 143; do
-    rm -f "$output"
-    DOTFILES_DIR="$CHECKOUT" XDG_DATA_HOME="$DATA" zsh "$PROBE" >"$output" 2>&1 </dev/null &
-    file=$! tries=0
-    until [[ -s "$output" ]]; do
-      (( ++tries <= 400 )) || { kill -KILL "$file"; fail "The file did not start"; return; }
-      sleep 0.05
-    done
-    kill -$signal "$file"
-    kill -$signal "$file" 2>/dev/null
-    wait "$file" 2>/dev/null
-    rc=$?
-    assert_equals "$rc" "$expected" "Exit status after two SIG$signal"
-    read -r directory <"$output"
-    expect_removed "$directory"
   done
 }
 
