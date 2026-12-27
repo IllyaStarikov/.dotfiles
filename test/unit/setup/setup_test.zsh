@@ -32,15 +32,17 @@ test_system_and_package_manager_are_detected() {
 }
 
 test_unsupported_systems_are_refused_before_anything_is_linked() {
-  local system message
-  for system message in \
-    freebsd14.1 "Unsupported operating system: freebsd14.1" \
-    linux-gnu "No supported package manager found"; do
-    new_sandbox
-    in_sandbox zsh -f -c "OSTYPE=$system; source '$SB_REPO/src/setup/install.sh' --core; main"
-    assert_equals "$RC" 1 "$system: $OUT_END"
-    assert_contains "$OUT" "$message"
-    [[ ! -e "$SB_HOME/.zshrc" ]] || fail "$system: the dotfiles were linked"
+  local mode system message
+  for mode in --core --full; do
+    for system message in \
+      freebsd14.1 "Unsupported operating system: freebsd14.1" \
+      linux-gnu "No supported package manager found"; do
+      new_sandbox
+      in_sandbox zsh -f -c "OSTYPE=$system; source '$SB_REPO/src/setup/install.sh' $mode; main"
+      assert_equals "$RC" 1 "$system $mode: $OUT_END"
+      assert_contains "$OUT" "$message" "$mode"
+      [[ ! -e "$SB_HOME/.zshrc" ]] || fail "$system $mode: the dotfiles were linked"
+    done
   done
 }
 

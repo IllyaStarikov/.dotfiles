@@ -326,6 +326,8 @@ detect_system() {
       PKG_MANAGER="dnf"
     elif command -v pacman &>/dev/null; then
       PKG_MANAGER="pacman"
+    elif [[ "$INSTALL_MODE" == symlinks ]]; then
+      info "No supported package manager found, but linking needs none"
     else
       error "No supported package manager found. Please install one of: apt-get, dnf, or pacman"
       error "For manual installation, see: https://github.com/IllyaStarikov/.dotfiles#manual-setup"

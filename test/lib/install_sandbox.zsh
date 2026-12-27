@@ -17,8 +17,9 @@
 
 (( $+functions[run_tests] )) || source "${${(%):-%x}:A:h}/test_helpers.zsh"
 
+# gzip is for GNU tar, which starts it. The tar of macOS does without.
 SANDBOX_TOOLS=(
-  awk basename bash cat chmod cmp cp cut date dirname env file find grep head id jq ln ls
+  awk basename bash cat chmod cmp cp cut date dirname env file find grep gzip head id jq ln ls
   mkdir mktemp mv readlink rm sed sh sha256sum shasum sort tail tar tee touch tr uname unzip
   wc xargs yes zsh
 )

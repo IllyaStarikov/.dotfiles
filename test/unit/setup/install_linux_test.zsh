@@ -162,13 +162,21 @@ serve_release() {
 # Release an executable, as a tar or zip archive. It records its calls as release-<name>.
 # Usage: serve_binary <name> <tar.gz|zip> [/bin/sh body]
 serve_binary() {
-  local stage="$SANDBOX/stage" archive="$SANDBOX/release.$2"
+  local program="$SANDBOX/bin/release-$1" stage="$SANDBOX/stage" archive="$SANDBOX/release.$2"
   mkdir -p "$stage"
   fake "release-$1" "${3:-}"
-  ln -s "$SANDBOX/bin/release-$1" "$stage/$1"
   case "$2" in
-    tar.gz) tar -czf "$archive" -C "$stage" "$1" ;;
-    zip) (cd "$stage" && zip -qy "$archive" "$1") ;; # -y: keep the link a link
+    tar.gz)
+      ln -s "$program" "$stage/$1"
+      tar -czf "$archive" -C "$stage" "$1"
+      ;;
+    zip)
+      # A file, although a new one starts slowly on macOS (see make_recorder): unzip may refuse
+      # to make a link that leads out of the directory it unpacks to.
+      print -r -- $'#!/bin/sh\n'"exec '$program' \"\$@\"" >"$stage/$1"
+      chmod +x "$stage/$1"
+      (cd "$stage" && zip -q "$archive" "$1")
+      ;;
   esac
   serve_release "$1" "$archive"
 }
@@ -217,8 +225,11 @@ test_usable_gitleaks_is_kept() {
 }
 
 test_unusable_gitleaks_release_is_a_warning() {
-  local problem
-  for problem in download digest too-old; do
+  local problem reason
+  for problem reason in \
+    download "could not be downloaded" \
+    digest "sha256 mismatch" \
+    too-old "gitleaks release does not work"; do
     new_sandbox
     fake_linux_tools
     fake_nvim 0.13.0
@@ -233,6 +244,7 @@ test_unusable_gitleaks_release_is_a_warning() {
     esac
     run_install_code apt core 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
     assert_equals "$RC" 0 "$problem: $OUT_END"
+    assert_contains "$OUT" "$reason" "$problem"
     assert_contains "$OUT" "failed=[gitleaks]" "$problem"
     [[ ! -e "$SB_HOME/.local/bin/gitleaks" ]] || fail "$problem: installed an unusable release"
   done
@@ -260,6 +272,7 @@ test_debian_gets_lazygit_from_its_verified_release() {
     else
       [[ ! -e "$SB_HOME/.local/bin/lazygit" ]] || fail "installed a release with a wrong digest"
       assert_not_contains "$(calls)" "release-lazygit"
+      assert_contains "$OUT" "sha256 mismatch"
       assert_contains "$OUT" "failed=[lazygit]"
     fi
     assert_not_contains "$(calls)" "sudo install" "a download was installed as root"
@@ -361,8 +374,12 @@ test_recent_linux_neovim_is_kept() {
 }
 
 test_unusable_neovim_release_is_a_warning() {
-  local problem
-  for problem in download digest layout too-old; do
+  local problem reason
+  for problem reason in \
+    download "could not be downloaded" \
+    digest "sha256 mismatch" \
+    layout "release does not work" \
+    too-old "release does not work"; do
     new_sandbox
     fake_linux_tools
     fake_nvim 0.9.5
@@ -382,6 +399,7 @@ test_unusable_neovim_release_is_a_warning() {
     run_install_code apt core 'install_linux_packages; echo still-running'
     assert_equals "$RC" 0 "$problem: $OUT_END"
     assert_contains "$OUT" "still-running" "$problem"
+    assert_contains "$OUT" "$reason" "$problem"
     assert_contains "$OUT" "the Neovim config will not work" "$problem"
     [[ ! -e "$SB_HOME/.local/bin/nvim" ]] || fail "$problem: linked an unusable release"
   done
