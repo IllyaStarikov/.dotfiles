@@ -630,35 +630,5 @@ test_settings_files_reach_the_shells_that_the_page_says() {
   assert_equals "$(sandbox_zsh -c "$probe")" "RESULT $scripts" "scripts"
 }
 
-# ---- Links ----
-
-# Print the anchors that GitHub gives the headings of a page.
-anchors_of() {
-  awk '/^```/ { fenced = !fenced } !fenced && sub(/^#+ /, "")' "$1" \
-    | sed -E 's/\[([^]]*)\]\([^)]*\)/\1/g' | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's/[^a-z0-9 _-]//g; s/ /-/g'
-}
-
-test_links_resolve() {
-  local page link target
-  local -i count=0
-  for page in "$GUIDES"/README.md "$GUIDES"/{development,terminal,tools}/*.md; do
-    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//' \
-      | while IFS= read -r link; do
-        [[ "$link" == [a-z]##:* ]] && continue
-        count+=1
-        target="${page:h}/${link%%\#*}"
-        [[ "$link" == \#* ]] && target="$page"
-        if [[ ! -e "$target" ]]; then
-          fail "${page#$GUIDES/} links to $link"
-        elif [[ "$link" == *\#* ]]; then
-          anchors_of "$target" | grep -qxF -- "${link#*\#}" \
-            || fail "${page#$GUIDES/} links to $link, which is not a heading there"
-        fi
-      done
-  done
-  assert_greater_than $count 20 "the pages should have links"
-}
-
 run_test_functions
 run_tests

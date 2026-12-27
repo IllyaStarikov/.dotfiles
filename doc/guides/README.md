@@ -20,7 +20,8 @@ Advanced Neovim configurations that go beyond standard setups:
 
 - **[Neovim Config Structure](editor/neovim-config.md)** - Modular Lua organization
 - **[Blink.cmp](editor/blink.md)** - Ultra-fast completion with custom priorities
-- **[CodeCompanion](editor/codecompanion.md)** - Local-first AI with Ollama
+- **[CodeCompanion](editor/codecompanion.md)** - AI chat with local models (MLX on macOS, Ollama on
+  Linux)
 - **[Snacks.nvim](editor/snacks.md)** - Quality of life improvements
 - **[Snippets](editor/snippets.md)** - Custom snippet system
 - **[VimTeX](editor/vimtex.md)** - Professional LaTeX environment
@@ -71,7 +72,7 @@ Components work together seamlessly:
 
 We replace traditional tools with faster alternatives:
 
-- `ripgrep` instead of `grep` (10-100x faster)
+- `ripgrep` instead of `grep` (skips ignored files)
 - `fd` instead of `find` (more intuitive)
 - `eza` instead of `ls` (git integration)
 - `bat` instead of `cat` (syntax highlighting)
@@ -80,7 +81,7 @@ We replace traditional tools with faster alternatives:
 
 Built-in AI assistance that respects privacy:
 
-- Local LLMs via Ollama by default
+- Local models by default: chat with MLX on macOS and Ollama on Linux, inline completion with Ollama
 - Context-aware code suggestions
 - Custom prompts for common tasks
 
