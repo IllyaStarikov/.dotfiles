@@ -106,6 +106,30 @@ test_help_exits_without_running_anything() {
   assert_empty "$CALLS"
 }
 
+test_help_names_only_tools_that_an_update_runs() {
+  # The command behind a name in the help, where the two differ
+  local -A command_of=(Neovim nvim "Zsh plugins" "zsh -ic" dotfiles git)
+  new_sandbox
+  mkdir -p "$SANDBOX/repo/.git" "$SANDBOX/home/.local/share/zinit"
+  run_update --help
+  local -a names
+  names=(${(s:, :)"$(print -r -- "$OUTPUT" | sed -nE 's/^ +(Languages|Tools): +/, /p' |
+    tr -d '\n')"})
+  assert_contains "${(j:, :)names}" "cargo"
+  assert_contains "${(j:, :)names}" "Neovim"
+
+  local name
+  for name in "${names[@]}"; do stub "${${command_of[$name]:-$name}%% *}"; done
+  stub_which
+  # The script itself needs a zsh that runs.
+  stub zsh "[ \"\$1\" = -ic ] || exec '$SANDBOX/core/zsh' \"\$@\""
+  run_update --skip-system --skip-packages
+  assert_equals "$RC" 0
+  for name in "${names[@]}"; do
+    assert_contains $'\n'"$CALLS" $'\n'"${command_of[$name]:-$name} " "The help names $name"
+  done
+}
+
 test_unknown_option_is_an_error() {
   new_sandbox
   run_update --no-such-option

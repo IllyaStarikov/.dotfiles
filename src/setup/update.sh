@@ -25,7 +25,7 @@
 #   - System: macOS updates, Linux package managers
 #   - Packages: Homebrew, apt, dnf, pacman
 #   - Languages: Node, Python, Ruby, Go, Rust
-#   - Tools: Neovim plugins, tmux plugins, shell plugins
+#   - Tools: Neovim plugins, shell plugins
 #
 # Style Guide: https://google.github.io/styleguide/shellguide.html
 
@@ -132,8 +132,8 @@ OPTIONS:
 WHAT GETS UPDATED:
   System:    OS packages, Mac App Store
   Packages:  Homebrew formulae and casks
-  Languages: pip, npm, gem, cargo, go
-  Tools:     tmux, Neovim, Zsh plugins, dotfiles
+  Languages: pipx, npm, gem, cargo, go
+  Tools:     Neovim, Zsh plugins, dotfiles
 
 EXAMPLES:
   update-dotfiles                    # Update everything
