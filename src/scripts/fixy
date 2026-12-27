@@ -16,13 +16,14 @@
 #   fixy --trailing-whitespace *.sh # Only remove trailing whitespace
 #
 # OPTIONS:
-#   -a, --all                Remove trailing spaces, convert tabs, normalize quotes, format, sort, ensure newline
+#   -a, --all                Remove trailing spaces, convert tabs, normalize quotes, format,
+#                            sort, ensure newline (default)
 #   -t, --trailing-whitespace Remove trailing whitespace only
 #                            (without flags, Markdown keeps it: two blanks are a line break)
 #   -T, --tabs-to-spaces     Convert tabs to spaces only
 #   -q, --smart-quotes       Normalize smart quotes to ASCII only
 #                            (without flags, only plain text files get this)
-#   -f, --formatters         Run language formatters only (default)
+#   -f, --formatters         Run language formatters only
 #   -s, --sorted            Run keep-sorted on marked sections
 #   -N, --newline           Ensure exactly one trailing newline at EOF
 #   -p, --parallel [jobs]   Process files in parallel (default: CPU cores)
@@ -41,7 +42,7 @@
 # EXAMPLES:
 #   fixy src/*.py          # Format all Python files
 #   fixy --all README.md   # Clean and format markdown
-#   fixy -tv script.sh     # Remove trailing spaces with verbose output
+#   fixy -t -v script.sh   # Remove trailing spaces with verbose output
 #   fixy -s config.yaml    # Sort marked sections with keep-sorted
 
 # Source common library for cross-platform support
@@ -49,7 +50,7 @@ SCRIPT_DIR="${0:A:h}"
 # Captured at file scope: inside a zsh function $0 is the FUNCTION name
 # (FUNCTION_ARGZERO), so usage() would print "Usage: usage" otherwise.
 readonly SCRIPT_NAME="${0:t}"
-source "${SCRIPT_DIR}/common.sh"
+source "${SCRIPT_DIR}/common.sh" || exit 1
 
 # Strict mode
 set -euo pipefail

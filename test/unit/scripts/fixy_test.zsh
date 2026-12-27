@@ -382,6 +382,26 @@ test_missing_tools_are_no_failure() {
   assert_success $RC "$OUT"
 }
 
+# Without the library every tool looks missing, and fixy would blame jq for it.
+test_library_that_cannot_be_loaded_is_the_only_error() {
+  fresh_dir
+  mkdir checkout
+  cp "$FIXY" checkout/fixy
+  local FIXY="$DIR/checkout/fixy"
+  printf 'x  \n' >a.txt
+
+  fixy a.txt
+  assert_failure $RC "$OUT"
+  assert_contains "$ERR" "no such file or directory: ${FIXY:h}/common.sh"
+  assert_not_contains "$ERR" $'\n' "There is a second error"
+
+  printf 'echo "library is broken" >&2\nreturn 1\n' >checkout/common.sh
+  fixy a.txt
+  assert_failure $RC "$OUT"
+  assert_equals "$ERR" "library is broken"
+  assert_content a.txt 'x  \n'
+}
+
 # ---------------------------------------------------------------------------
 # Reading the config
 # ---------------------------------------------------------------------------
@@ -856,6 +876,45 @@ test_help_documents_every_mode() {
   local flag
   for flag in --all --trailing --tabs --quotes --formatters --sorted --newline --dry-run; do
     assert_contains "$OUT" "$flag"
+  done
+}
+
+# Print what fixy documents: the comment at the top of the script, then --help.
+documentation() {
+  local line
+  while IFS= read -r line && [[ "$line" == \#* ]]; do
+    print -r -- "${line#\#}"
+  done <"$FIXY"
+  "$FIXY" --help
+}
+
+test_documented_examples_work_as_written() {
+  fresh_dir
+  git init -q .
+  mkdir src
+  touch file.{py,js,cpp} main.cpp script{,.sh} src/a.py README.md config.yaml Dockerfile
+  local example
+  local -a examples=(${(M)${(f)"$(documentation)"}:#(| )  fixy(| [^\[]*)})
+  assert_greater_than ${#examples} 10
+  for example in "${(@)examples%%\#*}"; do
+    eval "$example --dry-run"
+    assert_success $RC "$example"$'\n'"$OUT"
+  done
+}
+
+test_documented_default_is_what_runs_without_options() {
+  fresh_dir
+  local line
+  local -a lines=(${(M)${(f)"$(documentation)"}:#*\(default\)*})
+  assert_equals ${#lines} 2 "The script and --help each name one default: ${(F)lines}"
+  # A text file without a final newline is changed by --all but not by --formatters.
+  printf 'x' >default.txt
+  fixy default.txt
+  for line in "${lines[@]}"; do
+    printf 'x' >a.txt
+    fixy ${(M)${=line}:#--*} a.txt
+    assert_success $RC "$OUT"
+    cmp default.txt a.txt || fail "This is not what fixy does without options: $line"
   done
 }
 
