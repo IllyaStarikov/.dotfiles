@@ -373,7 +373,7 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 - **Lua module naming**: Don't name files `debug.lua` - conflicts with Lua's built-in `debug` module
 - **File moves/renames**: Update ALL `require()` paths when moving Lua modules
 
-**Code Formatting**: Always use `./src/scripts/fixy` instead of individual formatters. It uses the priority system defined in `/config/fixy.json`. The exception is `src/cortex`: CI checks it with ruff, and fixy formats Python with yapf and isort first. Use `ruff check --select I --fix --config src/language/ruff.toml src/cortex` and `ruff format --config src/language/ruff.toml src/cortex` there.
+**Code Formatting**: Always use `./src/scripts/fixy` instead of individual formatters. It uses the priority system defined in `/config/fixy.json`. The exception is the Python code that CI checks with ruff (`src/cortex`, `src/scripts/wifi-debug` and `test/unit/scripts/wifi_debug_checks.py`): fixy formats Python with yapf and isort first. Use `ruff check --select I --fix --config src/language/ruff.toml <path>` and `ruff format --config src/language/ruff.toml <path>` there.
 
 **Private Repository**: Check for existence of `.dotfiles.private` before accessing work-specific configurations:
 
