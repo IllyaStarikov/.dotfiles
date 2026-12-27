@@ -85,9 +85,7 @@ test_log_directory_and_its_limit_are_as_documented() {
   new_sandbox
   mkdir -p "$SB_HOME/$dir"
   touch "$SB_HOME/$dir"/setup-20200101_0000{10..40}.log
-  # With a system named: run_install would take that of the machine, and on Linux install.sh stops
-  # because the sandbox has no package manager.
-  run_install_on apt --symlinks
+  run_install --symlinks
   assert_equals "$RC" 0 "$OUT_END"
   assert_contains "$OUT" "Log file: $SB_HOME/$dir/setup-"
   local -a logs=("$SB_HOME/$dir"/*(DN))
