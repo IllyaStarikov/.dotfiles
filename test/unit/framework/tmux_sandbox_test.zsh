@@ -151,6 +151,53 @@ test_a_subshell_leaves_the_sandbox_alone() {
   assert_empty "$CALLED"
 }
 
+# A sandbox is made in a directory whose path has 70 characters at most, less what the test
+# wants to have free for the sandboxes inside its own.
+test_a_sandbox_leaves_the_room_that_is_asked_for() {
+  local parent="$TMUX_SANDBOX/parent"
+  local -i free=$((70 - ${#parent}))
+  mkdir "$parent"
+  sandbox_with_room() (
+    TMUX_TMPDIR="$parent"
+    new_tmux_sandbox "$1"
+    print -r -- "$TMUX_SANDBOX"
+    stop_tmux_sandbox
+  )
+  assert_match "$(sandbox_with_room $free)" "^$parent/tmux\.[^/]*\$"
+  assert_match "$(sandbox_with_room $((free + 1)))" "^/tmp/tmux\.[^/]*\$" "One character too few"
+}
+
+# timeout(1) signals a test twice. When both signals arrive while zsh is busy, here with a long
+# expansion, it runs the trap for the second one inside the trap for the first one. In a
+# function, both of them run to their end.
+test_two_signals_at_once_remove_the_sandbox() {
+  local busy="$TEST_TMP_DIR/busy" pid
+  local -i i tries
+  cat >"$busy.zsh" <<'SCRIPT'
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
+new_tmux_sandbox
+trap stop_tmux_sandbox EXIT
+print -r -- "$TMUX_SANDBOX" >"$1"
+test_busy() { while true; do : {1..1000000}; done; }
+test_busy
+SCRIPT
+  for i in 1 2 3; do
+    rm -f "$busy"
+    TMUX_TMPDIR="$TMUX_SANDBOX" zsh -f "$busy.zsh" "$busy" &
+    pid=$! tries=0
+    until [[ -s "$busy" ]]; do
+      (( ++tries <= 400 )) || { kill -KILL "$pid"; fail "The test did not start"; return; }
+      sleep 0.05
+    done
+    kill -TERM "$pid"
+    kill -TERM "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    assert_equals $? 143 "Exit status"
+    [[ ! -e "$(<"$busy")" ]] || fail "The sandbox is still there"
+  done
+}
+
 run_test_functions
 stop_tmux_sandbox
 cleanup_test

@@ -1,8 +1,9 @@
 #!/usr/bin/env zsh
-# The theme tests that start tmux servers are stopped halfway here, as the time
-# limit of the runner does. Nothing may be left of them, and until the last of
-# their processes is gone, the directories with their sockets have to stay: tmux
-# falls back to /tmp, the live server, when TMUX_TMPDIR names a missing one.
+# Tests that start tmux servers, those of the themes and of tmux itself, are
+# stopped halfway here, as the time limit of the runner does. Nothing may be left
+# of them, and until the last of their processes is gone, the directories with
+# their sockets have to stay: tmux falls back to /tmp, the live server, when
+# TMUX_TMPDIR names a missing one.
 #
 # Two fences keep the stopped tests away from other servers: the guard that all
 # tests have, and a stand-in for tmux that only accepts sockets of this file.
@@ -13,14 +14,17 @@ export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
-describe "Theme tests clean up when they are stopped"
+describe "Tests with tmux servers clean up when they are stopped"
 
 for tool in tmux fzf jq; do
   command -v "$tool" >/dev/null 2>&1 || skip_file "$tool is not installed"
 done
 
 setup_test
-new_tmux_sandbox
+# The innermost sandbox is that of a suite in the isolation test. If there were no
+# room for it below this one, it would be in /tmp, out of reach for this file.
+nested="/tmux.XXXXXX/1/tmux.XXXXXX/13"
+new_tmux_sandbox ${#nested}
 trap stop_tmux_sandbox EXIT
 
 # The guard names a socket in every command and runs the next tmux in PATH, this
@@ -90,6 +94,17 @@ test_stopped_picker_test_leaves_nothing() {
 # Stopped while a test that it runs has a server of its own.
 test_stopped_isolation_test_leaves_nothing() {
   assert_cleans_up unit/config/theme_isolation_test.zsh "$TMUX_SANDBOX/*/tmux.*/*/tmux.*"
+}
+
+test_stopped_tmux_config_tests_leave_nothing() {
+  assert_cleans_up unit/config/tmux_test.zsh "*"
+  assert_cleans_up functional/tmux_test.zsh "*"
+}
+
+# Stopped when the terminal and the session in it have a server each. The one of the
+# terminal has the socket "client".
+test_stopped_tmux_auto_test_leaves_nothing() {
+  assert_cleans_up unit/scripts/tmux_auto_test.zsh "*/client"
 }
 
 # The process that is still running here is not told to stop.

@@ -16,7 +16,6 @@ fi
 
 setup_test
 sandbox_theme
-unset DEBUG VERBOSE # the runner exports them for its options -d and -v
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly THEMES_JSON="$DOTFILES_DIR/config/themes.json"

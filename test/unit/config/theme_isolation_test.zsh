@@ -54,6 +54,7 @@ new_tmux_sandbox
 cleanup_live() {
   local suite
   owns_tmux_sandbox || return 0
+  trap '' HUP INT TERM # a second signal must not end the programs that are started here
   for suite in "${RUNNING[@]}"; do
     zpty -d "$(id "$suite")"
   done

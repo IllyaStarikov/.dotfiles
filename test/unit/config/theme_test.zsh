@@ -16,8 +16,6 @@ fi
 
 setup_test
 sandbox_theme
-# The switcher reads these. The runner exports the first two for its options -d and -v.
-unset DEBUG VERBOSE THEME_LIGHT THEME_DARK
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly README="$DOTFILES_DIR/src/theme/README.md"

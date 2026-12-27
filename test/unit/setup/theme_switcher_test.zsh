@@ -14,7 +14,6 @@ command -v jq >/dev/null 2>&1 || skip_file "jq is not installed"
 
 setup_test
 sandbox_theme
-unset THEME_LIGHT THEME_DARK
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly STUBS="$TEST_TMP_DIR/stubs"

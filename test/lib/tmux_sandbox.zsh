@@ -21,12 +21,17 @@ zmodload zsh/system
 
 # Create the directory for the sockets. It is private to this shell: subshells
 # and other children never remove it.
+#
+# Usage: new_tmux_sandbox [room]
+# A test that runs tests with sandboxes of their own needs room for their paths:
+# the number of characters between the directory that TMUX_TMPDIR names here and
+# the one that it names for the innermost of them.
 new_tmux_sandbox() {
   # Stay below the directory of the runner, or of the test that runs this one,
   # which look there for servers this shell could not stop because it was killed.
   # The limit leaves room for the rest of a socket path, of 104 bytes at most.
   local parent="${TMUX_TMPDIR:-/tmp}"
-  [[ -d "$parent" ]] && (( ${#parent} <= 70 )) || parent=/tmp
+  [[ -d "$parent" ]] && (( ${#parent} + ${1:-0} <= 70 )) || parent=/tmp
 
   TMUX_SANDBOX="$(mktemp -d "$parent/tmux.XXXXXX")" || exit 1
   TMUX_SANDBOX_OWNER="$sysparams[pid]"
@@ -35,10 +40,13 @@ new_tmux_sandbox() {
   exec {TMUX_SANDBOX_PIPE}<>"$TMUX_SANDBOX/alive"
 
   # A signal ends the shell without running the EXIT trap unless it is trapped.
-  # timeout(1) sends TERM twice; the second one must not end the EXIT trap.
-  trap 'trap "" HUP INT TERM; exit 129' HUP
-  trap 'trap "" HUP INT TERM; exit 130' INT
-  trap 'trap "" HUP INT TERM; exit 143' TERM
+  # timeout(1) sends TERM twice, and only the first one counts. A trap must not
+  # replace itself with `trap ""` for that: when the second signal is handled
+  # inside the first one, zsh 5.9 goes on with a trap that is gone, and crashes.
+  TMUX_SANDBOX_SIGNALS=0
+  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 129' HUP
+  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 130' INT
+  trap '(( TMUX_SANDBOX_SIGNALS++ )) || exit 143' TERM
 }
 
 # True when TMUX_SANDBOX names a directory that new_tmux_sandbox has made. Ask
