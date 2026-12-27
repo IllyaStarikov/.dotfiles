@@ -1,200 +1,67 @@
-# Blink.cmp Configuration
+# Completion with blink.cmp
 
-> **Our specific configuration and customizations for the Blink.cmp completion engine**
+> **The completion menu in insert mode: its keys, its sources, and why it sometimes stays closed**
 
-[Official Documentation](https://github.com/Saghen/blink.cmp)
+The configuration is in
+[`src/neovim/plugins/completion.lua`](../../../src/neovim/plugins/completion.lua). The
+[blink.cmp documentation](https://cmp.saghen.dev/) describes every option.
 
-## Why Blink.cmp?
+## Keys
 
-We chose Blink.cmp over nvim-cmp for:
+| Key               | In insert mode                                                    |
+| ----------------- | ----------------------------------------------------------------- |
+| `<Tab>`           | Accept the selected entry, or go to the next field of the snippet |
+| `<CR>`            | Accept the selected entry, or start a new line                    |
+| `<C-y>`           | Accept the selected entry                                         |
+| `<C-n>`, `<Down>` | Next entry                                                        |
+| `<C-p>`, `<Up>`   | Previous entry                                                    |
+| `<C-e>`           | Close the menu                                                    |
+| `<C-Space>`       | Open the menu, then show or hide the documentation of the entry   |
+| `<C-b>`, `<C-f>`  | Scroll the documentation                                          |
+| `<S-Tab>`         | Previous field of the snippet                                     |
+| `<C-k>`           | Previous choice in the snippet, or show and hide the signature    |
 
-- **Performance** - Sub-millisecond response times with async operations
-- **Simplicity** - Sensible defaults that work out of the box
-- **Modern architecture** - Written for Neovim 0.10+ with latest APIs
+The first entry is selected as soon as the menu opens, so `<Tab>` and `<CR>` take it. In TeX,
+`<CR>` takes a snippet only after you selected it with `<C-n>` or `<C-p>`. Documentation opens by
+itself after 500 ms.
 
-## Our Configuration
+With no menu and no snippet field ahead, `<Tab>` accepts the AI ghost text if there is any, and
+indents otherwise. `<C-k>` starts a digraph where no language server offers signatures.
 
-### Performance Optimizations
+`<C-l>`, `<C-h>` and `<C-j>` belong to LuaSnip; see [Snippets](snippets.md).
 
-```lua
--- Located in: src/neovim/plugins.lua
-{
-  performance = {
-    -- Faster triggering for immediate feedback
-    debounce_ms = 0,
-    -- More aggressive caching
-    cache = true,
-    -- Async processing
-    async_budget = 5,
-  }
-}
-```
+## Sources
 
-### Custom Keybindings
+| Source     | Offers                                                        |
+| ---------- | ------------------------------------------------------------- |
+| `lsp`      | What the language server suggests                             |
+| `path`     | File names                                                    |
+| `snippets` | Snippets, except inside comments and strings                  |
+| `buffer`   | Words from the buffers in visible windows, at most 5          |
+| `minuet`   | AI suggestions from Ollama, or from Claude after `<leader>mc` |
 
-Our setup differs from defaults:
+An entry's place in the menu depends on how well it matches and on the `score_offset` of its source.
 
-| Key         | Our Binding           | Default     | Reason                   |
-| ----------- | --------------------- | ----------- | ------------------------ |
-| `Tab`       | Accept & snippet jump | Accept only | Unified snippet workflow |
-| `<C-y>`     | Confirm selection     | Same        | Vim convention           |
-| `<C-e>`     | Cancel                | Same        | Standard abort           |
-| `<C-Space>` | Manual trigger        | Same        | Force completion         |
+`minuet` is left out in Markdown, in buffers with ghost text (Python, C++ and Lua) and in files
+that usually hold secrets, such as `.env`. Work machines do not have it.
 
-### Source Priorities
+In Markdown the menu waits for 3 characters, so that it does not open on every word. `<C-Space>`
+opens it earlier.
 
-```lua
-sources = {
-  -- Our priority order (differs from default)
-  default = { 'lsp', 'snippets', 'path', 'buffer' },
+To add a source, put its name into `sources.default`, and into `sources.per_filetype.markdown` if
+Markdown should have it too. Then describe it under `sources.providers`.
 
-  -- Custom for specific contexts
-  providers = {
-    lsp = {
-      -- Prefer LSP for code
-      score_offset = 100,
-    },
-    path = {
-      -- Boost paths in strings
-      score_offset = 10,
-      opts = {
-        trailing_slash = true,
-        label_trailing_slash = false,
-      }
-    }
-  }
-}
-```
+## When Something Is Missing
 
-### Integration with LuaSnip
-
-```lua
--- Seamless snippet expansion
-snippets = {
-  expand = function(snippet)
-    require('luasnip').lsp_expand(snippet)
-  end,
-  -- Tab/S-Tab for jumping
-  jump_forward = '<Tab>',
-  jump_backward = '<S-Tab>',
-}
-```
-
-## Unique Features We Enable
-
-### 1. Frecency Boost
-
-```lua
--- Remember and prioritize frequently used completions
-frecency = {
-  db_root = vim.fn.stdpath('data') .. '/blink-frecency',
-  max_entries = 2048,
-}
-```
-
-### 2. Smart Auto-Brackets
-
-```lua
--- Automatically add parentheses for functions
-auto_brackets = {
-  enabled = true,
-  -- Skip for these languages
-  skip_langs = { 'tex', 'markdown' },
-}
-```
-
-### 3. Documentation Window
-
-```lua
-documentation = {
-  auto_show = true,
-  auto_show_delay_ms = 200,
-  window = {
-    border = 'rounded',
-    max_width = 80,
-    max_height = 20,
-  }
-}
-```
-
-## Performance Comparison
-
-In our environment:
-
-| Metric              | Blink.cmp | nvim-cmp | Improvement |
-| ------------------- | --------- | -------- | ----------- |
-| Initial completion  | <1ms      | 15-60ms  | 15-60x      |
-| Filtering 10k items | 2ms       | 20ms     | 10x         |
-| Memory usage        | 20MB      | 35MB     | 43% less    |
-
-## Troubleshooting Our Setup
-
-### Issue: Completions not appearing
-
-```vim
-" Check status
-:Blink
-
-" Verify sources
-:lua print(vim.inspect(require('blink.cmp').get_sources()))
-```
-
-### Issue: Slow in large files
-
-```lua
--- Add to our config
-performance = {
-  max_items = 50,  -- Limit items shown
-  max_fuzzy_matches = 20,  -- Limit fuzzy search
-}
-```
-
-### Issue: Conflicts with other plugins
-
-```lua
--- Disable in specific filetypes
-filetypes = {
-  disable = { 'TelescopePrompt', 'neo-tree' }
-}
-```
-
-## Extending Our Configuration
-
-### Adding Custom Sources
-
-```lua
--- In src/neovim/plugins.lua
-sources = {
-  providers = {
-    -- Add custom source
-    my_source = {
-      module = 'my_completion_source',
-      score_offset = 50,
-    }
-  },
-  default = { 'lsp', 'my_source', 'snippets', 'path', 'buffer' }
-}
-```
-
-### Custom Formatting
-
-```lua
-window = {
-  completion = {
-    format = function(item)
-      -- Custom formatting logic
-      item.label = item.label .. ' ' .. item.source
-      return item
-    end
-  }
-}
-```
-
-## References
-
-- [Official Blink.cmp Documentation](https://cmp.saghen.dev/)
-- [Our full configuration](https://github.com/IllyaStarikov/.dotfiles/blob/main/src/neovim/plugins.lua)
-- [Performance benchmarks](https://github.com/Saghen/blink.cmp#benchmarks)
+- **No menu at all:** `:BlinkCmp status` shows the health report, with the sources in use and
+  whether the compiled matcher is there.
+- **No entries from the language server:** `:checkhealth vim.lsp` lists the running servers and
+  their buffers.
+- **No snippet in a comment or a string:** That is intended, since many triggers are plain words.
+  `<C-l>` still expands one.
+- **No AI entries in Python, C++ or Lua:** Ghost text replaces them. `<leader>mt` turns it off for
+  the buffer and brings them back.
+- **No AI at all:** Minuet pauses while Ollama does not answer, and says so once.
 
 ---
 
