@@ -35,8 +35,15 @@ update-dotfiles --dry-run
 update-dotfiles
 ```
 
-This updates the dotfiles, Homebrew, the global packages of npm, pipx, RubyGems and Cargo, the Rust
-toolchain, and the plugins and language servers of Neovim. It leaves pip packages alone.
+This updates, where they are installed:
+
+- the dotfiles, the plugins of Zsh and Neovim, and Neovim's language servers
+- Homebrew, App Store apps (with `mas`), and on Linux the system packages (with `sudo`)
+- Node (with `fnm`: the default becomes the newest LTS), the Rust toolchain and the Go tools
+- the global packages of npm, Yarn, pnpm, pipx, RubyGems and Cargo
+- the models of Ollama
+
+It leaves pip packages alone.
 
 ### 4. Project Navigation
 

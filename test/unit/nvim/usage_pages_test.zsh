@@ -1,9 +1,11 @@
 #!/usr/bin/env zsh
-# Test: the Neovim commands and the keys of its menus on the pages in doc/usage exist and do what
-# the pages say, and the table of the leader keys says what each mapping does.
+# Test: the Neovim commands on the pages in doc/usage and doc/setup exist, the keys of its menus on
+# the pages in doc/usage do what the pages say, and the table of the leader keys says what each
+# mapping does.
 #
 # This asks the complete configuration, with the installed plugins. The keys on the other pages
 # are compared with the table without them, in unit/config/docs_usage_tools_test.zsh.
+# setup_pages_test.zsh checks the keys in doc/setup.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -16,6 +18,7 @@ USAGE="$DOTFILES_DIR/doc/usage"
 pages=(
   README.md reference.md tools/{README,git,neovim}.md
   workflows/{README,daily,debugging,features,review}.md
+  ../setup/{README,linux,macos,migration,troubleshooting}.md
 )
 
 nvim_full_setup || exit $?
@@ -149,6 +152,14 @@ child.lua([[
     elseif parsed.cmd == "Lazy" and parsed.args[1] then
       if not vim.list_contains(vim.fn.getcompletion("Lazy ", "cmdline"), parsed.args[1]) then
         return "is not a command of Lazy"
+      end
+    elseif parsed.cmd == "TSInstall" then
+      -- "all" is not in this list. Its more than 300 parsers take very long to build.
+      local available = require("nvim-treesitter").get_available()
+      for _, name in ipairs(parsed.args) do
+        if not vim.list_contains(available, name) then
+          return "names no parser"
+        end
       end
     end
   end

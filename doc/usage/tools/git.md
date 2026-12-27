@@ -321,7 +321,7 @@ gh pr checkout 123
 
 # Review PR
 gh pr review 123 --approve
-gh pr review 123 --request-changes
+gh pr review 123 --request-changes --body "message"
 ```
 
 ### Issues

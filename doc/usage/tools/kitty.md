@@ -11,7 +11,7 @@ kitty
 # With a command
 kitty tmux new -s work
 
-# A new OS window of the kitty that is already running
+# One process for all OS windows: start every kitty with this option
 kitty --single-instance
 
 # With the defaults of kitty instead of this configuration

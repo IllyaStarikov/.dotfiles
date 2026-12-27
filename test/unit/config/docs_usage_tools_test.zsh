@@ -10,6 +10,7 @@ DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
 source "$TEST_DIR/lib/tmux_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 setopt extended_glob
 
@@ -18,24 +19,6 @@ SRC="$DOTFILES_DIR/src"
 TAB=$'\t'
 
 # ---- Reading a page ----
-
-# Print one section of a page, with its subsections. Usage: section <page> <title>
-section() {
-  awk -v wanted="$2" '
-    /^```/ { fenced = !fenced }
-    !fenced && /^#+ / {
-      level = index($0, " ") - 1
-      if (substr($0, level + 2) == wanted) { depth = level; next }
-      if (level <= depth) { depth = 0 }
-    }
-    depth
-  ' "$USAGE/$1"
-}
-
-# Print the lines of the fenced blocks in one language, from standard input.
-code_in() {
-  awk -v start='```'"$1" '/^```/ { inside = !inside; wanted = $0 == start; next } inside && wanted'
-}
 
 # Print each command of the shell code in standard input in one line: with its continuation lines
 # and the rest of a text in double quotes, without the lines of a here-document.
@@ -122,20 +105,7 @@ test_code_blocks_end_where_they_should() {
 }
 
 # ---- Links ----
-
-test_relative_links_resolve() {
-  local page target
-  local -i count=0
-  for page in "$USAGE"/*.md "$USAGE"/{tools,workflows}/*.md; do
-    grep -oE '\]\([^)]+\)|href="[^"]+"' "$page" | sed -E 's/^(\]\(|href=")//; s/[)"]$//; s/#.*//' \
-      | while IFS= read -r target; do
-        [[ -z "$target" || "$target" == [a-z]##:* ]] && continue
-        count+=1
-        [[ -e "${page:h}/$target" ]] || fail "${page#$USAGE/} links to $target"
-      done
-  done
-  assert_greater_than $count 30 "the pages should have links"
-}
+# docs_links_test.zsh checks that every link leads to a file.
 
 test_indexes_link_every_page() {
   local page name
@@ -172,26 +142,6 @@ typeset -a PROJECT_TOOLS=(
 # The options of zsh-z, which the shell loads as z
 typeset -a Z_OPTIONS=(--add --help -c -e -h -l -r -t -x -xR)
 
-# Print the names of the commands in a line of shell code.
-commands_in() {
-  local word part
-  local -a parts
-  local -i first=1
-  for word in ${(Z+C+)1}; do
-    # Also those in each $( ) of the word. The text before the first one is not a command.
-    parts=("${(@s:$(:)word}")
-    for part in ${parts[2,-1]}; do
-      commands_in "${part%\)*}"
-    done
-    if [[ "$word" == ('|'|'||'|'&&'|';') ]]; then
-      first=1
-    elif (( first )) && [[ "$word" != [[:alnum:]_]##=* ]]; then
-      print -r -- "$word"
-      first=0
-    fi
-  done
-}
-
 # Print the name of each unknown command. The caller has made a stand-in for each program, so
 # that the shell defines the aliases which need one. What is installed on this machine must not
 # count, neither as a command nor as the reason for an alias: zshenv puts Homebrew and others
@@ -207,12 +157,6 @@ unknown_commands() {
       whence -w -- "$name" >/dev/null || print -r -- "UNKNOWN $name"
     done
   ' shell ${@:|SYSTEM_PROGRAMS} | sed -n 's/^UNKNOWN //p'
-}
-
-test_commands_in_substitutions_are_found() {
-  local -a names
-  names=($(commands_in 'one "$(two -x | three)" && four --a="$(five) $(six $(seven) | eight)"'))
-  assert_equals "$names" "one two three four five six seven eight"
 }
 
 # Otherwise a page is correct on this machine and wrong on the next.
@@ -260,7 +204,7 @@ test_edit_commands_exist() {
   new_sandbox edit_commands
   local SANDBOX_PATH="$STUBS:$SYSTEM_PATH"
   make_stub "$STUBS/nvim" ''
-  local -a commands=(${(f)"$(section README.md "Configuration Files" \
+  local -a commands=(${(f)"$(section "$USAGE/README.md" "Configuration Files" \
     | sed -nE 's/^\| [^`]*`[^`]+` +\| `([^` ]+)[^`]*` +\|$/\1/p')"})
   assert_greater_than $#commands 4 "the page should list commands"
   assert_empty "$(unknown_commands ${(u)commands})"
@@ -305,7 +249,7 @@ test_switching_projects_restores_the_work() {
   done
   sandbox_env git -C "$SANDBOX/other-project" stash -q
 
-  recipe="$(section workflows/daily.md "Between Projects" | code_in bash)"
+  recipe="$(section "$USAGE/workflows/daily.md" "Between Projects" | code_in bash)"
   leave="${recipe%%\# Later*}"
   assert_contains "${recipe#"$leave"}" gstp "the recipe should have a part for later"
   sandbox_zsh -f -c 'export DOTFILES="$HOME/.dotfiles"
@@ -348,11 +292,18 @@ test_gh_commands_exist() {
         [[ "$help[$name]" == *[[:space:]]"${word%%\=*}"[[:space:],\[]* ]] \
           || fail "$name has no option $word"
       done
+      # gh stops at once when such a review comes without a text.
+      if [[ "$name" == "gh pr review" ]] \
+        && (( ${words[(I)(--request-changes|--comment)]} && ! ${words[(I)--body*]} )); then
+        fail "this review needs --body: $line"
+      fi
     done
   assert_greater_than $count 30 "the pages should use gh"
 }
 
-# As the reader types them: ps is an alias of procs, which does not take the options of ps.
+# As the reader types them: ps is an alias of procs, which does not take the options of ps. Only
+# the listing runs, not what the page does with it: these are the real processes of this machine,
+# and the next command could be a kill.
 test_process_lists_run() {
   if ! command -v procs >/dev/null 2>&1; then
     skip "procs is not installed"
@@ -366,6 +317,7 @@ test_process_lists_run() {
     | sed -E 's/ +#.*$//' | grep -E '^(ps|procs)( |$)')"})
   assert_greater_than $#lines 0 "the pages should list processes"
   for line in $lines; do
+    line="${line%%[|;&]*}"
     output="$(sandbox_zsh -ic "$line")"
     assert_empty "$(sandbox_errors)" "$line"
     assert_greater_than ${#${(f)output}} 2 "$line should list processes"
@@ -404,7 +356,7 @@ test_neovim_recovery_keeps_what_cannot_be_downloaded() {
   mkdir -p "$data"/{lazy,undo,scratch,sessions}
   touch "$data"/{lazy/plugin,undo/file,scratch/note,sessions/project}
 
-  recipe="$(section reference.md Recovery | code_in bash \
+  recipe="$(section "$USAGE/reference.md" Recovery | code_in bash \
     | awk '/^$/ { found = 0 } /^# .*Neovim/ { found = 1 } found && !/^#/')"
   assert_contains "$recipe" "nvim" "the recipe should be found"
   # sandbox_zsh runs this with the sandbox as its home directory. A function stands in for
@@ -495,7 +447,7 @@ vim_keys() {
 }
 
 test_quick_reference_keys_do_what_the_page_says() {
-  check_neovim_keys reference.md < <(section reference.md "Neovim Essentials" \
+  check_neovim_keys reference.md < <(section "$USAGE/reference.md" "Neovim Essentials" \
     | sed -nE 's/^`([^`]+)` +(.*)$/\1'"$TAB"'\2/p')
 }
 
@@ -521,7 +473,7 @@ mapped_keys() {
 
 test_neovim_page_keys_do_what_the_page_says() {
   # The keys of the completion menu are other keys outside it.
-  local keys="$(grep -vxFf <(section tools/neovim.md Completion) "$USAGE/tools/neovim.md" \
+  local keys="$(grep -vxFf <(section "$USAGE/tools/neovim.md" Completion) "$USAGE/tools/neovim.md" \
     | key_rows | mapped_keys)"
   # One of each kind: a leader key, one without a leader, four in one piece, and one of a pair
   local key
@@ -530,13 +482,13 @@ test_neovim_page_keys_do_what_the_page_says() {
   done
   check_neovim_keys tools/neovim.md <<<"$keys"
   check_neovim_keys "tools/neovim.md, Telescope" \
-    < <(section tools/neovim.md Telescope | leader_keys)
+    < <(section "$USAGE/tools/neovim.md" Telescope | leader_keys)
   check_neovim_keys "tools/neovim.md, File Explorer" \
-    < <(section tools/neovim.md "File Explorer" | leader_keys)
+    < <(section "$USAGE/tools/neovim.md" "File Explorer" | leader_keys)
   check_neovim_keys "tools/neovim.md, CodeCompanion" \
-    < <(section tools/neovim.md CodeCompanion | leader_keys | sed 's/$/ (AI)/')
+    < <(section "$USAGE/tools/neovim.md" CodeCompanion | leader_keys | sed 's/$/ (AI)/')
   check_neovim_keys "workflows/features.md, AI Assistance" \
-    < <(section workflows/features.md "AI Assistance" | leader_keys | sed 's/$/ (AI)/')
+    < <(section "$USAGE/workflows/features.md" "AI Assistance" | leader_keys | sed 's/$/ (AI)/')
 }
 
 test_keys_in_examples_do_what_the_page_says() {
@@ -557,7 +509,7 @@ test_keys_in_examples_do_what_the_page_says() {
 
 test_neovim_page_names_existing_files() {
   local file
-  local -a files=(${(f)"$(section tools/neovim.md Customization | grep '^|' \
+  local -a files=(${(f)"$(section "$USAGE/tools/neovim.md" Customization | grep '^|' \
     | grep -oE '`[a-z_/.-]+(\.lua|/)`' | tr -d '`')"})
   assert_greater_than $#files 5 "the page should say where the configuration is"
   for file in $files; do
@@ -599,7 +551,7 @@ test_tmux_keys_are_bound() {
     # Keys that follow the prefix, and the keys of the panes section that do not.
     {
       grep -oE 'C-a [^ `]+' "$USAGE/$page" | sed 's/\\|/|/'
-      section "$page" Panes | grep -oE '`C-[^a `][^`]*`' | tr -d '`'
+      section "$USAGE/$page" Panes | grep -oE '`C-[^a `][^`]*`' | tr -d '`'
     } | while IFS= read -r text; do
       table=root
       [[ "$text" == "C-a "* ]] && table=prefix
@@ -647,9 +599,9 @@ test_tmux_page_keys_do_what_the_page_says() {
   start_configured_tmux || return 0
   local title
   for title in {Session,Window,Pane}" Management" "Other Keys"; do
-    check_tmux_keys root < <(section tools/tmux.md "$title" | key_rows | grep -v '^tm')
+    check_tmux_keys root < <(section "$USAGE/tools/tmux.md" "$title" | key_rows | grep -v '^tm')
   done
-  check_tmux_keys copy-mode-vi < <(section tools/tmux.md "Copy Mode" | key_rows)
+  check_tmux_keys copy-mode-vi < <(section "$USAGE/tools/tmux.md" "Copy Mode" | key_rows)
   stop_tmux_sandbox
 }
 
@@ -674,7 +626,7 @@ test_tmux_commands_exist() {
 
 test_tmux_settings_are_those_of_the_config() {
   local shown wrong
-  shown="$(section tools/tmux.md "Key Settings" | code_in conf | grep '^set')"
+  shown="$(section "$USAGE/tools/tmux.md" "Key Settings" | code_in conf | grep '^set')"
   assert_contains "$shown" "mode-keys vi" "the page should show settings"
   wrong="$(grep -vxFf <(sed -E 's/ +#.*$//' "$SRC/tmux.conf") <<<"$shown")"
   assert_empty "$wrong" "tmux.conf has other values"
@@ -690,7 +642,7 @@ test_tmux_aliases_run_what_the_page_says() {
     print -r -- "$name	$aliases[$name]"
   done')
   local -i count=0
-  section tools/tmux.md "Session Management" | key_rows | grep '^tm[a-z]*'"$TAB" \
+  section "$USAGE/tools/tmux.md" "Session Management" | key_rows | grep '^tm[a-z]*'"$TAB" \
     | while IFS=$TAB read -r name runs; do
       count+=1
       assert_equals "\`${aliased[$name]:-}\`" "$runs" "$name"
@@ -718,7 +670,7 @@ test_git_recipes_leave_the_tracked_files_alone() {
     mkdir -p .git/hooks
     ln -sf "$tracked/pre-commit-hook" .git/hooks/pre-commit
     for heading in "Core Configuration" "Configuration Tips"; do
-      recipe="$(section tools/git.md "$heading" | code_in bash)"
+      recipe="$(section "$USAGE/tools/git.md" "$heading" | code_in bash)"
       [[ -n "$recipe" ]] || { echo "no recipe in $heading"; exit 1; }
       output="$($sandboxed "$ZSH_BIN" -f -e -c "$recipe" 2>&1)" || {
         echo "$heading: $output"
@@ -729,7 +681,8 @@ test_git_recipes_leave_the_tracked_files_alone() {
 
   assert_empty "$(diff -r "$SRC/git" "$tracked")" "a recipe changes the tracked files"
   local email
-  email="$(section tools/git.md "Core Configuration" | sed -nE 's/.*user\.email "([^"]+)".*/\1/p')"
+  email="$(section "$USAGE/tools/git.md" "Core Configuration" \
+    | sed -nE 's/.*user\.email "([^"]+)".*/\1/p')"
   assert_not_empty "$email" "the page should show how to set an email address"
   assert_equals "$(cd "$box/project" && $sandboxed git config user.email)" "$email"
 }
@@ -737,13 +690,14 @@ test_git_recipes_leave_the_tracked_files_alone() {
 test_git_settings_are_those_of_the_gitconfig() {
   local key value actual
   local -i count=0
-  section tools/git.md "Core Configuration" | key_rows | while IFS=$TAB read -r key value; do
-    count+=1
-    actual="$(git config -f "$SRC/git/gitconfig" "$key")"
-    assert_not_empty "$actual" "gitconfig should set $key"
-    # A value in backticks is meant literally.
-    [[ "$value" == \`*\` ]] && assert_equals "$actual" "${value//\`/}" "$key"
-  done
+  section "$USAGE/tools/git.md" "Core Configuration" | key_rows \
+    | while IFS=$TAB read -r key value; do
+      count+=1
+      actual="$(git config -f "$SRC/git/gitconfig" "$key")"
+      assert_not_empty "$actual" "gitconfig should set $key"
+      # A value in backticks is meant literally.
+      [[ "$value" == \`*\` ]] && assert_equals "$actual" "${value//\`/}" "$key"
+    done
   assert_greater_than $count 5 "the page should list settings"
 }
 
@@ -756,7 +710,7 @@ kitty_settings() {
 
 test_kitty_settings_are_those_of_the_config() {
   local shown wrong
-  shown="$(section tools/kitty.md Configuration | code_in conf | kitty_settings)"
+  shown="$(section "$USAGE/tools/kitty.md" Configuration | code_in conf | kitty_settings)"
   assert_contains "$shown" "font_size " "the page should show settings"
   wrong="$(grep -vxFf <(kitty_settings <"$SRC/kitty/kitty.conf") <<<"$shown")"
   assert_empty "$wrong" "kitty.conf has other values"
@@ -892,12 +846,12 @@ test_alacritty_shortcuts_do_what_the_page_says() {
   alacritty_keys | while IFS=$TAB read -r key action; do actions[$key]="$action"; done
   assert_equals "${actions[Cmd+Enter]:-}" ToggleFullscreen "the keys should be read"
 
-  local -a titles=(${(f)"$(section tools/alacritty.md "Keyboard Shortcuts" \
+  local -a titles=(${(f)"$(section "$USAGE/tools/alacritty.md" "Keyboard Shortcuts" \
     | sed -n 's/^### //p')"})
   for title in $titles; do
     mode=""
     [[ "$title" == (Search|Vi)* ]] && mode="${title%% *}:"
-    section tools/alacritty.md "$title" | key_rows | while IFS=$TAB read -r cell text; do
+    section "$USAGE/tools/alacritty.md" "$title" | key_rows | while IFS=$TAB read -r cell text; do
       # Cmd+W/Q is two keys, and / is one.
       keys=("${cell##*+}")
       base="${cell%$keys[1]}"
@@ -942,7 +896,8 @@ require_wezterm() {
 
 test_wezterm_settings_are_those_of_the_config() {
   local shown wrong
-  shown="$(section tools/wezterm.md "Key Settings" | code_in lua | sed -E '/^ *--/d; /^$/d')"
+  shown="$(section "$USAGE/tools/wezterm.md" "Key Settings" | code_in lua \
+    | sed -E '/^ *--/d; /^$/d')"
   assert_contains "$shown" "config.font_size = " "the page should show settings"
   wrong="$(grep -vxFf <(sed -E 's/ +--.*$//' "$SRC/wezterm/wezterm.lua") \
     <(sed -E 's/ +--.*$//' <<<"$shown"))"
@@ -1056,7 +1011,7 @@ test_wezterm_commands_exist() {
   local -a words
   local -i count=0
   {
-    section tools/wezterm.md "WezTerm Reference" | code_in bash | grep '^wezterm'
+    section "$USAGE/tools/wezterm.md" "WezTerm Reference" | code_in bash | grep '^wezterm'
     grep -oE '`wezterm [^`]+`' "$USAGE/tools/wezterm.md" | tr -d '`'
   } | while IFS= read -r line; do
     count+=1

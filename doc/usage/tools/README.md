@@ -161,8 +161,8 @@ tmuxconfig    # tmux config
 gitconfig     # Git config
 
 # Reload configurations
-:source %     # In Neovim
-C-a r         # In tmux
+:ReloadConfig    # In Neovim: restarts it
+C-a r            # In tmux
 source ~/.zshrc  # Shell
 ```
 

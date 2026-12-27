@@ -204,7 +204,7 @@ except RequestException as e:
 ### 9. Creating Effective PRs
 
 ```bash
-# Create PR with template
+# Create PR with the title and text of the commits
 gh pr create --fill
 
 # Or with custom details
@@ -382,7 +382,7 @@ gh pr checkout 123
 # Review
 gh pr diff 123
 gh pr review 123 --approve
-gh pr review 123 --request-changes
+gh pr review 123 --request-changes --body "message"
 
 # Comment
 gh pr comment 123 --body "message"
