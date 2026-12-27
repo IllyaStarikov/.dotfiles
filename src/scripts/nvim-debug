@@ -108,9 +108,9 @@ check_environment() {
     echo "${BOLD}=== Work Environment Detection ===${NC}"
     echo
     
-    # Check hostname
-    echo "${BLUE}Hostname:${NC} $(hostname)"
-    echo "${BLUE}Domain:${NC} $(hostname -d 2>/dev/null || echo "none")"
+    # Arch Linux does not install a hostname command
+    echo "${BLUE}Hostname:${NC} $(uname -n)"
+    echo "${BLUE}Domain:${NC} $(hostname -d 2>/dev/null || echo "unknown")"
     echo
     
     # Check for private directory

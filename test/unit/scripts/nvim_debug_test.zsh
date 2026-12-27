@@ -15,12 +15,14 @@ PRIVATE="$WORK/home/.dotfiles/.dotfiles.private"
 mkdir -p "$WORK/home" "$WORK/bin" "$WORK/tmp" "$STATE"
 
 # Run nvim-debug with nothing from the user's environment. $WORK/bin holds the
-# stand-in for nvim; the rest of PATH has no timeout command on macOS.
+# stand-in for nvim; the rest of PATH has no timeout command on macOS, and is
+# NVIM_DEBUG_PATH when that is set.
 # Sets OUT (stdout and stderr) and RC.
 nvim_debug() {
   env -i HOME="$WORK/home" ZDOTDIR="$WORK/home" TMPDIR="$WORK/tmp" \
     XDG_STATE_HOME="$STATE" XDG_CACHE_HOME="$WORK/cache" XDG_DATA_HOME="$WORK/share" \
-    PATH="$WORK/bin:/usr/bin:/bin" "$NVIM_DEBUG" "$@" >"$WORK/out" 2>&1 </dev/null
+    PATH="$WORK/bin:${NVIM_DEBUG_PATH:-/usr/bin:/bin}" \
+    "$NVIM_DEBUG" "$@" >"$WORK/out" 2>&1 </dev/null
   RC=$?
   OUT="$(<$WORK/out)"
 }
@@ -66,6 +68,22 @@ echo some-machine' >"$PRIVATE/bin/check-machine"
   rm -r "$PRIVATE"/*
   nvim_debug --check
   assert_equals "$(grep -c "not found" "$WORK/out")" 4 "Every missing file should be reported"
+}
+
+# Arch Linux does not install a hostname command.
+test_check_names_the_computer_without_a_hostname_command() {
+  local tools="$WORK/no-hostname"
+  mkdir -p "$tools"
+  ln -sf /usr/bin/* /bin/* "$tools/" 2>/dev/null
+  ln -sf "$(whence -p zsh)" "$tools/zsh"
+  rm -f "$tools/hostname"
+
+  local NVIM_DEBUG_PATH="$tools"
+  nvim_debug --check
+  assert_equals "$RC" 0 "$OUT"
+  assert_not_contains "$OUT" "command not found"
+  assert_match "$OUT" "Hostname:[^ ]* $(uname -n)"$'\n'
+  assert_match "$OUT" "Domain:[^ ]* unknown"$'\n'
 }
 
 test_startup_report() {

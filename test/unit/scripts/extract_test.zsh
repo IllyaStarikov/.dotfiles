@@ -102,9 +102,13 @@ round_trip NOTE.TXT.XZ xz NOTE.TXT
 round_trip NOTE.TXT.ZST zstd NOTE.TXT
 
 test_damaged_archives_are_failures() {
-  local dir name
-  for name in bad.tar bad.tar.gz bad.tgz bad.tar.bz2 bad.tar.xz bad.zip bad.gz bad.bz2 bad.xz \
-    BAD.GZ; do
+  local dir name tool
+  for name tool in bad.tar tar bad.tar.gz tar bad.tgz tar bad.tar.bz2 tar bad.tar.xz tar \
+    bad.zip unzip bad.gz gzip bad.bz2 bzip2 bad.xz xz BAD.GZ gzip; do
+    if ! command -v "$tool" >/dev/null; then
+      skip "$name: $tool is not installed"
+      continue
+    fi
     dir="$(fresh_dir)"
     print "this is not an archive" >"$dir/$name"
     extract_in "$dir" "$name"
