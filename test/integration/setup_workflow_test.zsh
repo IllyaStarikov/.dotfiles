@@ -7,7 +7,7 @@ source "${0:A:h:h}/lib/install_sandbox.zsh"
 
 # Everything in HOME except the repository and the logs, one entry per line.
 home_listing() {
-  tree_listing "$SB_HOME" | grep -vE '^(\.dotfiles|\.local/state/dotfiles)/'
+  snapshot_dir "$SB_HOME" | grep -vE "^$SB_HOME/(\.dotfiles|\.local/state/dotfiles)/"
 }
 
 # The links that every mode creates.

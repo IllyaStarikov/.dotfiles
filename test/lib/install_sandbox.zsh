@@ -137,15 +137,6 @@ install_log() {
   cat "$SB_HOME"/.local/state/dotfiles/setup-*.log
 }
 
-# Everything below a directory, with symlink targets, one entry per line.
-tree_listing() {
-  zmodload -F zsh/stat b:zstat
-  local entry
-  for entry in "$1"/**/*(DNon); do
-    print -r -- "${entry#$1/} $(zstat +link "$entry")"
-  done
-}
-
 # Run a command in the sandbox's environment. Sets OUT (both streams), OUT_END (its last
 # lines, for messages) and RC.
 in_sandbox() {

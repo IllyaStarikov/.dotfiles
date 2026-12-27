@@ -72,7 +72,7 @@ test_documented_links_and_backup_directory() {
 
 test_log_directory_and_its_limit_are_as_documented() {
   local text dir limit
-  text="$(section "$README" install.sh | tr '\n' ' ')"
+  text="$(prose_of install.sh)"
   dir="$(print -r -- "$text" | sed -nE 's/.* a log to `~\/([^`]+)\/`.*/\1/p')"
   limit="$(print -r -- "$text" | sed -nE 's/.* keeps the last ([0-9]+).*/\1/p')"
   assert_not_empty "$dir" "the README should name the directory of the logs" || return
@@ -97,7 +97,7 @@ test_log_directory_and_its_limit_are_as_documented() {
 test_modes_on_other_linux_systems_are_as_documented() {
   local documented mode
   local -a working=()
-  documented="$(section "$README" install.sh | tr '\n' ' ' | tr -s ' ' \
+  documented="$(prose_of install.sh \
     | sed -nE 's/.*On other Linux systems only `([^`]+)` works.*/\1/p')"
   assert_not_empty "$documented" "the README should say what works on other systems" || return
   for mode in --full --core --symlinks; do

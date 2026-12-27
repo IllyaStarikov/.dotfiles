@@ -148,13 +148,18 @@ LUA
 string=char *x = \"run the for|\";"
 }
 
-test_enter_in_a_comment_or_string_is_a_newline() {
+# Usage: need_parsers <language>... || return
+need_parsers() {
   local parser
-  for parser in python bash html javascript; do
+  for parser in "$@"; do
     [[ -e "$NVIM_TEST_DATA/site/parser/$parser.so" ]] && continue
     skip "treesitter parser $parser is not installed"
     return 77
   done
+}
+
+test_enter_in_a_comment_or_string_is_a_newline() {
+  need_parsers python bash html javascript || return
 
   local out="$(run <<'LUA'
 child.type_in("a.py", "# run the test")
@@ -198,10 +203,7 @@ LUA
 
 # To the parser, every word of a YAML file is a string.
 test_yaml_values_get_snippets_and_comments_do_not() {
-  if [[ ! -e "$NVIM_TEST_DATA/site/parser/yaml.so" ]]; then
-    skip "treesitter parser yaml is not installed"
-    return 77
-  fi
+  need_parsers yaml || return
 
   local out="$(run <<'LUA'
 child.lua([[
@@ -223,10 +225,7 @@ LUA
 
 # "dev" is a trigger of the docker-compose snippets, and a value that ends many lines.
 test_enter_ends_a_yaml_value_and_tab_expands_a_snippet() {
-  if [[ ! -e "$NVIM_TEST_DATA/site/parser/yaml.so" ]]; then
-    skip "treesitter parser yaml is not installed"
-    return 77
-  fi
+  need_parsers yaml || return
 
   local out="$(run <<'LUA'
 child.lua([[

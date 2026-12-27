@@ -40,12 +40,12 @@ test_verify_setup_accepts_only_links_to_the_checkout() {
 
 test_bootstrap_job_starts_from_a_bare_system() {
   local tool json="$(github_json workflows/e2e.yml)"
-  local -a tools=(zsh git tmux rg nvim starship lazygit gitleaks)
+  local -a tools=(zsh tmux rg nvim starship lazygit gitleaks)
   assert_match "$(jq -r '.jobs.bootstrap.container' "$json")" '^ubuntu:[0-9.]+$'
 
   new_runner
   fake apt-get
-  for tool in "${tools[@]:#git}"; do fake $tool; done
+  for tool in "${tools[@]}"; do fake $tool; done
   run_job e2e bootstrap Linux
   assert_equals "$RC" 0 "$OUT"
   # What bootstrap.sh has to install itself must not be there before, nor the sudo that it and
@@ -55,7 +55,7 @@ test_bootstrap_job_starts_from_a_bare_system() {
 
   # install.sh ends with 0 when a download fails, so the job has to miss each tool itself. The
   # checkout needs git before that.
-  for tool in "${tools[@]:#git}"; do
+  for tool in "${tools[@]}"; do
     fake $tool 'exit 1'
     run_step e2e bootstrap "verify that the installed tools run"
     assert_not_equals "$RC" 0 "$tool does not run"
