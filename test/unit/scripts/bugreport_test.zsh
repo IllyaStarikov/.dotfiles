@@ -374,6 +374,33 @@ test_environment_report_hides_secrets() {
   assert_not_contains "$(<"$COPY/system_info.txt")" "Serial"
 }
 
+# The library exports its color codes. One of them in the report would color
+# everything that a terminal prints after it.
+test_environment_report_has_no_escape_characters() {
+  local -a RUN_WITH=(
+    env -i HOME="$HOME" PATH="$PATH" TERM=dumb SHELL=/bin/sh
+    LESS_TERMCAP_md=$'\e[1;31m' MULTI_LINE=$'first\n\e[1mbold' NEUTRAL_NAME=kept
+  )
+  run_copy escapes '
+      system_profiler() { echo "Model Name: x"; }
+      mkdir -p "$REPORT_DIR/system"
+      collect_system_info
+      cp "$REPORT_DIR/system/environment.txt" "$REPORT_DIR/../"' \
+    collect_system_info > "$SANDBOX/escapes.log" 2>&1
+  local report="$(<"$COPY/environment.txt")"
+  assert_not_contains "$report" $'\e'
+  assert_contains "$report" "NEUTRAL_NAME=kept"
+}
+
+# errexit has to end the script there, before it collects anything.
+test_stops_when_the_library_does_not_load() {
+  local output rc=0
+  output="$(DOTFILES="$SANDBOX/nowhere" "$SCRIPT_PATH" --help 2>&1)" || rc=$?
+  assert_equals "$rc" 1
+  assert_contains "$output" "DOTFILES directory not found"
+  assert_not_contains "$output" "USAGE:"
+}
+
 # symlinks.sh links the script into ~/.local/bin.
 test_runs_through_symlink() {
   local output rc=0

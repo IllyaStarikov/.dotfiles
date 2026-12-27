@@ -462,8 +462,10 @@ collect_system_info() {
         # its lines on their own would print the inside of a private key.
         # The first two patterns look at the name only; PAT has to be a whole
         # word, because PATH is not a secret.
+        # The library exports its color codes, and printed in a terminal an
+        # escape character would color the lines after it: leave these out.
         env -0 | while IFS= read -r -d '' entry; do
-            print -r -- "${entry//$'\n'/\\n}"
+            [[ "$entry" == *$'\e'* ]] || print -r -- "${entry//$'\n'/\\n}"
         done | sort | grep -v -iE \
             -e '^[^=]*(PASS|DSN|DATABASE_URL)' -e '^([^=]*_)?PAT=' \
             -e "TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|COOKIE|AUTH|ANTIGRAVITY|INVOKER|STREAMZ|CLOUDSDK|GOOGLE_|P4MERGE|P4CONFIG|X20_|SSH_AUTH" \

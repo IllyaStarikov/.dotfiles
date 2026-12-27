@@ -163,17 +163,82 @@ test_rejects_unknown_option() {
   (( FAILED > before )) || pass
 }
 
-# --copy must hand the censored text to the clipboard, never the raw one.
+# Run censor-env --copy with a PATH that holds only what the script needs and a fake
+# version of each clipboard tool named. A fake keeps its input in <tool>.in and its
+# arguments in <tool>.args. Sets BIN, OUT, ERR and RC.
+# Usage: copy_with "<tool> ..." [NAME=value ...]
+copy_with() {
+  local tool
+  BIN="$(mktemp -d "$TEST_TMP_DIR/censor_bin.XXXXXX")"
+  for tool in bash env sed sort; do ln -s "$commands[$tool]" "$BIN/$tool"; done
+  for tool in ${=1}; do
+    print -r -- "#!$commands[bash]
+      printf '%s\n' \"\$*\" > '$BIN/$tool.args'
+      echo 'noise from $tool'
+      while IFS= read -r line; do printf '%s\n' \"\$line\"; done > '$BIN/$tool.in'
+    " > "$BIN/$tool"
+    chmod +x "$BIN/$tool"
+  done
+  shift
+  RC=0
+  OUT="$(env -i PATH="$BIN" A_KEY=hunter2 "$@" "$CENSOR_ENV" --copy 2> "$BIN/stderr")" || RC=$?
+  ERR="$(<"$BIN/stderr")"
+}
+
+# --copy must hand the censored text to the clipboard, never the raw one, and to one
+# tool only: the same one that tmux's copy-command picks.
 test_copy_is_censored() {
-  test_case "censor-env --copy copies the censored text"
-  local before=$FAILED bin="$TEST_TMP_DIR/censor_bin"
+  test_case "censor-env --copy gives the censored text to the clipboard tool of the system"
+  local before=$FAILED all="pbcopy wl-copy xclip xsel"
+  local wayland=WAYLAND_DISPLAY=wayland-0 x11=DISPLAY=:0
+  local -a used
+  # Usage: check_copy <tool that has to be used> <its arguments> <copy_with argument ...>
+  check_copy() {
+    local expected="$1" arguments="$2"
+    shift 2
+    copy_with "$@"
+    assert_success "$RC" "censor-env --copy should succeed with $expected: $ERR" || return
+    used=("$BIN"/*.in(N:t:r))
+    assert_equals "$used" "$expected" "It should copy with $expected only" || return
+    assert_equals "$(<"$BIN/$expected.args")" "$arguments"
+    assert_contains "$(<"$BIN/$expected.in")" "A_KEY=<REDACTED>"
+    assert_equals "$(<"$BIN/$expected.in")" "$OUT" "It should copy what it prints"
+    assert_not_contains "$OUT" "hunter2"
+    assert_contains "$ERR" "Copied to clipboard"
+  }
+  check_copy pbcopy "" "$all" $wayland $x11
+  check_copy wl-copy "" "${all#pbcopy }" $wayland $x11
+  check_copy xclip "-i -selection clipboard" "wl-copy xclip xsel" $x11
+  check_copy xclip "-i -selection clipboard" "xclip xsel" $wayland $x11
+  check_copy xsel "-i -b" "wl-copy xsel" $x11
+  unfunction check_copy
+  (( FAILED > before )) || pass
+}
+
+test_copy_without_a_clipboard_fails() {
+  test_case "censor-env --copy fails when there is no clipboard to copy to"
+  local before=$FAILED tools
+  # Without a display, as over SSH, the tools of Linux cannot copy anything.
+  for tools in "" "wl-copy xclip xsel"; do
+    copy_with "$tools"
+    assert_equals "$RC" 1 "It should exit with 1 with these tools: '$tools'"
+    assert_equals "$ERR" "censor-env: no clipboard tool found, nothing was copied"
+    assert_contains "$OUT" "A_KEY=<REDACTED>" "It should still print the environment"
+    assert_empty "$(print -l "$BIN"/*.in(N))" "It should not start a tool"
+  done
+  (( FAILED > before )) || pass
+}
+
+test_copy_reports_a_tool_that_fails() {
+  test_case "censor-env --copy fails when the clipboard tool fails"
+  local before=$FAILED bin="$TEST_TMP_DIR/censor_failing" rc=0 err
   mkdir -p "$bin"
-  print -r -- $'#!/bin/sh\ncat > "$0.out"' > "$bin/pbcopy"
+  print -r -- $'#!/bin/sh\necho "no pasteboard" >&2\nexit 3' > "$bin/pbcopy"
   chmod +x "$bin/pbcopy"
-  env -i PATH="$bin:/usr/bin:/bin" A_KEY=hunter2 "$CENSOR_ENV" --copy > /dev/null 2>&1
-  local copied="$(<"$bin/pbcopy.out")"
-  assert_contains "$copied" "A_KEY=<REDACTED>"
-  assert_not_contains "$copied" "hunter2"
+  err="$(env -i PATH="$bin:/usr/bin:/bin" "$CENSOR_ENV" --copy 2>&1 > /dev/null)" || rc=$?
+  assert_failure "$rc"
+  assert_contains "$err" "no pasteboard"
+  assert_not_contains "$err" "Copied"
   (( FAILED > before )) || pass
 }
 
@@ -193,6 +258,8 @@ test_suite "censor-env script" \
   test_censors_personal_data \
   test_keeps_readable_values \
   test_rejects_unknown_option \
-  test_copy_is_censored
+  test_copy_is_censored \
+  test_copy_without_a_clipboard_fails \
+  test_copy_reports_a_tool_that_fails
 
 run_tests
