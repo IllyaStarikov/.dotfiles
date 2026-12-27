@@ -35,21 +35,6 @@ copy_repo() {
   cp -R "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$REPLY/"
 }
 
-# One line for each entry below a directory: links with their target, files with
-# a checksum.
-snapshot_dir() {
-  local entry
-  for entry in "$1"/**/*(DN); do
-    if [[ -L "$entry" ]]; then
-      print -r -- "$entry -> $(readlink "$entry")"
-    elif [[ -f "$entry" ]]; then
-      print -r -- "$entry $(cksum <"$entry")"
-    else
-      print -r -- "$entry"
-    fi
-  done
-}
-
 # Start a test in an empty private HOME.
 fresh_home() {
   export HOME="$TEST_TMP_DIR/symlinks/$1"

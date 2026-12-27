@@ -57,20 +57,6 @@ run_uninstall() {
   zsh -f "$repo/src/setup/uninstall.sh" "$@" 2>&1 </dev/null
 }
 
-# One line for each entry under HOME: links with their target, files with a checksum.
-snapshot_home() {
-  local entry
-  for entry in "$HOME"/**/*(DN); do
-    if [[ -L "$entry" ]]; then
-      print -r -- "$entry -> $(readlink "$entry")"
-    elif [[ -f "$entry" ]]; then
-      print -r -- "$entry $(cksum <"$entry")"
-    else
-      print -r -- "$entry"
-    fi
-  done
-}
-
 # Every link under HOME that points into a repo copy.
 repo_links() {
   local entry
@@ -116,10 +102,10 @@ test_unknown_option_changes_nothing() {
   new_home
   run_symlinks >/dev/null
   local before output
-  before=$(snapshot_home)
+  before=$(snapshot_dir "$HOME")
   output=$(run_uninstall "$REPO" --no-such-option)
   assert_failure $?
-  assert_equals "$(snapshot_home)" "$before"
+  assert_equals "$(snapshot_dir "$HOME")" "$before"
 }
 
 # =============================================================================
@@ -131,13 +117,13 @@ test_dry_run_changes_nothing() {
   write_file "$HOME/.zshrc" "original"
   run_symlinks >/dev/null
   local before output
-  before=$(snapshot_home)
+  before=$(snapshot_dir "$HOME")
   output=$(run_uninstall "$REPO" --dry-run --restore)
   assert_success $?
   assert_contains "$output" "Would remove: $HOME/.zshrc"
   assert_contains "$output" "Would remove: $HOME/.config/nvim"
   assert_contains "$output" "Would restore: $HOME/.zshrc"
-  assert_equals "$(snapshot_home)" "$before" "a dry run changed HOME"
+  assert_equals "$(snapshot_dir "$HOME")" "$before" "a dry run changed HOME"
 }
 
 test_removes_only_links_into_the_repo() {
@@ -411,7 +397,7 @@ test_generated_files_are_named_and_kept() {
   new_home
   write_generated_files
   local file output before
-  before=$(snapshot_home)
+  before=$(snapshot_dir "$HOME")
   output=$(run_uninstall "$REPO")
   assert_success $?
   assert_contains "$output" "Left in place"
@@ -419,7 +405,7 @@ test_generated_files_are_named_and_kept() {
     assert_contains "${output#*Left in place}" "$file"
   done
   assert_contains "$output" "--purge"
-  assert_equals "$(snapshot_home)" "$before"
+  assert_equals "$(snapshot_dir "$HOME")" "$before"
 }
 
 test_nothing_is_said_when_nothing_was_generated() {
@@ -437,7 +423,7 @@ test_many_setup_logs_take_one_line() {
   assert_contains "$output" "$HOME/.dotfiles-setup-*.log (2 files)"
   assert_not_contains "$output" "20260101"
   output=$(run_uninstall "$REPO" --purge)
-  assert_empty "$(snapshot_home)"
+  assert_empty "$(snapshot_dir "$HOME")"
 }
 
 test_purge_deletes_only_generated_files() {
@@ -449,11 +435,11 @@ test_purge_deletes_only_generated_files() {
   local file output before
   for file in "$kept[@]"; do write_file "$file" "mine"; done
 
-  before=$(snapshot_home)
+  before=$(snapshot_dir "$HOME")
   output=$(run_uninstall "$REPO" --purge --dry-run)
   assert_success $?
   for file in "$GENERATED[@]"; do assert_contains "$output" "Would delete: $file"; done
-  assert_equals "$(snapshot_home)" "$before" "a dry run changed HOME"
+  assert_equals "$(snapshot_dir "$HOME")" "$before" "a dry run changed HOME"
 
   output=$(run_uninstall "$REPO" --purge)
   assert_success $?
@@ -603,13 +589,13 @@ test_full_dry_run_reports_and_keeps_everything() {
   new_pushed_repo full
   print change >"$REPLY/untracked-file"
   local before output
-  before=$(snapshot_home)
+  before=$(snapshot_dir "$HOME")
   output=$(run_uninstall "$REPLY" --full --dry-run)
   assert_success $?
   assert_contains "$output" "untracked-file"
   assert_contains "$output" "Would remove directory: $REPLY"
   assert_file_exists "$REPLY/untracked-file"
-  assert_equals "$(snapshot_home)" "$before"
+  assert_equals "$(snapshot_dir "$HOME")" "$before"
 }
 
 test_full_removes_only_the_repo() {

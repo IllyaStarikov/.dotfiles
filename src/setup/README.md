@@ -63,7 +63,7 @@ Zinit and its plugins, and the dotfiles repo itself.
 The repo is pulled before the Neovim plugins are synced. With local edits in it, only a fast-forward
 is tried. Local commits that cannot be rebased stay as they were, and an unfinished rebase is left
 alone. New files that need a link are listed, not linked. A step that fails does not stop the later
-ones, but the exit status is then 1.
+ones, but the exit status is then 1. On Linux it needs no `sudo` as root.
 
 **Options:**
 
