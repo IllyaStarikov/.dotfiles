@@ -18,8 +18,10 @@
 # OPTIONS:
 #   -a, --all                Remove trailing spaces, convert tabs, normalize quotes, format, sort, ensure newline
 #   -t, --trailing-whitespace Remove trailing whitespace only
+#                            (without flags, Markdown keeps it: two blanks are a line break)
 #   -T, --tabs-to-spaces     Convert tabs to spaces only
 #   -q, --smart-quotes       Normalize smart quotes to ASCII only
+#                            (without flags, only plain text files get this)
 #   -f, --formatters         Run language formatters only (default)
 #   -s, --sorted            Run keep-sorted on marked sections
 #   -N, --newline           Ensure exactly one trailing newline at EOF
@@ -32,6 +34,10 @@
 # CONFIG:
 #   Uses ~/.dotfiles/config/fixy.json for formatter priorities
 #
+# EXIT STATUS:
+#   0 if every file was processed or skipped, 1 if a file is missing or could not
+#   be formatted. A file without an installed formatter counts as processed.
+#
 # EXAMPLES:
 #   fixy src/*.py          # Format all Python files
 #   fixy --all README.md   # Clean and format markdown
@@ -39,10 +45,10 @@
 #   fixy -s config.yaml    # Sort marked sections with keep-sorted
 
 # Source common library for cross-platform support
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${0:A:h}"
 # Captured at file scope: inside a zsh function $0 is the FUNCTION name
 # (FUNCTION_ARGZERO), so usage() would print "Usage: usage" otherwise.
-readonly SCRIPT_NAME="$(basename "$0")"
+readonly SCRIPT_NAME="${0:t}"
 source "${SCRIPT_DIR}/common.sh"
 
 # Strict mode
@@ -60,12 +66,16 @@ VERBOSE=false
 DRY_RUN=false
 PARALLEL=false
 FORCE_TYPE=""  # Override file type detection
-# Default to number of CPU cores, fallback to 8
-MAX_JOBS=$(cpu_cores 2>/dev/null || echo 8)
+MAX_JOBS=""    # Set by default_max_jobs unless --parallel names a number
 FILES=()
+MISSING=0      # Number of named files that do not exist
 DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 CONFIG_FILE="$DOTFILES/config/fixy.json"
 KEEP_SORTED_BIN="${HOME}/go/bin/keep-sorted"
+
+# The config file as one flat table, filled by load_config. The keys look like
+# "extensions:py:formatters". A list is stored as words separated by spaces.
+typeset -A CONFIG
 
 # Output helper that suppresses output in parallel mode
 # Args: $@ - Arguments to print
@@ -75,112 +85,204 @@ print_if_not_parallel() {
   fi
 }
 
+# Print the result of a step that was announced with "echo -n".
+# Args: $1 - Exit status of the step
+# Returns: That status
+finish_step() {
+  if [[ "${PARALLEL}" != true ]]; then
+    if (( $1 == 0 )); then
+      print_color green "✓"
+    else
+      print_color red "✗"
+    fi
+  fi
+  return "$1"
+}
+
+# Run a filter over a file and write the result back if it differs.
+# The content is copied into the existing file, not moved over it, so the mode,
+# the owner and any links survive, and a clean file keeps its mtime.
+# Args: $1 - File path, $2... - Command that reads stdin and writes stdout
+rewrite_file() {
+  local file="${1:?Error: file required}"
+  shift
+
+  local tmpfile rc=0
+  tmpfile=$(mktemp) || return 1
+  "$@" < "$file" > "$tmpfile" || rc=$?
+  if (( rc == 0 )) && ! cmp -s "$tmpfile" "$file"; then
+    cat "$tmpfile" > "$file" || rc=$?
+  fi
+  rm -f "$tmpfile"
+  return $rc
+}
+
+# Work out how a file is treated: --type decides, then a well-known file name,
+# then the extension, then the shebang of a shell script.
+# Args: $1 - File path
+# Sets: REPLY - A key of "extensions" in the config, or the unsupported extension
+# Returns: 1 if the file type is not supported
+resolve_type() {
+  local file="$1" name="${1:t}" line=""
+  local shebang='^#![[:space:]]*/([^[:space:]]*/)?(env +(-S +)?)?(sh|bash|zsh)([[:space:]]|$)'
+
+  if [[ -n "${FORCE_TYPE}" ]]; then
+    REPLY=$(map_type_to_extension "${FORCE_TYPE}")
+    is_extension_allowed "$REPLY"
+    return
+  fi
+
+  if [[ "$name" == (Makefile|makefile|CMakeLists.txt) ]] && is_extension_allowed "$name"; then
+    REPLY="$name"
+    return 0
+  fi
+
+  REPLY="${name:e}"
+  if is_extension_allowed "$REPLY"; then
+    return 0
+  fi
+
+  IFS= read -r line < "$file" || true
+  if [[ "$line" =~ $shebang ]] && is_extension_allowed "${match[4]}"; then
+    REPLY="${match[4]}"
+    return 0
+  fi
+  return 1
+}
+
+# True for delimited data, where a tab or a trailing blank can be a field.
+is_delimited_data() {
+  [[ "$1" == (csv|tsv) ]]
+}
+
+# True for prose, where ASCII quotes can replace smart quotes safely. In code
+# or structured data the same change can end a string early. Markdown is not in
+# the list because its curly quotes are usually typed on purpose.
+is_prose() {
+  [[ "$1" == (txt|text) ]]
+}
+
+# True for Markdown, where two blanks at the end of a line are a line break.
+is_markdown() {
+  [[ "$1" == (md|mdx|markdown) ]]
+}
+
 # Check if a file is binary (not text)
+# A NUL byte near the start is the test that git uses. file(1) is no help here:
+# it calls JSON "JSON data" and a one-byte file "binary".
 # Args: $1 - File path to check
 # Returns: 0 if binary, 1 if text
 is_binary_file() {
   local file="${1:?Error: file required}"
-  if command -v file &>/dev/null; then
-    file "$file" | grep -q "binary\|data"
-  else
-    # Fallback: check for null bytes (common in binary files)
-    # Use perl for portable null byte detection (grep -P is not portable)
-    # perl must exit NONZERO for clean text (the old `exit 0 if /\x00/` fell
-    # through to implicit success at EOF, classifying every file as binary)
-    head -c 8000 "$file" 2>/dev/null | perl -0777 -ne 'exit(/\x00/ ? 0 : 1)' || head -c 8000 "$file" | LC_ALL=C grep -q '[^[:print:][:space:]]'
-  fi
+  head -c 8000 "$file" 2>/dev/null | perl -0777 -ne '$nul = /\x00/; END { exit($nul ? 0 : 1) }'
+}
+
+# Strip blanks at the end of every line. A carriage return counts as one.
+strip_trailing_whitespace() {
+  rewrite_file "$1" perl -pe 's/[^\S\n]+$//'
+}
+
+# Replace smart quotes with ASCII quotes. This matches the UTF-8 bytes, so text
+# in another encoding passes through unchanged.
+replace_smart_quotes() {
+  rewrite_file "$1" perl -pe 's/\xe2\x80[\x98\x99]/\x27/g; s/\xe2\x80[\x9c\x9d]/"/g'
 }
 
 # Remove trailing whitespace from file
-# Args: $1 - File path to process
-# Uses platform-appropriate sed command
+# Args: $1 - File path to process, $2 - Extension
 remove_trailing_whitespace() {
   local file="${1:?Error: file required}"
+  local ext="${2:-}"
+
+  if is_delimited_data "$ext"; then
+    print_if_not_parallel print_color yellow "  → Keeping trailing whitespace (delimited data)"
+    return 0
+  fi
 
   if [[ "${DRY_RUN}" = true ]]; then
-    [[ "${PARALLEL}" != true ]] && print_color blue "[DRY RUN] Would remove trailing whitespace from: $file"
+    print_if_not_parallel print_color blue \
+      "[DRY RUN] Would remove trailing whitespace from: $file"
   else
-    [[ "${PARALLEL}" != true ]] && echo -n "  → Removing trailing whitespace... "
-    platform_command \
-      "sed -i '' 's/[[:space:]]*$//' '${file}'" \
-      "sed -i 's/[[:space:]]*$//' '${file}'"
-    [[ "${PARALLEL}" != true ]] && print_color green "✓"
+    print_if_not_parallel echo -n "  → Removing trailing whitespace... "
+    local rc=0
+    strip_trailing_whitespace "$file" || rc=$?
+    finish_step $rc
   fi
 }
 
 # Convert tabs to spaces using language-appropriate width
-# Args: $1 - File path to process
+# Args: $1 - File path to process, $2 - Extension
 # Python: 4 spaces, Others: 2 spaces (Google style)
 convert_tabs_to_spaces() {
   local file="${1:?Error: file required}"
+  local ext="${2:-}"
   local tab_width=2
 
-  # NEVER expand tabs in tab-required formats: make recipes break outright
-  # ("missing separator") and Go is tab-indented by definition.
-  local base="${file:t}"
-  if [[ "$base" == (Makefile|makefile|GNUmakefile) ]] || [[ "$file" =~ \.(mk|make|go)$ ]]; then
-    [[ "${PARALLEL}" != true ]] && print_color yellow "  → Skipping tab conversion (tab-indented format)"
+  # NEVER expand tabs where they carry meaning: make recipes break outright
+  # ("missing separator"), Go is tab-indented by definition, a tab separates
+  # the fields of a table, and a shell <<- heredoc ends only at a tab-indented
+  # delimiter (shfmt converts the rest of the script's indentation).
+  if [[ "${file:t}" == (Makefile|makefile|GNUmakefile) ]] \
+    || [[ "$ext" == (mk|make|makefile|go|sh|bash|zsh) ]] || is_delimited_data "$ext"; then
+    print_if_not_parallel print_color yellow "  → Skipping tab conversion (tabs are significant)"
     return 0
   fi
 
-  # Python uses 4 spaces per Google style guide
-  if [[ -n "${FORCE_TYPE}" ]]; then
-    local ext=$(map_type_to_extension "${FORCE_TYPE}")
-    if [[ "$ext" =~ ^(py|pyw|pyi)$ ]]; then
-      tab_width=4
+  # A language formatter converts indentation and leaves string literals alone,
+  # so only an explicit --tabs expands every tab in those files.
+  if [[ "${DO_TABS}" != true ]]; then
+    local formatters="${CONFIG[extensions:${ext}:formatters]:-}"
+    if [[ -n "$formatters" && "$formatters" != "text-formatter" ]]; then
+      return 0
     fi
-  elif [[ "$file" =~ \.(py|pyw|pyi)$ ]]; then
+  fi
+
+  # Python uses 4 spaces per Google style guide
+  if [[ "$ext" == (py|pyw|pyi) ]]; then
     tab_width=4
   fi
 
   if [[ "${DRY_RUN}" = true ]]; then
-    [[ "${PARALLEL}" != true ]] && print_color blue "[DRY RUN] Would convert tabs to ${tab_width} spaces in: $file"
+    print_if_not_parallel print_color blue \
+      "[DRY RUN] Would convert tabs to ${tab_width} spaces in: $file"
   else
-    [[ "${PARALLEL}" != true ]] && echo -n "  → Converting tabs to ${tab_width} spaces... "
-    expand -t "${tab_width}" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
-    [[ "${PARALLEL}" != true ]] && print_color green "✓"
+    print_if_not_parallel echo -n "  → Converting tabs to ${tab_width} spaces... "
+    local rc=0
+    rewrite_file "$file" expand -t "${tab_width}" || rc=$?
+    finish_step $rc
   fi
 }
 
 # Ensure file ends with exactly one newline
-# Args: $1 - File path to process
-# Removes all trailing newlines and adds exactly one
+# Args: $1 - File path to process, $2 - Extension
+# Removes trailing blank lines and adds exactly one newline
 ensure_trailing_newline() {
   local file="${1:?Error: file required}"
+  local ext="${2:-}"
 
   if [[ "${DRY_RUN}" = true ]]; then
-    [[ "${PARALLEL}" != true ]] && print_color blue "[DRY RUN] Would ensure single trailing newline in: $file"
+    print_if_not_parallel print_color blue \
+      "[DRY RUN] Would ensure single trailing newline in: $file"
   else
-    [[ "${PARALLEL}" != true ]] && echo -n "  → Ensuring single trailing newline... "
-    # First, check if file is empty
+    print_if_not_parallel echo -n "  → Ensuring single trailing newline... "
     if [[ ! -s "$file" ]]; then
-      [[ "${PARALLEL}" != true ]] && print_color yellow "empty file, skipping"
+      print_if_not_parallel print_color yellow "empty file, skipping"
       return 0
     fi
-    
-    # Use a temporary file to ensure atomic operation
-    local tmpfile="${file}.tmp.$$"
-    
-    # Remove all trailing newlines, then add exactly one
-    # This portable approach:
-    # 1. Uses perl to remove ALL trailing blank lines
-    # 2. Adds exactly one newline at the end
-    if command -v perl >/dev/null 2>&1; then
-      # This perl command removes all trailing newlines and whitespace-only lines at the end
-      perl -0777 -pe 's/\s*\z/\n/' "$file" > "$tmpfile" && mv "$tmpfile" "$file"
-    else
-      # Fallback using sed and awk
-      # First remove all trailing blank lines, then ensure one newline
-      sed -e :a -e '/^\s*$/{ $d; N; ba; }' "$file" | awk 'NR > 1 { print prev } { prev = $0 } END { print prev }' > "$tmpfile" && \
-      echo >> "$tmpfile" && mv "$tmpfile" "$file"
-    fi
-    
-    [[ "${PARALLEL}" != true ]] && print_color green "✓"
+
+    # In delimited data the blanks before the last newline are empty fields.
+    local script='s/\s*\z/\n/'
+    is_delimited_data "$ext" && script='s/\n*\z/\n/'
+
+    local rc=0
+    rewrite_file "$file" perl -0777 -pe "$script" || rc=$?
+    finish_step $rc
   fi
 }
 
 # Run keep-sorted on file to sort marked sections
 # Args: $1 - File path to process
+# Returns: 1 if keep-sorted is missing or refuses the file
 run_keep_sorted() {
   local file="${1:?Error: file required}"
   
@@ -200,17 +302,17 @@ run_keep_sorted() {
     fi
   else
     echo -n "  → Running keep-sorted... "
-    # Create a backup in case something goes wrong
-    local temp_file="${file}.keep-sorted-tmp"
-    cp "$file" "$temp_file"
-    
-    # Run keep-sorted
+    # Keep a copy in case something goes wrong
+    local backup
+    backup=$(mktemp) || return 1
+    cat "$file" > "$backup"
+
     if "${KEEP_SORTED_BIN}" "$file" 2>/dev/null; then
-      rm -f "$temp_file"
+      rm -f "$backup"
       print_color green "✓"
     else
-      # Restore backup if keep-sorted failed
-      mv "$temp_file" "$file"
+      cmp -s "$backup" "$file" || cat "$backup" > "$file"
+      rm -f "$backup"
       print_color yellow "skipped (no sortable sections)"
       return 1
     fi
@@ -218,142 +320,108 @@ run_keep_sorted() {
 }
 
 # Normalize smart quotes to regular quotes
+# Args: $1 - File path to process
 normalize_quotes() {
   local file="${1:?Error: file required}"
 
   if [[ "${DRY_RUN}" = true ]]; then
-    print_color blue "[DRY RUN] Would normalize smart quotes in: $file"
+    print_if_not_parallel print_color blue "[DRY RUN] Would normalize smart quotes in: $file"
   else
-    echo -n "  → Normalizing smart quotes... "
-    # Use perl for reliable cross-platform Unicode handling
-    perl -i -pe 's/\x{2018}/\x27/g; s/\x{2019}/\x27/g; s/\x{201C}/"/g; s/\x{201D}/"/g' "$file" 2>/dev/null || true
-    print_color green "✓"
+    print_if_not_parallel echo -n "  → Normalizing smart quotes... "
+    local rc=0
+    replace_smart_quotes "$file" || rc=$?
+    finish_step $rc
   fi
 }
 
-# Load configuration from JSON file
-load_config() {
-  if [[ ! -f "${CONFIG_FILE}" ]]; then
-    if [[ "${VERBOSE}" = true ]]; then
-      print_color yellow "Config file not found: ${CONFIG_FILE}"
-      print_color yellow "Using built-in defaults"
-    fi
+# Print the fields of the config as lines: a key, then its value.
+print_config_fields() {
+  if has_command jq; then
+    jq -r '
+      def flat: if type == "array" then join(" ") else tostring end | gsub("\n"; " ");
+      (("extensions", "formatters") as $kind
+        | .[$kind] // {} | to_entries[] | .key as $name
+        | .value | to_entries[]
+        | "\($kind):\($name):\(.key)", (.value | flat)),
+      "ignore", (.ignore // [] | flat),
+      "extensions", (.extensions // {} | keys_unsorted | flat)
+    ' < "${CONFIG_FILE}"
+  elif has_command python3; then
+    # -I keeps python from importing a json.py in the working directory
+    python3 -I -c '
+import json
+import sys
+
+
+def show(key, value):
+    print(key)
+    print((" ".join(value) if isinstance(value, (list, dict)) else str(value)).replace("\n", " "))
+
+
+config = json.load(sys.stdin.buffer)
+for kind in ("extensions", "formatters"):
+    for name, entry in config.get(kind, {}).items():
+        for field, value in entry.items():
+            show(f"{kind}:{name}:{field}", value)
+show("ignore", config.get("ignore", []))
+show("extensions", config.get("extensions", {}))
+' < "${CONFIG_FILE}"
+  else
+    echo "neither jq nor python3 is installed" >&2
     return 1
   fi
-  return 0
 }
 
-# Get formatters for an extension from config
-get_formatters_from_config() {
-  local ext="${1}"
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-import sys
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        ext_config = config.get('extensions', {}).get('${ext}', {})
-        if ext_config:
-            formatters = ext_config.get('formatters', [])
-            print(' '.join(formatters))
-except:
-    pass
-" 2>/dev/null || echo ""
-  else
-    echo ""
+# Read the config file into CONFIG. One process reads all of it, because
+# starting one for each value would take longer than the formatting.
+# Returns: 1, with a message, if the config cannot be read
+load_config() {
+  local fields
+  local -a lines
+
+  if [[ ! -r "${CONFIG_FILE}" ]]; then
+    print_color red "Config file not found: ${CONFIG_FILE}" >&2
+    return 1
   fi
+  if ! fields=$(print_config_fields); then
+    print_color red "Cannot read the config: ${CONFIG_FILE}" >&2
+    return 1
+  fi
+  # Without extensions the last line is empty, which leaves a key without a value.
+  lines=("${(@f)fields}")
+  if (( ${#lines} % 2 )); then
+    print_color red "The config defines no extensions: ${CONFIG_FILE}" >&2
+    return 1
+  fi
+  CONFIG=("${lines[@]}")
 }
 
-# Get formatter command from config
-get_formatter_command() {
-  local formatter="${1}"
-  local file="${2}"
-  # Shell-quote the path before it is substituted into the command string:
-  # the result is eval'd, so an unquoted path with spaces silently splits
-  # into multiple args (formatter no-ops, fixy still prints ✓).
-  local qfile="${(q)file}"
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-import sys
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        fmt = config.get('formatters', {}).get('${formatter}', {})
-        if fmt:
-            cmd = fmt.get('command', '')
-            args = fmt.get('format_args', '')
-            if cmd and args:
-                args = args.replace('{file}', '${qfile}')
-                if cmd == 'internal':
-                    print(args)
-                else:
-                    print(f'{cmd} {args}')
-except:
-    pass
-" 2>/dev/null || echo ""
-  else
-    echo ""
-  fi
-}
+# Build the argument list that runs a formatter on a file.
+# The template in the config is split like a shell command line, but nothing
+# evaluates it, and the path goes in last as a single argument. A file name can
+# therefore hold any character.
+# Args: $1 - Formatter name, $2 - File path
+# Sets: reply - The command and its arguments; "internal" for the built-in text
+#       formatter; empty when the config does not define the formatter
+build_formatter_command() {
+  local formatter="$1" file="$2"
+  local command="${CONFIG[formatters:${formatter}:command]:-}"
+  local template="${CONFIG[formatters:${formatter}:format_args]:-}"
+  local word
+  reply=()
 
-# Get additional formatters for an extension
-get_additional_formatters() {
-  local ext="${1}"
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        ext_config = config.get('extensions', {}).get('${ext}', {})
-        if ext_config:
-            additional = ext_config.get('additional', [])
-            print(' '.join(additional))
-except:
-    pass
-" 2>/dev/null || echo ""
-  else
-    echo ""
+  if [[ -z "$command" || "$command" == internal ]]; then
+    reply=(${command})
+    return 0
   fi
-}
+  [[ -n "$template" ]] || return 0
 
-# Get language name for extension
-get_language_name() {
-  local ext="${1}"
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        ext_config = config.get('extensions', {}).get('${ext}', {})
-        print(ext_config.get('language', ''))
-except:
-    pass
-" 2>/dev/null || echo ""
-  else
-    echo ""
-  fi
-}
-
-# Get list of allowed extensions from config or fallback
-get_allowed_extensions() {
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        extensions = list(config.get('extensions', {}).keys())
-        print(' '.join(sorted(extensions)))
-except:
-    pass
-" 2>/dev/null || echo "py pyw pyi c h cpp cc cxx hpp hxx sh bash zsh lua js jsx ts tsx json yaml yml html css scss md txt text log csv"
-  else
-    echo "py pyw pyi c h cpp cc cxx hpp hxx sh bash zsh lua js jsx ts tsx json yaml yml html css scss md txt text log csv"
-  fi
+  # Split the whole line: at its start, {file} would be read as a brace group.
+  for word in "${(@Q)${(z):-$command $template}}"; do
+    word="${word//\{dotfiles\}/${DOTFILES}}"
+    [[ "$word" == "~/"* ]] && word="${HOME}/${word#\~/}"
+    reply+=("${word//\{file\}/${file}}")
+  done
 }
 
 # Map a type name to an extension
@@ -403,452 +471,262 @@ map_type_to_extension() {
   esac
 }
 
-# Get list of supported languages (types) from config
-# Returns human-readable list of supported types with descriptions
+# Print the supported languages with their extensions, one per line
 get_supported_types() {
-  if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-    python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        extensions = config.get('extensions', {})
-        
-        # Create mapping of language to extensions
-        lang_to_exts = {}
-        for ext, info in extensions.items():
-            lang = info.get('language', ext.upper())
-            if lang not in lang_to_exts:
-                lang_to_exts[lang] = []
-            lang_to_exts[lang].append(ext)
-        
-        # Sort and format output
-        for lang in sorted(lang_to_exts.keys()):
-            exts = ', '.join(sorted(lang_to_exts[lang])[:5])  # Show first 5 extensions
-            if len(lang_to_exts[lang]) > 5:
-                exts += ', ...'
-            print(f'  {lang.lower():<15} # {lang} files ({exts})')
-except Exception as e:
-    print(f'Error loading config: {e}')
-"
-  else
-    # Fallback type list
-    cat << 'EOF'
-  python          # Python files (py, pyw, pyi)
-  c               # C files (c, h)
-  cpp             # C++ files (cpp, cc, cxx, hpp, hxx)
-  shell,sh        # Shell scripts (sh, bash, zsh)
-  lua             # Lua files (lua)
-  javascript,js   # JavaScript files (js, jsx)
-  typescript,ts   # TypeScript files (ts, tsx)
-  json            # JSON files (json)
-  yaml            # YAML files (yaml, yml)
-  html            # HTML files (html)
-  css             # CSS files (css, scss, sass, less)
-  markdown,md     # Markdown files (md, mdx)
-  rust,rs         # Rust files (rs)
-  go              # Go files (go)
-  text,txt        # Text files (txt, text, log, csv, tsv)
-  xml             # XML files (xml, svg)
-  sql             # SQL files (sql)
-  ruby,rb         # Ruby files (rb, rake, gemspec)
-  toml            # TOML files (toml)
-  perl,pl         # Perl files (pl, pm)
-  assembly,asm    # Assembly files (asm, s, S)
-  makefile,mk     # Makefiles (mk, makefile, Makefile)
-EOF
-  fi
+  local LC_ALL=C ext language more
+  local -a exts
+  local -A by_language
+
+  for ext in ${(o)=CONFIG[extensions]:-}; do
+    language="${CONFIG[extensions:${ext}:language]:-${ext:u}}"
+    by_language[$language]+="$ext "
+  done
+  for language in ${(ko)by_language}; do
+    exts=(${=by_language[$language]})
+    more=""
+    (( ${#exts} > 5 )) && more=", ..."
+    printf '  %-15s # %s files (%s)\n' "${language:l}" "$language" "${(j:, :)exts[1,5]}$more"
+  done
 }
 
-# Check if extension is allowed
+# Check if the config has an entry for an extension
 is_extension_allowed() {
-  local ext="${1}"
-  local allowed
-  allowed=$(get_allowed_extensions)
+  local -a allowed=(${=CONFIG[extensions]:-})
+  (( ${allowed[(Ie)$1]} ))
+}
 
-  # Split on spaces for zsh compatibility
-  for allowed_ext in ${=allowed}; do
-    if [[ "$ext" = "$allowed_ext" ]]; then
-      return 0
-    fi
-  done
-  return 1
+# Run an external formatter and keep what it writes to stderr.
+# Args: $@ - Command and arguments
+# Sets: REPLY - The formatter's error output
+# Returns: The formatter's exit status. 127 also comes from a pyenv shim whose
+#          tool is missing in the active Python version.
+run_formatter() {
+  local rc=0
+  { REPLY=$("$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
+  return $rc
 }
 
 # Run formatter with priority queue
+# Args: $1 - File path, $2 - Extension
+# Returns: 1 if a formatter failed and no other one could replace it,
+#          2 if no configured formatter is installed
 run_formatter_with_priority() {
   local file="${1:?Error: file required}"
-  local ext
-  
-  # Use forced type if specified, otherwise extract from filename
-  if [[ -n "${FORCE_TYPE}" ]]; then
-    ext=$(map_type_to_extension "${FORCE_TYPE}")
-  else
-    ext="${file##*.}"
-  fi
-  
-  local formatted=false
-  
-  # Get formatters for this extension
-  local formatters
-  formatters=$(get_formatters_from_config "$ext")
-  
-  if [[ -z "$formatters" ]]; then
-    return 1
-  fi
-  
+  local ext="$2"
+  local formatter rc
+  local status_code=2
+  local -a reply errors
+  local REPLY
+
   # Try formatters in priority order
-  for formatter in ${=formatters}; do
-    # Check if formatter is available
-    local check_cmd=""
-    if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-      check_cmd=$(python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        fmt = config.get('formatters', {}).get('${formatter}', {})
-        cmd = fmt.get('command', '')
-        if cmd == 'internal':
-            print('internal')
-        elif cmd:
-            print(cmd)
-except:
-    pass
-" 2>/dev/null)
-    fi
-    
-    if [[ "$check_cmd" = "internal" ]]; then
+  for formatter in ${=CONFIG[extensions:${ext}:formatters]:-}; do
+    build_formatter_command "$formatter" "$file"
+    (( ${#reply} )) || continue
+
+    if [[ "${reply[1]}" = "internal" ]]; then
       # Internal formatter (text files)
+      format_text "$file" "$ext" "Running text formatter"
+      return
+    elif has_command "${reply[1]}"; then
       if [[ "${DRY_RUN}" = true ]]; then
-        print_color blue "[DRY RUN] Would run internal text formatter on: $file"
-      else
-        echo -n "  → Running text formatter... "
-        # Remove trailing whitespace
-        platform_command \
-          "sed -i '' 's/[[:space:]]*$//' '${file}'" \
-          "sed -i 's/[[:space:]]*$//' '${file}'"
-        # Normalize smart quotes
-        perl -i -pe 's/\x{2018}/\x27/g; s/\x{2019}/\x27/g; s/\x{201C}/"/g; s/\x{201D}/"/g' "$file" 2>/dev/null || true
-        print_color green "✓"
-      fi
-      formatted=true
-      break
-    elif [[ -n "$check_cmd" ]] && has_command "$check_cmd"; then
-      # External formatter
-      local format_cmd
-      format_cmd=$(get_formatter_command "$formatter" "$file")
-      
-      if [[ -n "$format_cmd" ]]; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run $formatter on: $file"
-          if [[ "${VERBOSE}" = true ]]; then
-            echo "    Command: $format_cmd"
-          fi
-        else
-          echo -n "  → Running $formatter... "
-          if [[ "$formatter" = "ruff" ]]; then
-            # Special handling for ruff (run check first)
-            ruff check --fix --line-length 100 "$file" 2>/dev/null || true
-          fi
-          # No `|| true` here: a failing formatter (e.g. a broken pyenv shim
-          # that passes has_command but exits 127) must NOT be reported as ✓ —
-          # fall through to the next formatter in the priority queue instead.
-          if ! eval "$format_cmd" 2>/dev/null; then
-            print_color yellow "✗ ($formatter failed, trying next)"
-            continue
-          fi
-          print_color green "✓"
+        print_color blue "[DRY RUN] Would run $formatter on: $file"
+        if [[ "${VERBOSE}" = true ]]; then
+          echo "    Command: ${(@q-)reply}"
         fi
-        formatted=true
+        return 0
+      fi
+
+      echo -n "  → Running $formatter... "
+      if [[ "$formatter" = "ruff" ]]; then
+        sort_imports_with_ruff "$file"
+      fi
+      rc=0
+      run_formatter "${reply[@]}" || rc=$?
+      if (( rc == 0 )); then
+        print_color green "✓"
+        status_code=0
         break
+      elif (( rc == 127 )); then
+        print_color yellow "✗ ($formatter is not installed, trying next)"
+      else
+        print_color yellow "✗ ($formatter failed, trying next)"
+        status_code=1
+        errors+=("$formatter failed on $file" ${REPLY:+"$REPLY"})
       fi
     elif [[ "${VERBOSE}" = true ]]; then
       print_color yellow "    $formatter not available"
     fi
   done
 
-  # Clear variables from main loop to prevent leakage
-  unset check_cmd format_cmd
+  # An error is noise when a later formatter did the job.
+  if (( ${#errors} )) && { (( status_code )) || [[ "${VERBOSE}" = true ]]; }; then
+    print -rlu2 -- "${errors[@]}"
+  fi
+  if (( status_code )); then
+    return $status_code
+  fi
 
   # Run additional formatters if configured
-  local additional
-  additional=$(get_additional_formatters "$ext")
-  if [[ -n "$additional" ]] && [[ "$formatted" = true ]]; then
-    for formatter in ${=additional}; do
-      local check_cmd=""
-      if [[ -f "${CONFIG_FILE}" ]] && has_command python3; then
-        check_cmd=$(python3 -c "
-import json
-try:
-    with open('${CONFIG_FILE}') as f:
-        config = json.load(f)
-        fmt = config.get('formatters', {}).get('${formatter}', {})
-        print(fmt.get('command', ''))
-except:
-    pass
-" 2>/dev/null)
+  for formatter in ${=CONFIG[extensions:${ext}:additional]:-}; do
+    build_formatter_command "$formatter" "$file"
+    if (( ${#reply} )) && has_command "${reply[1]}"; then
+      echo -n "  → Running $formatter (additional)... "
+      rc=0
+      run_formatter "${reply[@]}" || rc=$?
+      if (( rc == 0 )); then
+        print_color green "✓"
+      elif (( rc == 127 )); then
+        print_color yellow "✗ ($formatter is not installed)"
+      else
+        print_color yellow "✗ ($formatter failed)"
+        print -rlu2 -- "$formatter failed on $file" ${REPLY:+"$REPLY"}
+        status_code=1
       fi
-
-      if [[ -n "$check_cmd" ]] && has_command "$check_cmd"; then
-        local format_cmd
-        format_cmd=$(get_formatter_command "$formatter" "$file")
-        if [[ -n "$format_cmd" ]]; then
-          if [[ "${DRY_RUN}" = false ]]; then
-            echo -n "  → Running $formatter (additional)... "
-            eval "$format_cmd" 2>/dev/null || true
-            print_color green "✓"
-          fi
-        fi
-      fi
-    done
-  fi
-  
-  if [[ "$formatted" = true ]]; then
-    return 0
-  fi
-  return 1
+    fi
+  done
+  return $status_code
 }
 
-# Fallback formatters for when config is not available
-format_fallback() {
-  local file="${1:?Error: file required}"
-  local ext
-  
-  # Use forced type if specified, otherwise extract from filename
-  if [[ -n "${FORCE_TYPE}" ]]; then
-    ext=$(map_type_to_extension "${FORCE_TYPE}")
-  else
-    ext="${file##*.}"
+# Sort imports, which `ruff format` leaves alone. Only the import rules are
+# selected: the default rules would also delete imports that are not used yet.
+sort_imports_with_ruff() {
+  ruff check --select I --fix --line-length 100 "$1" 2>/dev/null || true
+}
+
+# Built-in formatter for text files
+# Args: $1 - File path, $2 - Extension, $3 - Label to print
+format_text() {
+  local file="$1" ext="$2" label="$3"
+
+  if [[ "${DRY_RUN}" = true ]]; then
+    print_color blue "[DRY RUN] Would run internal text formatter on: $file"
+    return 0
   fi
-  
-  case "${ext}" in
-    py|pyw|pyi)
-      # Python fallback
-      if has_command ruff; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run ruff (fallback) on: $file"
-        else
-          echo -n "  → Running ruff (fallback)... "
-          ruff check --fix --line-length 100 "$file" 2>/dev/null || true
-          ruff format --line-length 100 "$file" 2>/dev/null || true
-          print_color green "✓"
-        fi
-        return 0
-      elif has_command black; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run black (fallback) on: $file"
-        else
-          echo -n "  → Running black (fallback)... "
-          black -q --line-length 100 --skip-string-normalization "$file"
-          print_color green "✓"
-        fi
-        return 0
-      fi
-      ;;
-    c|h|cpp|cc|cxx|hpp|hxx)
-      # C/C++ fallback
-      if has_command clang-format; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run clang-format (fallback) on: $file"
-        else
-          echo -n "  → Running clang-format (fallback)... "
-          clang-format -i -style='{BasedOnStyle: Google, IndentWidth: 2, ColumnLimit: 100}' "$file"
-          print_color green "✓"
-        fi
-        return 0
-      fi
-      ;;
-    sh|bash|zsh)
-      # Shell fallback
-      if has_command shfmt; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run shfmt (fallback) on: $file"
-        else
-          echo -n "  → Running shfmt (fallback)... "
-          shfmt -i 2 -bn -ci -w "$file"
-          print_color green "✓"
-        fi
-        return 0
-      fi
-      ;;
-    lua)
-      # Lua fallback
-      if has_command stylua; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run stylua (fallback) on: $file"
-        else
-          echo -n "  → Running stylua (fallback)... "
-          stylua --config-path "$DOTFILES/src/language/stylua.toml" "$file"
-          print_color green "✓"
-        fi
-        return 0
-      fi
-      ;;
-    js|jsx|ts|tsx|json|yaml|yml|html|css|scss|md)
-      # Web fallback
-      local cmd=""
-      if has_command prettierd; then
-        cmd="prettierd"
-      elif has_command prettier; then
-        cmd="prettier"
-      fi
-      
-      if [[ -n "$cmd" ]]; then
-        if [[ "${DRY_RUN}" = true ]]; then
-          print_color blue "[DRY RUN] Would run $cmd (fallback) on: $file"
-        else
-          echo -n "  → Running $cmd (fallback)... "
-          $cmd --write --tab-width 2 --print-width 80 --single-quote --trailing-comma none --arrow-parens avoid "$file" 2>/dev/null
-          print_color green "✓"
-        fi
-        return 0
-      fi
-      ;;
-    txt|text|log|csv)
-      # Text fallback
-      if [[ "${DRY_RUN}" = true ]]; then
-        print_color blue "[DRY RUN] Would format text file (fallback): $file"
-      else
-        echo -n "  → Formatting text file (fallback)... "
-        platform_command \
-          "sed -i '' 's/[[:space:]]*$//' '${file}'" \
-          "sed -i 's/[[:space:]]*$//' '${file}'"
-        perl -i -pe 's/\x{2018}/\x27/g; s/\x{2019}/\x27/g; s/\x{201C}/"/g; s/\x{201D}/"/g' "$file" 2>/dev/null || true
-        print_color green "✓"
-      fi
-      return 0
-      ;;
-  esac
-  
-  return 1
+
+  echo -n "  → ${label}... "
+  local rc=0
+  if ! is_delimited_data "$ext"; then
+    strip_trailing_whitespace "$file" || rc=$?
+  fi
+  if is_prose "$ext"; then
+    replace_smart_quotes "$file" || rc=$?
+  fi
+  if (( rc == 0 )); then
+    print_color green "✓"
+  else
+    print_color red "✗"
+  fi
+  return $rc
 }
 
 # Apply formatters based on file type
+# Args: $1 - File path, $2 - Extension
+# Returns: 1 if the file could not be formatted. A missing formatter is no failure.
 apply_formatters() {
   local file="${1:?Error: file required}"
-  local ext
-  
-  # Use forced type if specified, otherwise extract from filename
-  if [[ -n "${FORCE_TYPE}" ]]; then
-    ext=$(map_type_to_extension "${FORCE_TYPE}")
-  else
-    ext="${file##*.}"
-  fi
-  
-  local basename="$(basename "$file")"
+  local ext="$2"
+  local language="${CONFIG[extensions:${ext}:language]:-}"
+  local formatters="${CONFIG[extensions:${ext}:formatters]:-}"
+  local rc=0
 
-  # Extension should already be validated by process_file
-  # This is just a safety check
-  if ! is_extension_allowed "$ext"; then
-    return
-  fi
-  
-  # Get language name from config
-  local language
-  language=$(get_language_name "$ext")
-  
   if [[ -n "$language" ]]; then
     print_color blue "  ℹ Detected: ${language} (.${ext})"
   else
     print_color blue "  ℹ Detected: .${ext}"
   fi
-  
-  # Try config-based formatting first
-  if ! run_formatter_with_priority "$file"; then
-    # Fallback to built-in formatters if config fails
-    if [[ "${VERBOSE}" = true ]]; then
-      print_color yellow "  ⚠ Config-based formatting unavailable, trying fallback"
-    fi
-    if ! format_fallback "$file"; then
-      print_color yellow "  ⚠ No formatter available for .${ext}"
-      local formatters
-      formatters=$(get_formatters_from_config "$ext")
-      if [[ -n "$formatters" ]]; then
-        echo "    Install one of: $formatters"
-      fi
-    fi
+
+  run_formatter_with_priority "$file" "$ext" || rc=$?
+  (( rc == 2 )) || return $rc
+
+  print_color yellow "  ⚠ No formatter available for .${ext}"
+  if [[ -n "$formatters" ]]; then
+    echo "    Install one of: $formatters"
   fi
 }
 
 # Process a single file
+# Args: $1 - File path
+# Returns: 1 if a step failed, 2 if the file was skipped
 process_file() {
-  local file="${1:?Error: file required}"
-  local ext
-  
-  # Use forced type if specified, otherwise extract from filename
-  if [[ -n "${FORCE_TYPE}" ]]; then
-    # Map the type name to an extension
-    ext=$(map_type_to_extension "${FORCE_TYPE}")
-  else
-    ext="${file##*.}"
-  fi
-  
-  local basename="$(basename "$file")"
+  local name="${1:?Error: file required}"
+  # Work on the file behind a symlink: several formatters replace the path they
+  # are given, which would turn the link into a regular file. An absolute path
+  # also cannot be mistaken for an option.
+  local file="${name:A}"
+  local ext REPLY rc=0
 
   if [[ ! -f "$file" ]]; then
-    print_color red "File not found: $file"
+    print_color red "File not found: $name" >&2
+    return 1
+  fi
+  if [[ ! -r "$file" ]]; then
+    print_color red "Cannot read: $name" >&2
     return 1
   fi
 
   # Skip binary files early
   if is_binary_file "$file"; then
     if [[ "${VERBOSE}" = true ]] && [[ "${PARALLEL}" != true ]]; then
-      print_color yellow "Skipping binary file: $file"
+      print_color yellow "Skipping binary file: $name"
     fi
     return 2  # Return 2 for skipped files
   fi
 
-  # Check if extension is allowed BEFORE any processing
-  if ! is_extension_allowed "$ext"; then
-    # Check shebang for shell scripts without extension
-    if [[ -x "$file" ]] && [[ -z "$ext" || "$ext" = "$basename" ]] && head -n1 "$file" 2>/dev/null | grep -q "^#!/.*sh"; then
-      # Shell script with shebang - allow processing
-      ext="sh"
-    else
-      if [[ "${VERBOSE}" = true ]] && [[ "${PARALLEL}" != true ]]; then
-        print_color yellow "Skipping unsupported file type: $file (.${ext})"
-      fi
-      return 2  # Return 2 for skipped files
+  # Check if the type is supported BEFORE any processing
+  if ! resolve_type "$file"; then
+    if [[ "${VERBOSE}" = true ]] && [[ "${PARALLEL}" != true ]]; then
+      print_color yellow "Skipping unsupported file type: $name (.${REPLY})"
     fi
+    return 2  # Return 2 for skipped files
   fi
+  ext="$REPLY"
 
   # Only show individual file headers in non-parallel mode
   if [[ "${PARALLEL}" != true ]]; then
     echo
-    print_color blue "━━━ Processing: $file ━━━"
+    print_color blue "━━━ Processing: $name ━━━"
   fi
 
-  # Apply operations only to allowed files
-  if [[ "${DO_TRAILING}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    remove_trailing_whitespace "$file"
+  # Apply operations only to allowed files. A failed step does not stop the others.
+  if [[ "${DO_TRAILING}" == true ]] || { [[ "${DO_ALL}" = true ]] && ! is_markdown "$ext"; }; then
+    remove_trailing_whitespace "$file" "$ext" || rc=1
   fi
 
   if [[ "${DO_TABS}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    convert_tabs_to_spaces "$file"
+    convert_tabs_to_spaces "$file" "$ext" || rc=1
   fi
 
-  if [[ "${DO_QUOTES}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    normalize_quotes "$file"
+  if [[ "${DO_QUOTES}" == true ]] || { [[ "${DO_ALL}" = true ]] && is_prose "$ext"; }; then
+    normalize_quotes "$file" || rc=1
   fi
 
   if [[ "${DO_FORMATTERS}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    apply_formatters "$file"
+    apply_formatters "$file" "$ext" || rc=1
   fi
-  
+
   if [[ "${DO_SORTED}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    run_keep_sorted "$file"
+    # Optional: its status does not tell a missing tool from a real problem.
+    run_keep_sorted "$file" || true
   fi
 
   if [[ "${DO_NEWLINE}" == true ]] || [[ "${DO_ALL}" = true ]]; then
-    ensure_trailing_newline "$file"
+    ensure_trailing_newline "$file" "$ext" || rc=1
   fi
-  
-  return 0  # Return 0 for successfully processed files
+
+  return $rc
+}
+
+# Set MAX_JOBS to the number of CPU cores unless the command line chose one
+default_max_jobs() {
+  if [[ -z "${MAX_JOBS}" ]]; then
+    MAX_JOBS=$(cpu_cores 2>/dev/null || echo 8)
+  fi
 }
 
 # Show usage
 usage() {
+  default_max_jobs
+  load_config || true
   cat << EOF
 Usage: $SCRIPT_NAME [OPTIONS] [FILES...]
 
@@ -858,9 +736,9 @@ Reads formatter configuration from: ${CONFIG_FILE}
 OPTIONS:
   -h, --help          Show this help
   -a, --all           Apply all operations (default)
-  -t, --trailing      Remove trailing whitespace
+  -t, --trailing      Remove trailing whitespace (by default not in Markdown)
   -T, --tabs          Convert tabs to spaces
-  -q, --quotes        Normalize smart quotes
+  -q, --quotes        Normalize smart quotes (by default only in plain text files)
   -f, --formatters    Apply language formatters
   -s, --sorted        Apply keep-sorted to marked sections
   -N, --newline       Ensure exactly one trailing newline at EOF
@@ -878,10 +756,15 @@ CONFIGURATION:
   - Config file: ~/.dotfiles/config/fixy.json
 
 SUPPORTED EXTENSIONS:
-$(get_allowed_extensions | tr ' ' '\n' | sort | column -c 80)
+$(echo "${CONFIG[extensions]:-}" | tr ' ' '\n' | sort | column -c 80)
 
 SUPPORTED TYPES (for --type option):
 $(get_supported_types)
+
+A directory stands for the files in it that git does not ignore. Files that match
+the "ignore" list in the config are formatted only when named themselves.
+
+The exit status is 1 if a named file is missing or a file could not be formatted.
 
 EXAMPLES:
   fixy                           # Format all tracked files
@@ -893,6 +776,16 @@ EXAMPLES:
   fixy -v *.py                   # Verbose output
 
 EOF
+}
+
+# Exit with an error if an option that takes a value has none.
+# Args: $@ - The option and what follows it on the command line
+require_argument() {
+  if [[ -z "${2:-}" ]]; then
+    print_color red "Error: $1 requires an argument" >&2
+    echo "Run '$SCRIPT_NAME --help' for usage" >&2
+    exit 1
+  fi
 }
 
 # Parse arguments
@@ -949,15 +842,12 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -c|--config)
+      require_argument "$@"
       CONFIG_FILE="$2"
       shift 2
       ;;
     --type)
-      if [[ -z "${2:-}" ]]; then
-        print_color red "Error: --type requires an argument"
-        usage
-        exit 1
-      fi
+      require_argument "$@"
       FORCE_TYPE="$2"
       shift 2
       ;;
@@ -981,14 +871,53 @@ if [[ "${DO_TRAILING}" == false ]] && [[ "${DO_TABS}" = false ]] && \
 fi
 
 # Load configuration
-load_config
+load_config || exit 1
+
+# Nothing here reads stdin. Closing it off keeps a formatter that does from
+# waiting for input that never comes.
+exec </dev/null
+
+# Print the formattable files of a git listing, separated by NUL bytes.
+# Leaves out submodules and deleted files, symlinks (their target is listed
+# under its own name, or lies outside the repository) and the config's ignore
+# list, whose globs match the end of the path.
+# Args: $1 - Directory prefix for the names, $2... - Arguments to git
+list_git_files() {
+  local prefix="$1" file glob
+  shift
+  local -a ignored
+  local -aU files
+  ignored=(${=CONFIG[ignore]:-})
+
+  for file in "${(@0)$(git "$@")}"; do
+    file="${prefix}${file}"
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    for glob in "${ignored[@]}"; do
+      [[ "${file:A}" == */${~glob} ]] && continue 2
+    done
+    files+=("$file")
+  done
+  (( ${#files} == 0 )) || printf '%s\0' "${files[@]}"
+}
+
+# Print the files to format in a directory, separated by NUL bytes.
+# Args: $1 - Directory
+list_directory_files() {
+  local dir="${1%/}"
+  if [[ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]; then
+    list_git_files "${dir}/" -C "$1" ls-files -z --cached --others --exclude-standard
+  else
+    find "$1" -type d \( -name .git -o -name node_modules -o -name .venv -o -name __pycache__ \) \
+      -prune -o -type f -print0
+  fi
+}
 
 # If no files specified, use git tracked files
 if [[ ${#FILES[@]} -eq 0 ]]; then
   if git rev-parse --git-dir > /dev/null 2>&1; then
     print_color blue "No files specified, formatting all tracked files..."
-    # Use zsh array assignment instead of bash-only mapfile
-    FILES=("${(@f)$(git ls-files)}")
+    FILES=("${(@0)$(list_git_files "" ls-files -z)}")
+    FILES=("${(@)FILES:#}")
   else
     print_color red "No files specified and not in a git repository"
     exit 1
@@ -1014,9 +943,34 @@ process_file_parallel() {
   echo "$rc" > "$result_file"
 }
 
+# Print the totals of a run
+# Args: $1 - Suffix for the title, $2 - Processed, $3 - Skipped, $4 - Failed
+# Returns: 1 if a file failed or is missing
+print_summary() {
+  local suffix="$1" processed="$2" skipped="$3" failed="$4"
+  local verb="Processed" rc=0
+  (( failed == 0 && MISSING == 0 )) || rc=1
+
+  echo
+  print_color blue "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [[ "${DRY_RUN}" = true ]]; then
+    print_color blue "📋 DRY RUN COMPLETE${suffix}"
+    verb="Would process"
+  elif (( rc )); then
+    print_color red "❌ FORMATTING INCOMPLETE${suffix}"
+  else
+    print_color green "✅ FORMATTING COMPLETE${suffix}"
+  fi
+  echo "   ${verb}: ${processed} files"
+  (( skipped == 0 )) || echo "   Skipped: ${skipped} files"
+  (( failed == 0 )) || print_color red "   Failed: ${failed} files"
+  (( MISSING == 0 )) || print_color red "   Not found: ${MISSING} files"
+  return $rc
+}
+
 # Process files in parallel
 # Args: Array of files to process
-# Returns: Summary of processed/skipped/failed
+# Returns: 1 if a file failed or is missing
 process_files_parallel() {
   local tmpdir
   tmpdir=$(mktemp -d) || {
@@ -1030,6 +984,7 @@ process_files_parallel() {
   local job_count=0
   local file_index=0
   local total_files=$#
+  default_max_jobs
   
   # Arrays to track results
   local processed=0
@@ -1085,21 +1040,7 @@ process_files_parallel() {
   # Clean up temp directory
   rm -rf "$tmpdir"
   
-  # Display summary
-  echo
-  print_color blue "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  if [[ "${DRY_RUN}" = true ]]; then
-    print_color blue "📋 DRY RUN COMPLETE (PARALLEL)"
-  else
-    print_color green "✅ FORMATTING COMPLETE (PARALLEL)"
-  fi
-  echo "   Processed: ${processed} files"
-  if [[ $skipped -gt 0 ]]; then
-    echo "   Skipped: ${skipped} files"
-  fi
-  if [[ $failed -gt 0 ]]; then
-    print_color red "   Failed: ${failed} files"
-  fi
+  print_summary " (PARALLEL)" $processed $skipped $failed
 }
 
 # Main execution
@@ -1111,9 +1052,13 @@ main() {
     if [[ -e "$file" ]]; then
       if [[ -d "$file" ]]; then
         # Add all files from directory
+        local count=${#all_files}
         while IFS= read -r -d '' f; do
           all_files+=("$f")
-        done < <(find "$file" -type f -print0)
+        done < <(list_directory_files "$file")
+        if (( ${#all_files} == count )); then
+          print_color yellow "No files to format in $file (empty, or ignored by git)"
+        fi
       else
         # Add single file
         all_files+=("$file")
@@ -1129,7 +1074,8 @@ main() {
       done
       
       if [[ "${found}" = false ]]; then
-        print_color yellow "No files match: $file"
+        print_color yellow "No files match: $file" >&2
+        MISSING=$((MISSING + 1))
       fi
     fi
   done
@@ -1137,7 +1083,8 @@ main() {
   # Check if we have any files to process
   if [[ ${#all_files[@]} -eq 0 ]]; then
     print_color yellow "No files to process"
-    return 0
+    (( MISSING == 0 ))
+    return
   fi
   
   # Process files either in parallel or sequentially
@@ -1163,26 +1110,7 @@ main() {
       fi
     done
     
-    # Summary for sequential processing
-    echo
-    print_color blue "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    
-    if [[ "${DRY_RUN}" = true ]]; then
-      print_color blue "📋 DRY RUN COMPLETE"
-      echo "   Would process: ${processed} files"
-    else
-      print_color green "✅ FORMATTING COMPLETE"
-      echo "   Processed: ${processed} files"
-    fi
-    
-    if [[ ${skipped} -gt 0 ]]; then
-      echo "   Skipped: ${skipped} files"
-    fi
-    
-    if [[ ${failed} -gt 0 ]]; then
-      print_color red "   Failed: ${failed} files"
-      exit 1
-    fi
+    print_summary "" $processed $skipped $failed
   fi
 }
 
