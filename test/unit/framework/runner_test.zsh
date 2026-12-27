@@ -175,6 +175,14 @@ check "--all runs every test file once" selects \
   unit/nvim/init_zsh_test.zsh unit/nvim/keys_test.zsh unit/config/workflows_test.zsh \
   functional/nvim_test.zsh functional/git_test.zsh integration/setup_one_test.zsh \
   integration/setup_two_test.zsh integration/theme_test.zsh security_test.zsh e2e/flow_test.zsh
+check "and counts it once" says "Total:       10"$'\n'
+
+run_runner -- --full
+check "--full runs the workflow tests once, with the unit tests" selects \
+  unit/nvim/init_zsh_test.zsh unit/nvim/keys_test.zsh unit/config/workflows_test.zsh \
+  functional/nvim_test.zsh functional/git_test.zsh integration/setup_one_test.zsh \
+  integration/setup_two_test.zsh integration/theme_test.zsh
+check "and counts them once" says "Total:       8"$'\n'
 
 run_runner -- --unit --exclude 'keys|workflows'
 check "--exclude leaves out matching files" selects unit/nvim/init_zsh_test.zsh
