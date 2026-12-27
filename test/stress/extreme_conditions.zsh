@@ -5,6 +5,7 @@
 export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh" # for link_nvim_plugins
 
 describe "Extreme conditions"
 
@@ -109,14 +110,10 @@ test_neovim_starts_without_a_network() {
 # The require() after that fails if the module has got another name.
 test_nothing_missing_is_downloaded() {
   local installed="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy"
-  local downloads="$TEST_TMP_DIR/downloads" plugin program output
+  local downloads="$TEST_TMP_DIR/downloads" program output
   local -x XDG_DATA_HOME="$TEST_TMP_DIR/data" PATH="$TEST_TMP_DIR/bin:$PATH"
-  # lazy.nvim only accepts real directories as installed plugins.
-  for plugin in "$installed"/*(-/); do
-    [[ "${plugin:t}" == undotree ]] && continue
-    mkdir -p "$XDG_DATA_HOME/nvim/lazy/${plugin:t}"
-    ln -s "$plugin"/*(DN) "$XDG_DATA_HOME/nvim/lazy/${plugin:t}/"
-  done
+  link_nvim_plugins "$installed" "$XDG_DATA_HOME/nvim/lazy" || return
+  rm -rf "$XDG_DATA_HOME/nvim/lazy/undotree" # holds only links to the installed plugin
   mkdir -p "$TEST_TMP_DIR/bin"
   for program in curl git; do
     stand_in "$TEST_TMP_DIR/bin/$program" <<EOF
