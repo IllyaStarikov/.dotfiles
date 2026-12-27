@@ -73,10 +73,10 @@ test_a_broken_script_is_reported_whatever_its_name() {
 
 test_each_script_is_read_by_its_own_shell() {
   new_repo
-  # Valid in the first shell only
+  # Valid in the first shell only, and in every version of it: the bash of macOS is 3.2. In the
+  # second script, zsh trips over the lone brace, and sh over the process substitution.
   write_file zsh.sh $'#!/usr/bin/env zsh\n{ : } always { : }'
-  write_file bash.sh $'#!/usr/bin/env bash\nif [[ a =~ (a|b) ]]; then echo "${x@Q}"; fi
-case a in (a) ;;& esac'
+  write_file bash.sh $'#!/usr/bin/env bash\necho } <(:)'
   check
   assert_equals "$RC" 0 "$OUT"
 
