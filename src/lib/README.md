@@ -103,8 +103,8 @@ get_config_array packages.json .npm                    # one value per line
 parse, and warns about the last. A configured `false` or `0` is returned as it is.
 
 `installer_run <name> <interpreter>` needs a `<name>_sha256` key next to the URL: a hash,
-or an explicit `null` for a script that upstream renders anew. It refuses to download
-when the key is missing or malformed.
+or an explicit `null` for a script that changes at the same URL with each release. It
+refuses to download when the key is missing or malformed.
 
 ## Dependency Management
 
