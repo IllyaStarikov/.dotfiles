@@ -2,6 +2,7 @@
 Tests for config.py module.
 """
 
+import logging
 import os
 import tempfile
 import unittest
@@ -207,6 +208,32 @@ KEY_WITHOUT_VALUE=
         self.assertEqual(os.environ["OPENAI_API_KEY"], "fresh")
         self.assertNotIn("GEMINI_API_KEY", os.environ)
         self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "from-file")
+
+    def test_missing_keys_are_only_a_debug_message(self):
+        """Test that a machine without the private clone, or without keys in it, sees nothing."""
+        self.private_dir.rmdir()
+        for clone in ("missing", "without keys"):
+            with self.subTest(clone=clone):
+                if clone == "without keys":
+                    self.private_dir.mkdir()
+                with self.assertLogs("cortex", "DEBUG") as logs:
+                    self._config()
+                about_keys = [r for r in logs.records if str(self.private_dir) in r.getMessage()]
+                self.assertEqual([r.levelname for r in about_keys], ["DEBUG"])
+                self.assertEqual([r for r in logs.records if r.levelno >= logging.WARNING], [])
+
+    def test_unreadable_key_file_is_a_warning(self):
+        """Test that the file is named, its text is not shown and the next one is read."""
+        self._write_private("config/api_keys.local.yaml", "openai: [SECRET")
+        self._write_private("api_keys.yaml", "openai: abc")
+
+        with self.assertLogs("cortex", "WARNING") as logs:
+            self._config()
+
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("api_keys.local.yaml", logs.output[0])
+        self.assertNotIn("SECRET", logs.output[0])
+        self.assertEqual(os.environ["OPENAI_API_KEY"], "abc")
 
     def test_broken_config_file_is_an_error(self):
         """Test that settings in a file with a mistake are neither ignored nor lost."""

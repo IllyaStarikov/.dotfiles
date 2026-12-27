@@ -83,6 +83,8 @@ A key exported in the shell always wins. Otherwise keys come from the first of t
 - `api_keys.yaml`, with lines such as `anthropic: KEY`
 - `.env`, with lines such as `ANTHROPIC_API_KEY=KEY`
 
+That directory is optional; `cortex -v` says when no key came from it.
+
 The providers are `anthropic`, `openai` and `gemini`. With a key, `cortex list` shows the models
 that the Claude or Gemini API offers; without one, a short built-in list. OpenAI models are listed
 only with a key. The OpenAI API does not say how large a context window is, so it shows as `?`.

@@ -210,12 +210,6 @@ class Config:
         self.env_file = self.state.env_file
         self.private_dir = self.DEFAULT_PRIVATE_DIR
 
-        # Only create private dir if it doesn't exist - it's managed by the dotfiles repo
-        if not self.private_dir.exists():
-            logger.warning(
-                f"Private directory {self.private_dir} does not exist. API keys will not be loaded."
-            )
-
         # Load configuration, then what earlier runs saved on top of it
         self._configured = self._load_config()
         saved_state = self._load_state()
@@ -310,6 +304,8 @@ class Config:
             except Exception as e:
                 # The text of a parse error can quote the file
                 logger.warning(f"Failed to load API keys from {api_keys_file}: {type(e).__name__}")
+        # Not a warning: the private clone is optional, and keys can come from the shell
+        logger.debug(f"No API keys loaded from {self.private_dir}")
 
     @staticmethod
     def _parse_env_file(text: str) -> Dict[str, str]:
