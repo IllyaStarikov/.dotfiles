@@ -457,11 +457,13 @@ done
 
 real_data="$WORK/home/.local/share"
 mkdir -p "$WORK/home/.config" "$FIXTURE/src/neovim" \
-  "$real_data"/nvim/{lazy/one.nvim/lua,mason/packages/tool,mason/registries/r,site/parser}
+  "$real_data"/nvim/{lazy/one.nvim/lua,lazy/blink.cmp/target/release} \
+  "$real_data"/nvim/{mason/packages/tool,mason/registries/r,site/parser}
 ln -s "$FIXTURE/src/neovim" "$WORK/home/.config/nvim"
 print locked >"$FIXTURE/src/neovim/lazy-lock.json"
 print init >"$FIXTURE/src/neovim/init.lua"
 print plugin >"$real_data/nvim/lazy/one.nvim/lua/one.lua"
+print v1.0.0 >"$real_data/nvim/lazy/blink.cmp/target/release/version"
 print registry >"$real_data/nvim/mason/registries/r/registry.json"
 print parser >"$real_data/nvim/site/parser/one.so"
 
@@ -486,6 +488,8 @@ add_test unit/a_test.zsh setup_test \
   '[[ ! -L "$XDG_DATA_HOME/nvim/lazy/one.nvim" ]] || fail "lazy.nvim ignores linked plugins"' \
   'print changed >"$XDG_CONFIG_HOME/nvim/lazy-lock.json"' \
   'print changed >"$XDG_DATA_HOME/nvim/mason/registries/r/registry.json"' \
+  'assert_file_contains "$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release/version" v1.0.0' \
+  'print v0.0.0 >"$XDG_DATA_HOME/nvim/lazy/blink.cmp/target/release/version"' \
   'mkdir "$XDG_DATA_HOME/nvim/lazy/two.nvim"' 'touch "$XDG_DATA_HOME/nvim/site/parser/two.so"' \
   'touch "$XDG_DATA_HOME/nvim/lazy/one.nvim/new"'
 run_runner -- unit/a_test.zsh
@@ -493,6 +497,8 @@ check "tests see the checkout's Neovim configuration and the installed plugins" 
 check "the lock file of the checkout is out of reach" \
   grep -qx locked "$FIXTURE/src/neovim/lazy-lock.json"
 check "so is Mason's registry" grep -qx registry "$real_data/nvim/mason/registries/r/registry.json"
+check "so is the library that blink.cmp has downloaded" \
+  grep -qx v1.0.0 "$real_data/nvim/lazy/blink.cmp/target/release/version"
 added=("$real_data"/nvim/{lazy/two.nvim,site/parser/two.so,lazy/one.nvim/new}(N))
 check "new plugins and parsers are not added to the installed ones" test "${#added}" -eq 0
 check "removing the test's home keeps the installed plugins" \

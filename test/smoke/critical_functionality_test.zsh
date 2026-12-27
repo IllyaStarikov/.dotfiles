@@ -62,8 +62,10 @@ fi
 # is not enough: it is 0 after an error in init.lua.
 start_neovim() {
   local output rc
-  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+  # Without its plugins Neovim downloads them. CI=true keeps it from adding a missing one, and
+  # nvim_offline.lua from writing into the installed ones.
   output=$(CI=true timeout 20 nvim --headless -i NONE -u "$1" \
+    --cmd "lua dofile(vim.env.TEST_DIR .. '/lib/nvim_offline.lua').setup()" \
     -c 'lua if not vim.deep_equal(vim.g.dotfiles_load_errors, {}) then vim.cmd("cquit") end' \
     -c 'autocmd VimEnter * qa!' 2>&1 </dev/null)
   rc=$?

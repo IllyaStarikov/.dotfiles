@@ -833,6 +833,13 @@ prepare_plugins() {
     [[ -d "$data/$dir" ]] && link_tree "$data/$dir" "$RUN_ROOT/data/$dir" 1
   done
 
+  # blink.cmp keeps a downloaded library in its directory and replaces it when it belongs to
+  # another release. In a copy, a test cannot change the one that is installed.
+  if [[ -d "$data/nvim/lazy/blink.cmp/target" ]]; then
+    zf_rm -f "$RUN_ROOT/data/nvim/lazy/blink.cmp/target"
+    cp -R "$data/nvim/lazy/blink.cmp/target" "$RUN_ROOT/data/nvim/lazy/blink.cmp/target"
+  fi
+
   if [[ -d "$data/nvim/mason/registries" ]]; then
     rm -rf "$RUN_ROOT/data/nvim/mason/registries"
     cp -R "$data/nvim/mason/registries" "$RUN_ROOT/data/nvim/mason/registries"

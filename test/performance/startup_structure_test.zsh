@@ -18,9 +18,11 @@ mkdir -p "$DOTFILES"
 ln -s "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$DOTFILES/"
 
 # Start Neovim without a file, run Lua code and print everything it writes. The
-# proxy is a closed port: lazy.nvim downloads plugins that are missing.
+# proxy is a closed port: lazy.nvim downloads plugins that are missing. With its
+# other matcher, blink.cmp can write into the installed plugin.
 nvim_after_start() {
   https_proxy=http://127.0.0.1:9 nvim --headless -i NONE \
+    --cmd "lua dofile(vim.env.TEST_DIR .. '/lib/nvim_offline.lua').use_lua_matcher()" \
     -u "$DOTFILES_DIR/src/neovim/init.lua" \
     -c "lua vim.api.nvim_create_autocmd('VimEnter', { callback = function() $1 end })" \
     -c 'autocmd VimEnter * qa!' 2>&1
