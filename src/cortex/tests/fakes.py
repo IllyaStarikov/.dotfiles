@@ -5,8 +5,11 @@ No test in this suite may touch the network: providers are faked in-memory and
 aiohttp sessions are replaced with canned responses.
 """
 
+import atexit
 import contextlib
+import functools
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -17,16 +20,32 @@ from cortex.system_utils import PerformanceTier, SystemInfo, SystemType
 STAND_IN = Path(__file__).resolve().parents[3] / "test" / "lib" / "stand_in.sh"
 
 
+@functools.lru_cache(maxsize=None)
+def copy_of_stand_in():
+    """Return a read-only copy of stand_in.sh, which is removed when Python ends."""
+    directory = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, directory)
+    program = Path(directory) / "stand_in"
+    shutil.copyfile(STAND_IN, program)
+    program.chmod(0o555)
+    return program
+
+
 def stand_in(path, script):
     """Put a program at path that runs a script (bash), and return the path.
 
-    It is a link to a file that never changes, because macOS checks every new executable when
-    it is first started. That can take seconds. See test/lib/stand_in.sh.
+    It is a link to one program that all stand-ins share, because macOS checks every new
+    executable when it is first started. That can take seconds. See test/lib/stand_in.sh.
+    The program is a copy, so that no write through a link can reach the checkout: the copy of
+    test/runner.zsh, or one of this process when the tests run without it.
     """
+    program = os.environ.get("TEST_STAND_IN", "")
+    if not os.access(program, os.X_OK):
+        program = copy_of_stand_in()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.with_name(f"{path.name}.sh").write_text(script)
     path.unlink(missing_ok=True)
-    path.symlink_to(STAND_IN)
+    path.symlink_to(program)
     return path
 
 

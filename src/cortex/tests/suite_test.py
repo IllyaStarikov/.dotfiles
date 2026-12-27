@@ -4,17 +4,21 @@ Tests for the suite itself, and for the documents and the metadata of the packag
 
 import ast
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from fnmatch import fnmatch
 from pathlib import Path
+from unittest.mock import patch
 
 from cortex.cli import cli
 
 import cortex
+from tests.fakes import stand_in
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -43,6 +47,59 @@ class TestSuite(unittest.TestCase):
         listed = re.findall(r"^- `(\w+\.py)`", (TESTS_DIR / "README.md").read_text(), re.M)
 
         self.assertEqual(sorted(listed), sorted(p.name for p in TESTS_DIR.glob("*_test.py")))
+
+
+class TestStandIns(unittest.TestCase):
+    """Test the programs that the tests put in place of real ones."""
+
+    def test_they_do_not_lead_to_the_checkout(self):
+        """They share the runner's copy of stand_in.sh, or else one of this process."""
+        tracked = ROOT.parent.parent / "test" / "lib" / "stand_in.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            runners = Path(tmp) / "runners"
+            shutil.copyfile(tracked, runners)
+            runners.chmod(0o555)
+            for value in (str(runners), "", f"{tmp}/gone"):
+                with (
+                    self.subTest(TEST_STAND_IN=value),
+                    patch.dict(os.environ, TEST_STAND_IN=value),
+                ):
+                    one, two = (
+                        stand_in(Path(tmp) / "bin" / name, f"echo {name} $1")
+                        for name in ("one", "two")
+                    )
+
+                    for program in (one, two):
+                        output = subprocess.check_output([program, "ran"], text=True, timeout=60)
+                        self.assertEqual(output, f"{program.name} ran\n")
+                    # Compared, not written to: a failure must not damage the tracked file
+                    self.assertFalse(one.samefile(tracked))
+                    self.assertEqual(one.samefile(runners), value == str(runners))
+                    # A new file for each would be slow, see stand_in.sh
+                    self.assertTrue(one.samefile(two))
+                    self.assertEqual(one.stat().st_mode & 0o777, 0o555)
+
+    def test_nothing_is_left_behind(self):
+        """The copy made without the runner is removed when Python ends."""
+        code = "from pathlib import Path; from tests.fakes import stand_in; "
+        code += "print(stand_in(Path('program'), 'exit 0').resolve())"
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_dir, work = Path(tmp).resolve() / "temp", Path(tmp) / "work"
+            temp_dir.mkdir()
+            work.mkdir()
+            env = {
+                **os.environ,
+                "PYTHONPATH": str(ROOT),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "TEST_STAND_IN": "",
+                "TMPDIR": str(temp_dir),
+            }
+            output = subprocess.check_output(
+                [sys.executable, "-c", code], cwd=work, env=env, text=True, timeout=60
+            )
+
+            self.assertIn(temp_dir, Path(output.strip()).parents)
+            self.assertEqual(list(temp_dir.iterdir()), [])
 
 
 class TestDocuments(unittest.TestCase):
