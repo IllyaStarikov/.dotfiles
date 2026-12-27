@@ -113,10 +113,24 @@ This is a comprehensive dotfiles repository serving dual purposes:
 
 # Download every Neovim plugin at its pinned commit; no option includes this one
 NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
+
+# The Python tests of cortex, which the unit tests also start where the packages are installed
+(cd src/cortex && python3 -m pytest tests -q -p no:cacheprovider)
 ```
 
 Read "Tests and tmux" in `test/README.md` before you write or run a test that uses tmux: a wrong
 socket reaches the live server.
+
+Read the exit status of the runner itself: behind a pipe (`| tail`) it is the status of the last
+command. A test file that ends with status 77 counts as skipped.
+
+A test never works in the real home directory. One for `src/setup` runs the script in the sandbox
+of `test/lib/install_sandbox.zsh`, and one that starts Neovim uses `test/lib/nvim_sandbox.zsh`.
+Without them, a test has replaced the live `~/.config/nvim` link. `test/lib/README.md` lists the
+helpers, and a test file that defines its own copy of one fails `./test/runner.zsh unit/framework`.
+
+In the shell of Claude Code, `cat` is bat, `ls` is eza and `ps` is procs: `src/zsh/aliases.zsh`
+sets them. Call `/bin/cat`, `command ls` and `/bin/ps` where the exact output counts.
 
 ### Linting and Code Quality
 
@@ -229,6 +243,7 @@ cortex model <model>   # Switch AI model
 - `.dotfiles.private/` is a **gitignored nested clone** (NOT a git submodule — `styleguide` is the only submodule; never run submodule operations on the private dir)
 - Contains: Google/Garmin detection, tmuxinator templates, sensitive settings
 - Work overrides loaded conditionally in Neovim and shell configs
+- It has its own tests and CI: `(cd .dotfiles.private && ./test/runner.zsh)`
 - Spell files stored in private repo: `~/.dotfiles/.dotfiles.private/config/spell/`
 
 **3. Theme System Architecture**
@@ -372,6 +387,11 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 - **LuaSnip jsregexp build**: Native compilation times out in CI Docker containers - keep build step disabled
 - **Lua module naming**: Don't name files `debug.lua` - conflicts with Lua's built-in `debug` module
 - **File moves/renames**: Update ALL `require()` paths when moving Lua modules
+- **`timeout` in a test**: on `ubuntu-latest` it is the one of uutils, which reports 124 or 125 when it gets a signal itself. Pass `--preserve-status` where the test reads the status of the command
+- **Open files**: a CI runner allows few (macOS: 256), so a test must not open thousands at once, as `: >{1..20000}` does in zsh
+- **Headless Neovim**: tests set `CI`, and with it the config downloads no matcher for blink.cmp. `VeryLazy` never fires without a UI, so Mason and the like are not loaded there
+- **A cancelled macOS job** is a shortage of runners at GitHub, not a failure: `gh run rerun <run-id> --failed`
+- **The job "stress and workflow tests"** of `e2e.yml` runs only on its schedule and for `gh workflow run e2e.yml`
 
 **Code Formatting**: Always use `./src/scripts/fixy` instead of individual formatters. It uses the priority system defined in `/config/fixy.json`. The exception is the Python code that CI checks with ruff (`src/cortex`, `src/scripts/wifi-debug` and `test/unit/scripts/wifi_debug_checks.py`): fixy formats Python with yapf and isort first. Use `ruff check --select I --fix --config src/language/ruff.toml <path>` and `ruff format --config src/language/ruff.toml <path>` there.
 
@@ -383,7 +403,7 @@ gh run watch <run-id> --exit-status                   # Watch specific workflow
 
 **Theme Changes**: When modifying theme code, test all four TokyoNight variants. The system handles tmux reloading automatically.
 
-**Git Commits**: The pre-commit hook runs Gitleaks on the staged files with the repo's `.gitleaks.toml`, which extends the Gitleaks default rules.
+**Git Commits**: The pre-commit hook runs Gitleaks on the staged files with the repo's `.gitleaks.toml`, which extends the Gitleaks default rules. Its rule `dotfiles-assigned-key` is also in the `.gitleaks.toml` of the private repo, where a test compares the two: change both in the same step.
 
 **Git File Operations**: Always use `git mv`, `git rm`, etc. instead of plain `mv`, `rm` to preserve git history and make changes easier to track.
 
