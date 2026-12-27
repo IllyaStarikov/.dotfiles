@@ -839,8 +839,10 @@ test_shell_escape_examples_turn_it_on() {
   local plain="$(build plain '' latexmk paper.tex)"
   assert_contains "$plain" "lualatex got:" "latexmk should run lualatex"
   assert_not_contains "$plain" "shell-escape" "It should be off by default"
-  assert_contains "$(build option '' ${(z)command})" "-shell-escape" "$command"
-  assert_contains "$(build project "$project" latexmk paper.tex)" "-shell-escape" "$project"
+  # The whole option, because -no-shell-escape contains -shell-escape
+  local on=' --?shell-escape '
+  assert_match "$(build option '' ${(z)command})" "$on" "$command"
+  assert_match "$(build project "$project" latexmk paper.tex)" "$on" "$project"
 }
 
 # --- cortex -----------------------------------------------------------------
