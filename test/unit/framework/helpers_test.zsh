@@ -349,12 +349,15 @@ touch {1..5000}
 busy() { while (( SECONDS < 20 )); do : {1..1000000}; done; }
 busy
 SCRIPT
+  started=$SECONDS
   USED_TMP_DIR="$(env -u TEST_TMP_DIR TMPDIR="$WORK/tmpdir" \
     ${commands[timeout]:-$commands[gtimeout]} --kill-after=5 30 \
     zsh "$CHECKOUT/test/unit/a_test.zsh" 2>"$WORK/rm_signal.err" </dev/null)"
   PROBE_RC=$? PROBE_OUT="" COUNTS="used $USED_TMP_DIR, errors: $(<"$WORK/rm_signal.err")"
-  if (( PROBE_RC == 143 )) && [[ "$USED_TMP_DIR" == "${WORK:A}"/tmpdir/?* && ! -e "$USED_TMP_DIR" ]]
-  then
+  # GNU timeout ends with the status of the file. The one of uutils, which newer Ubuntu releases
+  # have, ends with 124 when it got a signal itself, also long before its own limit.
+  if (( PROBE_RC == 143 || (PROBE_RC == 124 && SECONDS - started < 25) )) \
+    && [[ "$USED_TMP_DIR" == "${WORK:A}"/tmpdir/?* && ! -e "$USED_TMP_DIR" ]]; then
     pass
   else
     (( BROKEN += 1 ))
