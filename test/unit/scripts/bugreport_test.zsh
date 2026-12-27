@@ -348,13 +348,18 @@ test_sanitize_redacts_user_name() {
   assert_not_contains "$result" "$me"
 }
 
-# Sanitize text on a machine with the given name, with one line of output for each.
-# Usage: sanitize_on_host <host name> <text ...>
+# Sanitize text on a machine with the given name, with one line of output for each. A Mac has two
+# more names, which scutil gives. Without them, scutil fails as it does where it is missing.
+# Usage: [LOCAL_HOST_NAME=<name>] [COMPUTER_NAME=<name>] sanitize_on_host <host name> <text ...>
 sanitize_on_host() {
   (
     host="$1"
     shift
     uname() { if [[ "$1" == -n ]]; then print -r -- "$host"; else command uname "$@"; fi; }
+    scutil() {
+      local -A names=(LocalHostName "${LOCAL_HOST_NAME-}" ComputerName "${COMPUTER_NAME-}")
+      [[ "$1" == --get && -n "${names[$2]-}" ]] && print -r -- "${names[$2]}"
+    }
     sanitize_each "$@"
   )
 }
@@ -375,6 +380,23 @@ test_sanitize_redacts_host_name() {
 
   assert_equals "$(sanitize_on_host "$me-mac" "a $me-mac b")" "a <HOSTNAME> b" \
     "Should hide a name that has the user name in it"
+}
+
+# The log of a Mac uses these names, and a network can give the machine another uname -n.
+test_sanitize_redacts_the_other_names_of_a_mac() {
+  local -a outputs=("${(@f)$(LOCAL_HOST_NAME=Janes-generic COMPUTER_NAME="Jane’s Desk (7)" \
+    sanitize_on_host generic.example.org \
+    "re-adding Janes-generic._companion-link._tcp.local." "name: 'Jane’s Desk (7)'" \
+    "generic: up" "Janes-generic2 Desk")}")
+  assert_equals "${outputs[1]}" "re-adding <HOSTNAME>_companion-link._tcp.local." \
+    "Should hide the longer name first, and all of it"
+  assert_equals "${outputs[2]}" "name: '<HOSTNAME>'"
+  assert_equals "${outputs[3]}" "<HOSTNAME>: up"
+  assert_equals "${outputs[4]}" "Janes-generic2 Desk" "Should look for the whole name"
+
+  assert_equals "$(LOCAL_HOST_NAME=workbox7 COMPUTER_NAME=localhost \
+    sanitize_on_host workbox7 "workbox7 localhost")" "<HOSTNAME> localhost" \
+    "Should take a name once, and leave localhost"
 }
 
 # A machine often has the name of its distribution, which the report has to show.

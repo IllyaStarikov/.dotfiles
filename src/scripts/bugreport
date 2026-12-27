@@ -35,6 +35,20 @@ readonly CUT_OFF="(incomplete: stopped at the time limit)"
 
 readonly CURRENT_USER="$(whoami 2>/dev/null)"
 readonly CURRENT_HOST="${$(uname -n 2>/dev/null)%%.*}"
+
+# Print the names of this machine as patterns for sed, one on a line and the longest first, so that
+# a short name takes no part out of a longer one. A Mac has two more names than uname gives, and
+# its log uses them. The computer name is free text, so every byte that is not plain becomes "."
+# for a sed in the C locale. One that is only "MacBook Pro" hides the model in the report as well.
+host_name_patterns() {
+    local name
+    local -aU names=("$CURRENT_HOST" ${(f)"$(scutil --get LocalHostName 2>/dev/null || true
+        scutil --get ComputerName 2>/dev/null || true)"})
+    for name in "${(@)names:#(|localhost)}"; do
+        print -r -- "${(l:4::0:)#name} $name"
+    done | LC_ALL=C sort -r | LC_ALL=C sed -e 's/^[0-9]* //' -e 's/[^A-Za-z0-9 -]/./g'
+}
+readonly -a HOST_NAME_PATTERNS=(${(f)"$(host_name_patterns)"})
 readonly MAX_LOG_LINES=2000
 
 # A report must not change the machine, but some of the programs it starts download
@@ -272,16 +286,17 @@ sanitize() {
     local bare='<[^[:space:]>]*>?|[^[:space:]"'"'"'<][^[:space:]]*'
     local pem='[A-Z0-9 ]*PRIVATE KEY'
 
-    # The host comes first, as its name can contain that of the user. It is hidden
-    # only as it is written, so that a machine called ubuntu keeps "Ubuntu 24.04"
-    # in its report. The rule is there twice, because two names next to each other
-    # share the character between them, and a match uses it up.
+    # The host comes first, as its names can contain that of the user. A name is
+    # hidden only as it is written, so that a machine called ubuntu keeps "Ubuntu
+    # 24.04" in its report. The rule is there twice, because two names next to each
+    # other share the character between them, and a match uses it up.
     local -a name_rules=()
-    if [[ -n "$CURRENT_HOST" && "$CURRENT_HOST" != localhost ]]; then
-        local host_rule="s/(^|[^A-Za-z0-9])$CURRENT_HOST(\\.[A-Za-z0-9.-]*)?([^A-Za-z0-9]|\$)/"
+    local name host_rule
+    for name in "${HOST_NAME_PATTERNS[@]}"; do
+        host_rule="s/(^|[^A-Za-z0-9])$name(\\.[A-Za-z0-9.-]*)?([^A-Za-z0-9]|\$)/"
         host_rule+='\1<HOSTNAME>\3/g'
         name_rules+=(-e "$host_rule" -e "$host_rule")
-    fi
+    done
     [[ -n "$CURRENT_USER" ]] && name_rules+=(-e "s/$CURRENT_USER/<USER>/gI")
 
     # Private keys first, as they span lines. The BEGIN and END lines stay, so
