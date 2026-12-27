@@ -193,9 +193,12 @@ jobs:
 
       - name: test theme switcher
         run: |
+          # A home of its own: in the one with the links, ~/.config/kitty and ~/.config/wezterm
+          # are directories of the checkout, and the switcher would write its files there.
           # Ubuntu runners set XDG_CONFIG_HOME, which the switcher prefers to HOME.
-          export HOME="$RUNNER_TEMP/home"
+          export HOME="$RUNNER_TEMP/theme-home"
           export XDG_CONFIG_HOME="$HOME/.config" THEME_TTY=/dev/null
+          mkdir -p "$HOME"
           for theme in tokyonight_storm tokyonight_day; do
             zsh src/theme/switch-theme.sh "$theme"
             grep -x "export MACOS_THEME=\"$theme\"" "$XDG_CONFIG_HOME/theme/current-theme.sh"

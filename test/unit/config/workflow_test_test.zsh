@@ -255,11 +255,30 @@ test_theme_step_fails_unless_both_themes_are_applied() {
     run_step test integration-tests "test theme switcher" XDG_CONFIG_HOME="$BOX/home/.config"
     if [[ "$behaviour" == works ]]; then
       assert_equals "$RC" 0 "$OUT"
-      assert_file_exists "$BOX/temp/home/.config/theme/current-theme.sh"
+      assert_file_exists "$BOX/temp/theme-home/.config/theme/current-theme.sh"
     else
       assert_not_equals "$RC" 0 "a switcher that $behaviour"
     fi
   done
+}
+
+# symlinks.sh makes ~/.config/kitty a link to src/kitty. A switcher in that home would write its
+# theme into the checkout, which is the theme in use for whoever tries the steps on a Mac.
+test_integration_job_leaves_the_checkout_alone() {
+  new_test_runner
+  mkdir -p "$WORKSPACE/src/kitty"
+  print 'include theme.conf' >"$WORKSPACE/src/kitty/kitty.conf"
+  script src/setup/symlinks.sh "$LINKS
+ln -sfn \"\$PWD/src/kitty\" \"\$HOME/.config/kitty\""
+  script src/theme/switch-theme.sh "$APPLY_THEME
+mkdir -p \"\$XDG_CONFIG_HOME/kitty\"
+echo \"\$1\" >\"\$XDG_CONFIG_HOME/kitty/theme.conf\""
+  commit
+  run_job test integration-tests Linux
+  assert_equals "$RC" 0 "$OUT"
+  assert_contains "$(<"$CALLS")" "switch-theme.sh tokyonight_day"
+  assert_equals "$(git -C "$WORKSPACE" status --porcelain --ignored)" \
+    "!! test/test-results.xml" "what the job left in the checkout"
 }
 
 test_a_path_into_a_home_directory_is_an_error() {
