@@ -55,6 +55,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DOTFILES_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 source "${DOTFILES_DIR}/src/lib/init.zsh"
 
+# Running this script is the confirmation. Without this, `brew upgrade` stops at a [y/n]
+# prompt whenever something is outdated, and every later step waits for the answer.
+export HOMEBREW_NO_ASK=1
+
 detect_package_manager() {
     if command_exists apt-get; then echo "apt"
     elif command_exists dnf; then echo "dnf"
@@ -448,18 +452,36 @@ update_languages() {
   fi
 }
 
+# Whether a rebase or `git am` has stopped halfway. Usage: rebase_in_progress <git directory>
+rebase_in_progress() { [[ -d "$1/rebase-merge" || -d "$1/rebase-apply" ]]; }
+
 # Pull the dotfiles repository. Returns 1 when git refuses.
 pull_dotfiles() {
   local repo="$1"
-  local before after
+  local git_dir before after
+  git_dir="$(git -C "$repo" rev-parse --absolute-git-dir)" || return 1
   before="$(git -C "$repo" rev-parse HEAD)" || return 1
+
+  # Below, a rebase that stops is undone. One that was there before is the user's.
+  if rebase_in_progress "$git_dir"; then
+    echo "There is an unfinished rebase or 'git am' in $repo. Finish it first."
+    return 1
+  fi
 
   # A rebase needs a clean tree, and the plugin sync below leaves the tracked
   # lazy-lock.json modified. A fast-forward works around local edits and stops
   # when upstream changed the same file. No autostash: when its stash conflicts,
   # git exits 0 and leaves conflict markers in files that live programs read.
   if git -C "$repo" diff --quiet --ignore-submodules=all HEAD; then
-    git -C "$repo" pull --rebase || return 1
+    if ! git -C "$repo" pull --rebase; then
+      if rebase_in_progress "$git_dir"; then
+        # The conflict markers may be in the global git config, which is a link into this
+        # repository. Git cannot start with those, so it has to do without that file.
+        GIT_CONFIG_GLOBAL=/dev/null git -C "$repo" rebase --abort || return 1
+        echo "The local commits could not be rebased, so they are as before. Rebase them by hand."
+      fi
+      return 1
+    fi
   else
     echo "There are local edits, so only a fast-forward is possible."
     git -C "$repo" pull --ff-only --no-rebase || return 1

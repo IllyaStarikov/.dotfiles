@@ -265,6 +265,15 @@ test_homebrew_upgrades_everything_once_and_uninstalls_nothing() {
   assert_not_contains "$CALLS" "uninstall"
 }
 
+test_homebrew_never_asks_for_confirmation() {
+  new_sandbox
+  stub brew "echo \"  ask-off=\${HOMEBREW_NO_ASK:-no}\" >>'$SANDBOX/calls'"
+  run_update "${ONLY_PACKAGES[@]}"
+  assert_equals "$RC" 0
+  # On a terminal, `brew upgrade` waits for an answer unless this variable is set.
+  assert_contains "$CALLS" $'brew upgrade\n  ask-off=1'
+}
+
 test_dry_run_lists_outdated_packages_once() {
   new_sandbox
   stub brew

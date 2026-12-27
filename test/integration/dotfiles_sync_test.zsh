@@ -21,6 +21,10 @@ commit_upstream() {
   git -C "$UPSTREAM" add -A && git -C "$UPSTREAM" commit -qm "$1"
 }
 
+commit_local() {
+  git -C "$CLONE" add -A && git -C "$CLONE" commit -qm "$1"
+}
+
 # Give the case its own upstream, guide submodule, clone and HOME.
 new_sandbox() {
   SANDBOX="$(mktemp -d "$TEST_TMP_DIR/sync.XXXXXX")" || return 1
@@ -121,6 +125,66 @@ test_local_commits_are_rebased_onto_upstream() {
   run_update
   assert_equals "$RC" 0
   assert_equals "$(git -C "$CLONE" rev-parse HEAD^)" "$(head_of "$UPSTREAM")"
+}
+
+test_conflicting_commits_are_kept_and_reported() {
+  new_sandbox
+  echo mine >"$CLONE/notes"
+  commit_local mine
+  echo theirs >"$UPSTREAM/notes"
+  commit_upstream theirs
+  local before="$(head_of "$CLONE")"
+  run_update
+  assert_equals "$RC" 1
+  assert_contains "$OUTPUT" "⚠ dotfiles"
+  assert_contains "$OUTPUT" "The local commits could not be rebased"
+  assert_equals "$(<"$CLONE/notes")" mine
+  assert_equals "$(head_of "$CLONE")" "$before"
+  assert_equals "$(git -C "$CLONE" symbolic-ref --short HEAD)" main
+  assert_empty "$(print -l "$CLONE"/.git/rebase-*(N))" "No rebase should be left over"
+}
+
+test_a_conflict_in_the_global_git_config_is_undone() {
+  new_sandbox
+  # symlinks.sh links ~/.gitconfig to a tracked file, so git reads the conflict markers.
+  cp "$GIT_CONFIG_GLOBAL" "$UPSTREAM/gitconfig"
+  commit_upstream "add gitconfig"
+  git -C "$CLONE" pull -q
+  print -l '[color]' 'ui = never' >>"$CLONE/gitconfig"
+  commit_local mine
+  print -l '[color]' 'ui = always' >>"$UPSTREAM/gitconfig"
+  commit_upstream theirs
+  local before="$(head_of "$CLONE")"
+  GIT_CONFIG_GLOBAL="$CLONE/gitconfig" run_update
+  assert_equals "$RC" 1
+  assert_contains "$OUTPUT" "⚠ dotfiles"
+  assert_equals "$(git config -f "$CLONE/gitconfig" color.ui 2>&1)" never
+  assert_equals "$(head_of "$CLONE")" "$before"
+  assert_empty "$(print -l "$CLONE"/.git/rebase-*(N))" "No rebase should be left over"
+}
+
+test_an_unfinished_rebase_or_am_is_left_alone() {
+  local state before
+  for state in rebase-merge rebase-apply; do
+    new_sandbox
+    echo mine >"$CLONE/notes"
+    commit_local mine
+    # Both stop with a clean tree. The patch is already applied, so it does not fit.
+    case "$state" in
+      rebase-merge) git -C "$CLONE" rebase --exec false HEAD^ ;;
+      rebase-apply) git -C "$CLONE" format-patch -1 --stdout | git -C "$CLONE" am ;;
+    esac &>/dev/null
+    assert_directory_exists "$CLONE/.git/$state" "The case should start with $state"
+    before="$(head_of "$CLONE")"
+    echo new >"$UPSTREAM/other"
+    commit_upstream other
+    run_update
+    assert_equals "$RC" 1 "$state"
+    assert_contains "$OUTPUT" "⚠ dotfiles" "$state"
+    assert_contains "$OUTPUT" "unfinished rebase or 'git am' in $CLONE" "$state"
+    assert_directory_exists "$CLONE/.git/$state" "It should still be in progress"
+    assert_equals "$(head_of "$CLONE")" "$before" "$state"
+  done
 }
 
 bump_guide_upstream() {
