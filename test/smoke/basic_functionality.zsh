@@ -8,47 +8,6 @@ export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/framework.zsh"
 
-# Test that basic environment is properly configured
-test_environment_smoke() {
-  log "TRACE" "Testing basic environment setup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Checking essential environment variables"
-
-  local issues=0
-
-  # Essential environment variables
-  if [[ -z "$HOME" ]]; then
-    log "ERROR" "HOME is not set"
-    ((issues++))
-  else
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "HOME=$HOME"
-  fi
-
-  if [[ -z "$PATH" ]]; then
-    log "ERROR" "PATH is not set"
-    ((issues++))
-  else
-    local path_entries=$(echo "$PATH" | tr ':' '\n' | wc -l)
-    [[ $VERBOSE -ge 1 ]] && log "DEBUG" "PATH has $path_entries entries"
-  fi
-
-  if [[ -z "$SHELL" ]]; then
-    log "WARNING" "SHELL is not set"
-  else
-    [[ $VERBOSE -ge 2 ]] && log "DEBUG" "SHELL=$SHELL"
-  fi
-
-  # Check if we're in the right directory
-  if [[ ! -d "$DOTFILES_DIR" ]]; then
-    log "ERROR" "DOTFILES_DIR does not exist: $DOTFILES_DIR"
-    ((issues++))
-  else
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Dotfiles directory exists"
-  fi
-
-  [[ $issues -eq 0 ]] || return 1
-  return 0
-}
-
 # Test that essential commands exist
 test_essential_commands() {
   log "TRACE" "Testing essential command availability"
@@ -114,69 +73,6 @@ test_config_files_readable() {
     [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "All config files are readable"
     return 0
   else
-    return 1
-  fi
-}
-
-# Test that we can start Neovim
-test_neovim_starts() {
-  log "TRACE" "Testing Neovim startup"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Attempting to start Neovim headless"
-
-  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
-  if ! nvim_plugins_synced; then
-    skip "the Neovim plugins are not installed"
-    return 77
-  fi
-
-  local output exit_code
-  output=$(CI=true timeout 20 nvim --headless -i NONE \
-    -c "echo 'smoke_check_ok'" -c "qa!" 2>&1 </dev/null)
-  exit_code=$?
-
-  if [[ $exit_code -eq 124 ]]; then
-    log "ERROR" "Neovim startup timeout (>20s)"
-    return 1
-  elif [[ $exit_code -ne 0 ]]; then
-    log "ERROR" "Neovim failed to start (exit code: $exit_code)"
-    [[ $VERBOSE -ge 1 ]] && echo "$output" | head -5 | while read -r line; do
-      log "DEBUG" "  $line"
-    done
-    return 1
-  fi
-
-  if [[ "$output" == *"smoke_check_ok"* ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Neovim starts and executes commands"
-    return 0
-  else
-    log "ERROR" "Neovim started but did not run the command: $output"
-    return 1
-  fi
-}
-
-# Test that we can source Zsh config
-test_zsh_config_sourceable() {
-  log "TRACE" "Testing Zsh configuration sourcing"
-  [[ $VERBOSE -ge 1 ]] && log "DEBUG" "Attempting to source zshrc"
-
-  local zshrc="$DOTFILES_DIR/src/zsh/zshrc"
-
-  if [[ ! -f "$zshrc" ]]; then
-    log "ERROR" "zshrc not found"
-    return 1
-  fi
-
-  # Try to source in a subshell
-  local output=$(zsh -c "source '$zshrc' 2>&1 && echo 'source_ok'" 2>&1)
-
-  if [[ "$output" == *"source_ok"* ]]; then
-    [[ $VERBOSE -ge 1 ]] && log "SUCCESS" "Zsh config is sourceable"
-    return 0
-  else
-    log "ERROR" "Failed to source zshrc"
-    [[ $VERBOSE -ge 1 ]] && echo "$output" | grep -E "error|Error|ERROR" | head -5 | while read -r line; do
-      log "DEBUG" "  $line"
-    done
     return 1
   fi
 }

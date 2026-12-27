@@ -28,9 +28,10 @@ expect_in_nvim() {
 }
 
 test_neovim_modules_are_loaded() {
-  # Lua keeps a userdata in package.loaded for a module that raised an error.
+  # package.loaded also has an entry for a module that raised an error. LuaJIT puts a marker
+  # there, whose type depends on the processor.
   expect_in_nvim "function(name)
-    return package.loaded[name] and type(package.loaded[name]) ~= 'userdata'
+    return package.loaded[name] == true or type(package.loaded[name]) == 'table'
   end" core.options keymaps lazy
 }
 
@@ -47,12 +48,7 @@ test_theme_switch() {
   local config="$TEST_TMP_DIR/theme_home/.config" output rc file
   output="$(
     sandbox_theme
-    # No kitty is running as far as the switcher can tell.
-    mkdir -p "$TEST_TMP_DIR/stubs"
-    print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stubs/pgrep"
-    chmod +x "$TEST_TMP_DIR/stubs/pgrep"
-    PATH="$TEST_TMP_DIR/stubs:$PATH" \
-      "$DOTFILES_DIR/src/theme/switch-theme.sh" tokyonight_night 2>&1 </dev/null
+    "$DOTFILES_DIR/src/theme/switch-theme.sh" tokyonight_night 2>&1 </dev/null
   )"
   rc=$?
   assert_equals "$rc" 0 "$output"

@@ -7,43 +7,6 @@ export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/framework.zsh"
 
-test_neovim_starts() {
-  log "TRACE" "Testing Neovim startup"
-
-  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
-  if ! nvim_plugins_synced; then
-    skip "the Neovim plugins are not installed"
-    return 77
-  fi
-
-  local output exit_code
-  output=$(CI=true timeout 20 nvim --headless -i NONE -c "echo 'test'" -c "qa!" 2>&1 </dev/null)
-  exit_code=$?
-
-  if [[ $exit_code -eq 124 ]]; then
-    log "ERROR" "Neovim startup timeout"
-    return 1
-  elif [[ $exit_code -ne 0 ]]; then
-    log "ERROR" "Neovim failed to start: $output"
-    return 1
-  fi
-
-  return 0
-}
-
-test_zsh_config_loads() {
-  log "TRACE" "Testing Zsh configuration loading"
-
-  local output=$(zsh -c "source $DOTFILES_DIR/src/zsh/zshrc && echo 'loaded'" 2>&1)
-
-  if [[ "$output" != *"loaded"* ]]; then
-    log "ERROR" "Zsh configuration failed to load"
-    return 1
-  fi
-
-  return 0
-}
-
 test_git_config_valid() {
   log "TRACE" "Testing git configuration"
 

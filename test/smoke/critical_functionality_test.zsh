@@ -7,6 +7,7 @@ set -uo pipefail
 
 source "$(dirname "$0")/../lib/test_helpers.zsh"
 source "$TEST_DIR/lib/tmux_sandbox.zsh"
+source "$TEST_DIR/lib/zsh_sandbox.zsh"
 
 readonly DEBUG="${DEBUG:-0}"
 
@@ -56,21 +57,75 @@ else
   fail "Missing files: ${missing_files[*]}"
 fi
 
-test_case "Neovim can start without crashes"
-# Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+# Start Neovim with an init.lua and end it when the start is complete. Prints what Neovim says,
+# and fails if that is something or if a part of the configuration did not load. The exit status
+# is not enough: it is 0 after an error in init.lua.
+start_neovim() {
+  local output rc
+  # Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+  output=$(CI=true timeout 20 nvim --headless -i NONE -u "$1" \
+    -c 'lua if not vim.deep_equal(vim.g.dotfiles_load_errors, {}) then vim.cmd("cquit") end' \
+    -c 'autocmd VimEnter * qa!' 2>&1 </dev/null)
+  rc=$?
+  print -r -- "exit status $rc${output:+: $output}"
+  [[ $rc -eq 0 && -z "$output" ]]
+}
+
+test_case "Neovim starts without errors"
 if ! nvim_plugins_synced; then
   skip "the Neovim plugins are not installed"
-elif output=$(CI=true timeout 20 nvim --headless -i NONE -c "qa!" 2>&1 </dev/null); then
+elif output=$(start_neovim "$DOTFILES_DIR/src/neovim/init.lua"); then
   pass
 else
-  fail "Neovim does not start: $output"
+  fail "Neovim does not start cleanly, $output"
 fi
 
+test_case "A Neovim configuration with an error is noticed"
+if ! command -v nvim >/dev/null 2>&1; then
+  skip "nvim is not installed"
+else
+  config="$TEST_TMP_DIR/init.lua"
+  unnoticed=()
+  for line in 'error("boom")' 'vim.g.dotfiles_load_errors = { "keymaps: boom" }' \
+    'vim.g.dotfiles_load_errors = {} vim.notify("boom", vim.log.levels.ERROR)'; do
+    print -r -- "$line" >"$config"
+    start_neovim "$config" >/dev/null && unnoticed+=("$line")
+  done
+  print -r -- 'vim.g.dotfiles_load_errors = {}' >"$config"
+  if ! output=$(start_neovim "$config"); then
+    fail "Also reported without an error, $output"
+  elif [[ ${#unnoticed[@]} -gt 0 ]]; then
+    fail "Started without an error: ${unnoticed[*]}"
+  else
+    pass
+  fi
+fi
+
+# Load zshenv and zshrc in the home of new_sandbox. Prints the error messages, and fails if there
+# is one. The exit status is not enough: it is that of the last line of zshrc.
+load_zshrc() {
+  local rc
+  sandbox_zsh -c 'source "$HOME/.zshrc"' >/dev/null
+  rc=$?
+  print -r -- "exit status $rc"
+  sandbox_errors
+  [[ $rc -eq 0 && ! -s "$SANDBOX/stderr" ]]
+}
+
 test_case "Zsh configuration loads without errors"
-if zsh -n "$DOTFILES_DIR/src/zsh/zshrc" 2>/dev/null; then
+new_sandbox critical
+if output=$(load_zshrc); then
   pass
 else
-  fail "Zsh configuration has syntax errors"
+  fail "zshrc does not load cleanly, $output"
+fi
+
+test_case "A zsh configuration with an error is noticed"
+print -r -- "no-such-command" >"$SANDBOX/.zshrc.local"
+if output=$(load_zshrc); then
+  fail "Loaded without an error"
+else
+  assert_contains "$output" "no-such-command" && pass
 fi
 
 test_case "Theme switcher is executable"
@@ -78,16 +133,6 @@ if [[ -x "$DOTFILES_DIR/src/theme/switch-theme.sh" ]]; then
   pass
 else
   fail "Theme switcher is not executable"
-fi
-
-test_case "Git is configured with user information"
-git_user=$(git config --global user.name 2>/dev/null || echo "")
-git_email=$(git config --global user.email 2>/dev/null || echo "")
-
-if [[ -n "$git_user" ]] && [[ -n "$git_email" ]]; then
-  pass
-else
-  skip "Git user not configured (not critical for smoke test)"
 fi
 
 test_case "Critical scripts have no syntax errors"
