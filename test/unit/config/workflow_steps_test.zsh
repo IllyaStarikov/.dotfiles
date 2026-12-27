@@ -48,9 +48,9 @@ test_bootstrap_job_starts_from_a_bare_system() {
   fake tmux
   run_job e2e bootstrap Linux
   assert_equals "$RC" 0 "$OUT"
-  # What bootstrap.sh has to install itself must not be there before.
-  assert_equals "$(grep '^apt-get install' "$CALLS")" \
-    "apt-get install -y sudo git ca-certificates"
+  # What bootstrap.sh has to install itself must not be there before, nor the sudo that it and
+  # install.sh do without as root.
+  assert_equals "$(grep '^apt-get install' "$CALLS")" "apt-get install -y git ca-certificates"
   assert_contains "$(<"$CALLS")" "bootstrap.sh --core"
 
   rm "$BOX/bin/nvim"

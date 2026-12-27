@@ -144,10 +144,11 @@ the latest release. Started by hand, the workflow tags the commit that it packed
 Runs `install.sh --core` in Docker images (Ubuntu, Arch) and on a macOS runner, checks the result
 and runs the unit tests there, so we catch regressions that only surface on a clean machine. The
 images also run the functional tests. `bootstrap` starts from an Ubuntu container with nothing but
-`sudo` and `git`. `nightly-tests` runs the stress and workflow tests on macOS with all Neovim
-plugins, and then the tests of fixy and the terminals. It is skipped on a push; start the workflow
-by hand to run it earlier. A pull request from a fork skips the images and macOS; the workflow says
-why. `test-summary` accepts skipped jobs, but no failed or cancelled ones.
+`git`, and runs as root without `sudo`; in the images a user with `sudo` runs the setup.
+`nightly-tests` runs the stress and workflow tests on macOS with all Neovim plugins, and then the
+tests of fixy and the terminals. It is skipped on a push; start the workflow by hand to run it
+earlier. A pull request from a fork skips the images and macOS; the workflow says why.
+`test-summary` accepts skipped jobs, but no failed or cancelled ones.
 
 ## Performance Optimizations
 

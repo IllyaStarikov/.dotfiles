@@ -129,7 +129,7 @@ jobs:
           # Fully offline suite (providers mocked); rewritten 2026-07 against
           # the current API after rotting unrun for months (was 84/126 red).
           pip install -e "src/cortex[dev]"
-          python -m pytest src/cortex/tests -q
+          python -m pytest src/cortex/tests -q -rs
           echo "::endgroup::"
           echo "✅ Cortex test suite green"
 
@@ -170,10 +170,10 @@ jobs:
       - name: install markdownlint
         run: npm install -g "markdownlint-cli@$MARKDOWNLINT_CLI_VERSION" --silent
 
-      # test/fixtures/sample.md breaks the rules on purpose.
+      # A sample in test/fixtures may break the rules on purpose.
       - name: lint markdown
         run: |
-          git ls-files -z '*.md' ':!test/fixtures' \
+          git ls-files -z '*.md' ':!test/fixtures/sample.*' \
             | xargs -0 markdownlint --config src/language/markdownlint.json
 
   workflows:

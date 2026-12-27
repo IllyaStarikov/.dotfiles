@@ -85,7 +85,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: ./.github/actions/setup-neovim
 
-      # DEBUG also doubles the time limits of the tests.
+      # DEBUG makes the script and the test runner print more.
       - name: run e2e tests (docker)
         if: runner.os == 'Linux'
         run: |
@@ -156,7 +156,8 @@ jobs:
           unit/config/language_test.zsh unit/config/docs_usage_tools_test.zsh
           unit/config/docs_guides_test.zsh
 
-  # The images above already contain zsh and jq. A new Linux system has neither.
+  # The images above already contain zsh, jq and sudo. A bare container has none of them, and
+  # its user is root.
   bootstrap:
     name: bootstrap on a bare Ubuntu
     runs-on: ubuntu-latest
@@ -170,7 +171,7 @@ jobs:
       - name: install what it takes to clone the repository
         run: |
           apt-get update
-          apt-get install -y sudo git ca-certificates
+          apt-get install -y git ca-certificates
 
       - name: checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

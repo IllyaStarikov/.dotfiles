@@ -22,7 +22,7 @@ create_lint_runner() {
   cp "$DOTFILES_DIR/test/lib/check_shell_syntax.zsh" "$WORKSPACE/test/lib/"
   print 'a: 1' >"$WORKSPACE/src/x.yml"
   print 'a = 1' >"$WORKSPACE/src/x.toml"
-  print '# Title' >"$WORKSPACE/.github/README.md"
+  print '# Title' | tee "$WORKSPACE"/{.github,test/fixtures}/README.md >/dev/null
   print '#  Broken  ' >"$WORKSPACE/test/fixtures/sample.md"
   print 'return {}' >"$WORKSPACE/src/neovim/init.lua"
   print '#!/bin/sh' >"$WORKSPACE/src/scripts/tool"
@@ -102,6 +102,7 @@ test_all_markdown_files_are_linted_but_the_broken_sample() {
   run_job lint markdown Linux
   assert_equals "$RC" 0 "$OUT"
   assert_contains "$(<"$CALLS")" ".github/README.md"
+  assert_contains "$(<"$CALLS")" "test/fixtures/README.md"
   assert_not_contains "$(<"$CALLS")" "test/fixtures/sample.md"
 }
 
@@ -202,6 +203,7 @@ test_python_job_has_zsh_before_the_cortex_tests() {
   installed="${calls[(i)sudo apt-get install *zsh*]}"
   tested="${calls[(i)python -m pytest *]}"
   assert_less_than "$tested" $((${#calls} + 1)) "pytest was not run"
+  assert_match "${calls[tested]} " ' -rs ' "the log does not say why a test was skipped"
   assert_less_than "$installed" "$tested" "zsh is not installed before pytest: ${(j:; :)calls}"
 }
 
