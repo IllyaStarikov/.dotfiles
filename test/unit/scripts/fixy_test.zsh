@@ -905,6 +905,19 @@ test_help_documents_every_mode() {
   done
 }
 
+# Debian and Ubuntu have the column command in an extra package.
+test_help_lists_every_extension_without_the_column_command() {
+  fresh_dir
+  make_bare_path jq
+  PATH="$BARE_PATH" fixy --help
+  assert_success $RC
+  assert_empty "$ERR"
+  local -a listed=(${=${OUT#*SUPPORTED EXTENSIONS:}%%SUPPORTED TYPES*})
+  local -a expected=($(jq -r '.extensions | keys[]' "$DOTFILES_DIR/config/fixy.json"))
+  assert_greater_than ${#expected} 20
+  assert_equals "${(j: :)${(@o)listed}}" "${(j: :)${(@o)expected}}"
+}
+
 # Print what fixy documents: the comment at the top of the script, then --help.
 documentation() {
   local line

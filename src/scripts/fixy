@@ -772,7 +772,7 @@ CONFIGURATION:
   - Config file: ~/.dotfiles/config/fixy.json
 
 SUPPORTED EXTENSIONS:
-$(echo "${CONFIG[extensions]:-}" | tr ' ' '\n' | sort | column -c 80)
+$(COLUMNS=80 print -rc -- ${(o)=CONFIG[extensions]:-})
 
 SUPPORTED TYPES (for --type option):
 $(get_supported_types)
