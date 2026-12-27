@@ -47,7 +47,7 @@ M.colors = {
     },
     inactive_tab = {
       bg_color = "#41434e",
-      fg_color = "#6272a4",
+      fg_color = "#f8f8f2",
     },
     inactive_tab_hover = {
       bg_color = "#44475a",

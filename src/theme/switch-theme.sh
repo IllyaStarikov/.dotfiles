@@ -101,34 +101,54 @@ get_theme_path() {
   echo "$SCRIPT_DIR/$family/$variant"
 }
 
-# Map theme to valid bat syntax theme
-# bat --list-themes shows available themes
+# Get the bat syntax theme for a theme and its mode (light or dark).
+# delta follows BAT_THEME too, so the names in themes.json have to be ones that
+# both `bat --list-themes` and `delta --list-syntax-themes` print.
 get_bat_theme() {
   local theme_name="$1"
-  local variant="$2"
-  local family="${theme_name%%_*}"
+  local mode="$2"
+  local bat_theme=""
 
-  case "$family" in
-    catppuccin) echo "Catppuccin ${(C)variant}" ;; # Capitalize variant (zsh syntax; ${variant^} is a bashism that dies here)
-    dracula) echo "Dracula" ;;
-    github) [[ "$variant" == "light" ]] && echo "GitHub" || echo "Visual Studio Dark+" ;;
-    gruvbox) [[ "$variant" == "light" ]] && echo "gruvbox-light" || echo "gruvbox-dark" ;;
-    monokai) echo "Monokai Extended" ;;
-    nord) echo "Nord" ;;
-    onedarkpro|atomone) echo "OneHalfDark" ;;
-    *) [[ "$variant" == "light" ]] && echo "OneHalfLight" || echo "OneHalfDark" ;;
-  esac
-}
+  if has_jq && [[ -f "$THEMES_JSON" ]]; then
+    bat_theme=$(jq -r --arg family "${theme_name%%_*}" --arg variant "${theme_name#*_}" \
+      '.families[$family].variants[$variant].bat_theme // empty' "$THEMES_JSON" 2>/dev/null) || true
+  fi
 
-# Map theme to valid delta syntax theme (same as bat)
-get_delta_theme() {
-  get_bat_theme "$1" "$2"
+  if [[ -z "$bat_theme" ]]; then
+    [[ "$mode" == "light" ]] && bat_theme="OneHalfLight" || bat_theme="OneHalfDark"
+  fi
+  echo "$bat_theme"
 }
 
 # Get fzf color scheme based on variant
 get_fzf_color() {
   local variant="$1"
   [[ "$variant" == "light" ]] && echo "light" || echo "dark"
+}
+
+# Get the highlight style for zsh-autosuggestions: the text color blended into
+# the background. The plugin's own default is palette color 8, which is close to
+# invisible in many themes. Light themes need more of the text color.
+get_suggestion_style() {
+  local colors_file="$(get_theme_path "$1")/colors.sh"
+  local mode="$2"
+  if [[ ! -f "$colors_file" ]]; then
+    echo "fg=8"
+    return
+  fi
+
+  local FOREGROUND BACKGROUND
+  source "$colors_file"
+  local -i percent=65 i fg bg
+  [[ "$mode" == "light" ]] && percent=80
+  local color="" channel
+  for i in 2 4 6; do
+    fg=$((16#${FOREGROUND[i,i+1]}))
+    bg=$((16#${BACKGROUND[i,i+1]}))
+    printf -v channel '%02x' $(((fg * percent + bg * (100 - percent) + 50) / 100))
+    color+="$channel"
+  done
+  echo "fg=#$color"
 }
 
 # Display usage information and available options
@@ -152,7 +172,8 @@ Theme Switcher - Synchronize terminal themes with macOS appearance
 OPTIONS:
     (no args)           Interactive picker with live color preview
     -p, --pick          Force interactive picker
-    --auto              Auto-detect from macOS appearance (skip picker)
+    auto, --auto        Auto-detect from macOS appearance (skip picker)
+    -v, --verbose       Print each file written; goes before other options
     -h, --help, help    Show this help message
     -l, --list [FAMILY] List all themes, or variants in a family
     --local THEME       Change terminal + tmux for THIS session (no global config)
@@ -430,6 +451,8 @@ interactive_picker() {
     --tabstop=22 \
   )
 
+  clear_pane_colors /dev/tty
+
   # If cancelled (empty selection), restore original colors and tmux
   if [[ -z "$selected" ]]; then
     if [[ -n "$current_theme" ]]; then
@@ -439,7 +462,9 @@ interactive_picker() {
       local colors_file="$theme_dir/colors.sh"
       local tmux_file="$theme_dir/tmux.conf"
 
-      if [[ -f "$colors_file" ]]; then
+      # Inside tmux the preview only colored this pane, not the terminal, and
+      # clear_pane_colors has already undone that.
+      if [[ -z "${TMUX:-}" && -f "$colors_file" ]]; then
         source "$colors_file"
 
         # Helper to convert hex to OSC rgb format
@@ -486,15 +511,27 @@ print_shell_exports() {
   # copy at ~/.config/starship.toml (written by update_app_themes) is what
   # Starship picks up via its default lookup.
   local bat_theme=$(get_bat_theme "$THEME" "$VARIANT")
-  local delta_theme=$(get_delta_theme "$THEME" "$VARIANT")
   local fzf_color=$(get_fzf_color "$VARIANT")
+  local suggestion_style=$(get_suggestion_style "$THEME" "$VARIANT")
   cat <<EOF
 export MACOS_THEME="$THEME"
 export MACOS_VARIANT="$VARIANT"
 export BAT_THEME="$bat_theme"
-export DELTA_SYNTAX_THEME="$delta_theme"
 export FZF_COLOR="$fzf_color"
+export ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="$suggestion_style"
 EOF
+}
+
+# Drop the colors this tmux pane has set for itself.
+# Plain OSC sequences inside tmux (the picker's preview, other programs) are
+# kept by tmux as overrides of that pane. A theme switch changes the terminal
+# around tmux, so it would not show in a pane that still has them.
+clear_pane_colors() {
+  local tty_target="$1"
+  [[ -n "${TMUX:-}" ]] || return 0
+  # Reset the palette, foreground, background and cursor
+  { printf '\033]104\007\033]110\007\033]111\007\033]112\007' > "$tty_target"; } \
+    2>/dev/null || true
 }
 
 # Send OSC escape sequences to change THIS terminal's colors
@@ -544,6 +581,8 @@ set_terminal_colors() {
     fi
   }
 
+  clear_pane_colors "$tty_target"
+
   # OSC 10: Set foreground color
   _osc "10" "$(_hex_to_osc_rgb "$FOREGROUND")"
 
@@ -569,6 +608,17 @@ if [[ "${1:-}" == "-v" || "${1:-}" == "--verbose" ]]; then
   shift
 fi
 
+# Default themes (from JSON config or environment, with fallbacks)
+if has_jq && [[ -f "$THEMES_JSON" ]]; then
+  _json_light=$(jq -r '.defaults.light // "tokyonight_day"' "$THEMES_JSON" 2>/dev/null)
+  _json_dark=$(jq -r '.defaults.dark // "tokyonight_storm"' "$THEMES_JSON" 2>/dev/null)
+  LIGHT_THEME="${THEME_LIGHT:-$_json_light}"
+  DARK_THEME="${THEME_DARK:-$_json_dark}"
+else
+  LIGHT_THEME="${THEME_LIGHT:-tokyonight_day}"
+  DARK_THEME="${THEME_DARK:-tokyonight_storm}"
+fi
+
 # Check for help, list, pick, or auto options
 case "${1:-}" in
   -h | --help | help)
@@ -585,26 +635,26 @@ case "${1:-}" in
     THEME=$(interactive_picker) || exit 0
     shift
     ;;
-  --auto)
+  auto | --auto)
     # Auto-detect from the OS appearance setting. macOS uses
     # AppleInterfaceStyle (literal "Dark" → dark mode); GNOME exposes
     # `color-scheme` via gsettings ("prefer-dark" → dark mode).
     if [[ "$(uname)" == Darwin ]]; then
       if defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q "Dark"; then
-        THEME="${THEME_DARK:-tokyonight_storm}"
+        THEME="$DARK_THEME"
       else
-        THEME="${THEME_LIGHT:-tokyonight_day}"
+        THEME="$LIGHT_THEME"
       fi
     elif command -v gsettings >/dev/null 2>&1; then
       if gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q "dark"; then
-        THEME="${THEME_DARK:-tokyonight_storm}"
+        THEME="$DARK_THEME"
       else
-        THEME="${THEME_LIGHT:-tokyonight_day}"
+        THEME="$LIGHT_THEME"
       fi
     else
       # No OS appearance signal available; pick the dark default to match
       # most terminal users' implicit preference.
-      THEME="${THEME_DARK:-tokyonight_storm}"
+      THEME="$DARK_THEME"
     fi
     echo "Auto-detected theme: $THEME"
     shift
@@ -626,17 +676,6 @@ fi
 
 # Set theme from first argument (unless already set by --pick or --auto)
 [[ -z "${THEME:-}" ]] && THEME="${1:-}"
-
-# Default themes (from JSON config or environment, with fallbacks)
-if has_jq && [[ -f "$THEMES_JSON" ]]; then
-  _json_light=$(jq -r '.defaults.light // "tokyonight_day"' "$THEMES_JSON" 2>/dev/null)
-  _json_dark=$(jq -r '.defaults.dark // "tokyonight_storm"' "$THEMES_JSON" 2>/dev/null)
-  LIGHT_THEME="${THEME_LIGHT:-$_json_light}"
-  DARK_THEME="${THEME_DARK:-$_json_dark}"
-else
-  LIGHT_THEME="${THEME_LIGHT:-tokyonight_day}"
-  DARK_THEME="${THEME_DARK:-tokyonight_storm}"
-fi
 
 # Interactive picker or auto-detect when no theme specified
 if [[ -z "$THEME" ]]; then
@@ -744,6 +783,11 @@ release_lock() {
 # Cleanup on exit
 trap release_lock EXIT
 
+# Print what an alias in themes.json stands for, or nothing
+get_alias_target() {
+  jq -r --arg name "$1" '.aliases[$name] // empty' "$THEMES_JSON" 2>/dev/null
+}
+
 # Map user input to canonical theme names
 # Supports: two-argument syntax (github dark), full names (github_dark), aliases (storm)
 # Reads from JSON configuration for alias resolution and mode detection
@@ -761,18 +805,19 @@ determine_theme() {
   if has_jq && [[ -f "$THEMES_JSON" ]]; then
     # Check aliases first
     local alias_target
-    alias_target=$(jq -r ".aliases.\"$THEME\" // empty" "$THEMES_JSON" 2>/dev/null)
+    alias_target=$(get_alias_target "$THEME")
+
+    # LIGHT_THEME and DARK_THEME already honor THEME_LIGHT and THEME_DARK, and
+    # those may name an alias themselves.
+    case "$alias_target" in
+      defaults.light) THEME="$LIGHT_THEME" ;;
+      defaults.dark) THEME="$DARK_THEME" ;;
+    esac
+    [[ "$alias_target" == defaults.* ]] && alias_target=$(get_alias_target "$THEME")
 
     if [[ -n "$alias_target" ]]; then
-      if [[ "$alias_target" == "defaults."* ]]; then
-        # Resolve defaults.light or defaults.dark
-        local default_key="${alias_target#defaults.}"
-        THEME=$(jq -r ".defaults.$default_key" "$THEMES_JSON" 2>/dev/null)
-        [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved default $default_key -> $THEME" >&2
-      else
-        THEME="$alias_target"
-        [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
-      fi
+      THEME="$alias_target"
+      [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
     fi
 
     # Get mode (light/dark) from JSON
@@ -852,16 +897,16 @@ check_current_theme() {
 save_theme_state() {
   local theme_file_tmp="$CONFIG_DIR/current-theme.sh.tmp.$$"
   local bat_theme=$(get_bat_theme "$THEME" "$VARIANT")
-  local delta_theme=$(get_delta_theme "$THEME" "$VARIANT")
   local fzf_color=$(get_fzf_color "$VARIANT")
+  local suggestion_style=$(get_suggestion_style "$THEME" "$VARIANT")
   # STARSHIP_CONFIG deliberately not written; see print_shell_exports().
   cat >"$theme_file_tmp" <<EOF
 # Current theme configuration
 export MACOS_THEME="$THEME"
 export MACOS_VARIANT="$VARIANT"
 export BAT_THEME="$bat_theme"
-export DELTA_SYNTAX_THEME="$delta_theme"
 export FZF_COLOR="$fzf_color"
+export ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="$suggestion_style"
 EOF
   mv -f "$theme_file_tmp" "$CONFIG_DIR/current-theme.sh"
   chmod 644 "$CONFIG_DIR/current-theme.sh"
@@ -972,6 +1017,7 @@ update_wezterm_theme() {
       [[ -n "$color" ]] && osc_sequence+="\033]4;$i;$(_hex_to_osc_rgb "$color")\007"
     done
 
+    clear_pane_colors "$tty_target"
     _send_seq "$osc_sequence" "$tty_target"
     log "Applied OSC colors to current pane"
   fi
@@ -1120,6 +1166,7 @@ backup_config() {
   [[ -f "$CONFIG_DIR/current-theme.sh" ]] && cp "$CONFIG_DIR/current-theme.sh" "$backup_dir/"
   [[ -f "$ALACRITTY_DIR/theme.toml" ]] && cp "$ALACRITTY_DIR/theme.toml" "$backup_dir/"
   [[ -f "$WEZTERM_DIR/theme.lua" ]] && cp "$WEZTERM_DIR/theme.lua" "$backup_dir/"
+  [[ -f "$WEZTERM_DIR/current-theme" ]] && cp "$WEZTERM_DIR/current-theme" "$backup_dir/"
   [[ -f "$KITTY_DIR/theme.conf" ]] && cp "$KITTY_DIR/theme.conf" "$backup_dir/kitty-theme.conf"
   [[ -f "$TMUX_DIR/theme.conf" ]] && cp "$TMUX_DIR/theme.conf" "$backup_dir/"
   [[ -f "$STARSHIP_DIR/starship.toml" ]] && cp "$STARSHIP_DIR/starship.toml" "$backup_dir/"
@@ -1136,6 +1183,7 @@ restore_config() {
     [[ -f "$backup_dir/current-theme.sh" ]] && cp "$backup_dir/current-theme.sh" "$CONFIG_DIR/"
     [[ -f "$backup_dir/theme.toml" ]] && cp "$backup_dir/theme.toml" "$ALACRITTY_DIR/"
     [[ -f "$backup_dir/theme.lua" ]] && cp "$backup_dir/theme.lua" "$WEZTERM_DIR/"
+    [[ -f "$backup_dir/current-theme" ]] && cp "$backup_dir/current-theme" "$WEZTERM_DIR/"
     [[ -f "$backup_dir/kitty-theme.conf" ]] && cp "$backup_dir/kitty-theme.conf" "$KITTY_DIR/theme.conf"
     [[ -f "$backup_dir/theme.conf" ]] && cp "$backup_dir/theme.conf" "$TMUX_DIR/"
     [[ -f "$backup_dir/starship.toml" ]] && cp "$backup_dir/starship.toml" "$STARSHIP_DIR/"

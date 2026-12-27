@@ -8,6 +8,11 @@
 #
 # This script reads colors.json and applies it to templates to generate
 # app-specific configuration files.
+#
+# ENVIRONMENT:
+#   THEME_OUT_DIR   Write the terminal configs here instead of into the theme's
+#                   own directory. The Neovim colorscheme always goes to
+#                   ${XDG_CACHE_HOME:-~/.cache}/nvim/colors.
 
 set -euo pipefail
 
@@ -52,9 +57,9 @@ generate_from_template() {
     return 1
   fi
 
-  # Create temp file for sed script, ensure cleanup on any exit path
-  local sed_file
-  sed_file=$(mktemp)
+  # Create temp file for sed script; it is removed below on every path
+  local sed_file rc=0
+  sed_file=$(mktemp) || return 1
 
   {
     # Build sed script
@@ -70,13 +75,46 @@ generate_from_template() {
 
     # Read all color keys from JSON and build sed replacements
     # IMPORTANT: Use ascii_downcase to normalize hex colors - tmux has issues with uppercase hex
-    jq -r 'to_entries | .[] | select(.key != "name") | "s|{{\(.key)}}|\(.value | ascii_downcase)|g"' "$colors_json" >> "$sed_file"
+    jq -r 'to_entries | .[] | select(.key != "name")
+      | "s|{{\(.key)}}|\(.value | ascii_downcase)|g"' "$colors_json" >> "$sed_file" \
+      && sed -f "$sed_file" "$template_file"
+  } || rc=$?
+  rm -f "$sed_file"
+  return $rc
+}
 
-    # Apply all substitutions
-    sed -f "$sed_file" "$template_file"
-  } always {
-    rm -f "$sed_file"
-  }
+# Render a template into a file: render_to <dest> <generate_from_template args>
+# The file is replaced in one step, and only by a complete render. Neovim reads
+# its colorscheme at any moment and trusts a cached file that is newer than its
+# sources, so a truncated one would stay in use.
+render_to() {
+  local dest="$1"
+  shift
+  local tmp="$dest.tmp.$$"
+
+  # No always block here: under errexit a failing return leaves the script
+  # without running it.
+  if generate_from_template "$@" > "$tmp" && check_render "$tmp" "$1" \
+    && mv -f "$tmp" "$dest"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# Reject output that is empty or still has {{variables}} in it.
+check_render() {
+  local file="$1" template="$2"
+
+  if [[ ! -s "$file" ]]; then
+    echo "Error: nothing was generated from $template" >&2
+    return 1
+  fi
+  if grep -q '{{' "$file"; then
+    echo "Error: no value for these placeholders in $template:" >&2
+    grep -o '{{[^}]*}}' "$file" | sort -u >&2
+    return 1
+  fi
 }
 
 # Main function
@@ -100,7 +138,7 @@ main() {
   fi
 
   local theme_name
-  theme_name=$(jq -r '.name // "Unknown"' "$colors_json" 2>/dev/null)
+  theme_name=$(jq -r '.name // "Unknown"' "$colors_json")
 
   local mode
   mode=$(get_theme_mode "$family" "$variant")
@@ -112,22 +150,26 @@ main() {
   # Generate configs based on app parameter
   case "$app" in
     all)
-      generate_from_template "$TEMPLATES_DIR/tmux.conf" "$colors_json" "$theme_name"     > "$theme_dir/tmux.conf"
-      generate_from_template "$TEMPLATES_DIR/alacritty.toml" "$colors_json" "$theme_name" > "$theme_dir/alacritty.toml"
-      generate_from_template "$TEMPLATES_DIR/kitty.conf" "$colors_json" "$theme_name"    > "$theme_dir/kitty.conf"
-      generate_from_template "$TEMPLATES_DIR/wezterm.lua" "$colors_json" "$theme_name"   > "$theme_dir/wezterm.lua"
-      generate_from_template "$TEMPLATES_DIR/colors.sh" "$colors_json" "$theme_name"     > "$theme_dir/colors.sh"
+      local out_dir="${THEME_OUT_DIR:-$theme_dir}"
+      mkdir -p "$out_dir"
+
+      local config
+      for config in tmux.conf alacritty.toml kitty.conf wezterm.lua colors.sh; do
+        render_to "$out_dir/$config" "$TEMPLATES_DIR/$config" "$colors_json" "$theme_name"
+      done
 
       # Starship template uses {{directory_style}} variable set by mode
-      generate_from_template "$TEMPLATES_DIR/starship.toml" "$colors_json" "$theme_name" "" "$mode" > "$theme_dir/starship.toml"
+      render_to "$out_dir/starship.toml" \
+        "$TEMPLATES_DIR/starship.toml" "$colors_json" "$theme_name" "" "$mode"
 
       # Generate Neovim colorscheme
       if [[ -f "$TEMPLATES_DIR/neovim.lua" ]]; then
         mkdir -p "$nvim_colors_dir"
-        generate_from_template "$TEMPLATES_DIR/neovim.lua" "$colors_json" "$theme_name" "$colorscheme_name" > "$nvim_colors_dir/${colorscheme_name}.lua"
+        render_to "$nvim_colors_dir/${colorscheme_name}.lua" \
+          "$TEMPLATES_DIR/neovim.lua" "$colors_json" "$theme_name" "$colorscheme_name"
       fi
 
-      echo "Generated all configs for $theme_name in $theme_dir"
+      echo "Generated all configs for $theme_name in $out_dir"
       ;;
     tmux)
       generate_from_template "$TEMPLATES_DIR/tmux.conf" "$colors_json" "$theme_name"
@@ -149,8 +191,8 @@ main() {
       ;;
     neovim)
       mkdir -p "$nvim_colors_dir"
-      generate_from_template "$TEMPLATES_DIR/neovim.lua" "$colors_json" "$theme_name" "$colorscheme_name" \
-        > "$nvim_colors_dir/${colorscheme_name}.lua"
+      render_to "$nvim_colors_dir/${colorscheme_name}.lua" \
+        "$TEMPLATES_DIR/neovim.lua" "$colors_json" "$theme_name" "$colorscheme_name"
       echo "Generated $nvim_colors_dir/${colorscheme_name}.lua"
       ;;
     *)

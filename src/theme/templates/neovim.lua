@@ -34,8 +34,8 @@ M.colors = {
 }
 
 -- Blend fg over bg at the given alpha (0..1); both colors are "#rrggbb".
--- Used to derive markdown heading bands from the palette so they stay
--- readable in both light and dark variants.
+-- Used for backgrounds that carry a color under normal text, such as diff lines
+-- and markdown heading bands: they stay readable in light and dark variants.
 local function blend(fg, bg, alpha)
   local f = tonumber(fg:sub(2), 16)
   local b = tonumber(bg:sub(2), 16)
@@ -48,8 +48,50 @@ local function blend(fg, bg, alpha)
   return string.format("#%02x%02x%02x", out[1], out[2], out[3])
 end
 
+-- WCAG contrast ratio of two colors: 1 (same) to 21 (black on white).
+local function contrast(a, b)
+  local function luminance(color)
+    local value, sum = tonumber(color:sub(2), 16), 0
+    for i, weight in ipairs({ 0.2126, 0.7152, 0.0722 }) do
+      local v = math.floor(value / 256 ^ (3 - i)) % 256 / 255
+      sum = sum + weight * (v <= 0.03928 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4)
+    end
+    return sum
+  end
+  local la, lb = luminance(a), luminance(b)
+  return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
+end
+
+-- The muted color for text that is meant to be read, such as completion details.
+-- In many palettes c.muted is too close to the background for that, so it moves
+-- toward c.fg in small steps until it can be read on c.bg and on c.surface.
+local function readable_muted(c)
+  for step = 0, 20 do
+    local color = blend(c.fg, c.muted, step / 20)
+    if contrast(color, c.bg) >= 3 and contrast(color, c.surface) >= 2.5 then
+      return color
+    end
+  end
+  return c.fg
+end
+
+-- One level of rendered markdown headings: a band tinted with the accent of the
+-- level, and text in that accent unless it is too weak to be read on the band.
+local function heading(c, accent)
+  local band = blend(accent, c.bg, 0.12)
+  local text = contrast(accent, band) >= 3 and accent or c.fg
+  return { bg = band }, { fg = text, bold = true }
+end
+
 function M.setup()
   local c = M.colors
+  local subtle = readable_muted(c)
+  local h1_band, h1_text = heading(c, c.red)
+  local h2_band, h2_text = heading(c, c.magenta)
+  local h3_band, h3_text = heading(c, c.cyan)
+  local h4_band, h4_text = heading(c, c.green)
+  local h5_band, h5_text = heading(c, c.yellow)
+  local h6_band, h6_text = heading(c, c.blue)
 
   -- Reset all highlights
   vim.cmd("hi clear")
@@ -85,10 +127,10 @@ function M.setup()
     Folded = { fg = c.blue, bg = c.surface },
     FoldColumn = { fg = c.muted, bg = c.bg },
     NonText = { fg = c.muted },
-    SpecialKey = { fg = c.muted },
+    SpecialKey = { fg = subtle },
     Whitespace = { fg = c.muted },
     EndOfBuffer = { fg = c.bg },
-    Conceal = { fg = c.muted },
+    Conceal = { fg = subtle },
     Directory = { fg = c.blue },
     Title = { fg = c.blue, bold = true },
     Bold = { bold = true },
@@ -121,35 +163,39 @@ function M.setup()
     Question = { fg = c.blue },
     WarningMsg = { fg = c.yellow },
     ErrorMsg = { fg = c.red },
+    OkMsg = { fg = c.green },
 
     -- Quickfix
     QuickFixLine = { bg = c.selection, bold = true },
     qfFileName = { fg = c.blue },
-    qfLineNr = { fg = c.muted },
+    qfLineNr = { fg = subtle },
 
     -- Status/Tab line
     StatusLine = { fg = c.fg, bg = c.surface },
-    StatusLineNC = { fg = c.muted, bg = c.surface },
+    StatusLineNC = { fg = subtle, bg = c.surface },
     StatusLineTerm = { fg = c.fg, bg = c.surface },
-    StatusLineTermNC = { fg = c.muted, bg = c.surface },
+    StatusLineTermNC = { fg = subtle, bg = c.surface },
     TabLine = { fg = c.fg, bg = c.surface },
     TabLineFill = { bg = c.surface },
     TabLineSel = { fg = c.accent, bg = c.bg, bold = true },
     WinBar = { fg = c.fg, bg = c.surface },
-    WinBarNC = { fg = c.muted, bg = c.surface },
+    WinBarNC = { fg = subtle, bg = c.surface },
 
     -- Diff
-    DiffAdd = { bg = c.surface },
-    DiffChange = { bg = c.surface },
-    DiffDelete = { bg = c.surface },
-    DiffText = { bg = c.selection },
+    DiffAdd = { bg = blend(c.green, c.bg, 0.20) },
+    DiffChange = { bg = blend(c.blue, c.bg, 0.12) },
+    DiffDelete = { bg = blend(c.red, c.bg, 0.20) },
+    DiffText = { bg = blend(c.blue, c.bg, 0.35) },
+    Added = { fg = c.green },
+    Removed = { fg = c.red },
+    Changed = { fg = c.yellow },
     diffAdded = { fg = c.green },
     diffRemoved = { fg = c.red },
     diffChanged = { fg = c.yellow },
     diffOldFile = { fg = c.yellow },
     diffNewFile = { fg = c.green },
     diffFile = { fg = c.blue },
-    diffLine = { fg = c.muted },
+    diffLine = { fg = subtle },
     diffIndexLine = { fg = c.magenta },
 
     -- Spell
@@ -163,6 +209,7 @@ function M.setup()
     DiagnosticWarn = { fg = c.yellow },
     DiagnosticInfo = { fg = c.blue },
     DiagnosticHint = { fg = c.cyan },
+    DiagnosticOk = { fg = c.green },
     DiagnosticUnnecessary = { fg = c.muted },
     DiagnosticVirtualTextError = { fg = c.red, bg = c.surface },
     DiagnosticVirtualTextWarn = { fg = c.yellow, bg = c.surface },
@@ -180,7 +227,7 @@ function M.setup()
 
     -- Help
     helpCommand = { fg = c.blue, bg = c.surface },
-    helpExample = { fg = c.muted },
+    helpExample = { fg = subtle },
     helpBacktick = { fg = c.cyan },
 
     -- HTML headers
@@ -247,9 +294,9 @@ function M.setup()
     ["@constant.macro"] = { link = "Define" },
     ["@constructor"] = { fg = c.magenta },
     ["@constructor.tsx"] = { fg = c.blue },
-    ["@diff.delta"] = { link = "DiffChange" },
-    ["@diff.minus"] = { link = "DiffDelete" },
-    ["@diff.plus"] = { link = "DiffAdd" },
+    ["@diff.delta"] = { link = "Changed" },
+    ["@diff.minus"] = { link = "Removed" },
+    ["@diff.plus"] = { link = "Added" },
     ["@function"] = { link = "Function" },
     ["@function.builtin"] = { link = "Special" },
     ["@function.call"] = { link = "@function" },
@@ -275,6 +322,12 @@ function M.setup()
     ["@markup.environment"] = { link = "Macro" },
     ["@markup.environment.name"] = { link = "Type" },
     ["@markup.heading"] = { link = "Title" },
+    ["@markup.heading.1.markdown"] = h1_text,
+    ["@markup.heading.2.markdown"] = h2_text,
+    ["@markup.heading.3.markdown"] = h3_text,
+    ["@markup.heading.4.markdown"] = h4_text,
+    ["@markup.heading.5.markdown"] = h5_text,
+    ["@markup.heading.6.markdown"] = h6_text,
     ["@markup.italic"] = { italic = true },
     ["@markup.link"] = { fg = c.cyan },
     ["@markup.link.label"] = { link = "SpecialChar" },
@@ -342,8 +395,8 @@ function M.setup()
     ["@text.title"] = { link = "Title" },
     ["@text.literal"] = { fg = c.green },
     ["@text.uri"] = { fg = c.blue, underline = true },
-    ["@text.diff.add"] = { link = "DiffAdd" },
-    ["@text.diff.delete"] = { link = "DiffDelete" },
+    ["@text.diff.add"] = { link = "Added" },
+    ["@text.diff.delete"] = { link = "Removed" },
     -- Additional treesitter captures
     ["@symbol"] = { fg = c.magenta },
     ["@parameter.reference"] = { fg = c.yellow },
@@ -354,8 +407,8 @@ function M.setup()
     LspReferenceRead = { bg = c.surface },
     LspReferenceWrite = { bg = c.surface },
     LspSignatureActiveParameter = { fg = c.accent },
-    LspCodeLens = { fg = c.muted },
-    LspInlayHint = { fg = c.muted, bg = c.surface },
+    LspCodeLens = { fg = subtle },
+    LspInlayHint = { fg = subtle, bg = c.surface },
     LspInfoBorder = { fg = c.border, bg = c.surface },
 
     -- Git signs
@@ -381,7 +434,7 @@ function M.setup()
     WhichKeySeparator = { fg = c.muted },
     WhichKeyFloat = { bg = c.surface },
     WhichKeyNormal = { fg = c.fg, bg = c.surface },
-    WhichKeyValue = { fg = c.muted },
+    WhichKeyValue = { fg = subtle },
 
     -- Indent guides
     IndentBlanklineChar = { fg = c.border },
@@ -728,8 +781,8 @@ function M.setup()
     SnacksPickerDir = { fg = c.blue, bold = true },
     SnacksPickerFile = { fg = c.fg },
     SnacksPickerDirectory = { fg = c.blue },
-    SnacksPickerPathIgnored = { fg = c.muted },
-    SnacksPickerPathHidden = { fg = c.muted },
+    SnacksPickerPathIgnored = { fg = subtle },
+    SnacksPickerPathHidden = { fg = subtle },
     SnacksPickerTree = { fg = c.border },
     SnacksPickerGitStatusAdded = { fg = c.green },
     SnacksPickerGitStatusModified = { fg = c.yellow },
@@ -737,7 +790,7 @@ function M.setup()
     SnacksPickerGitStatusRenamed = { fg = c.cyan },
     SnacksPickerGitStatusUntracked = { fg = c.cyan },
     SnacksPickerGitStatusStaged = { fg = c.green },
-    SnacksPickerGitStatusIgnored = { fg = c.muted },
+    SnacksPickerGitStatusIgnored = { fg = subtle },
     SnacksPickerSelected = { fg = c.accent, bold = true },
     SnacksPickerMatch = { fg = c.accent, bold = true },
     SnacksPickerPrompt = { fg = c.accent },
@@ -770,7 +823,7 @@ function M.setup()
     BlinkCmpMenuBorder = { fg = c.border, bg = c.surface },
     BlinkCmpMenuSelection = { bg = c.selection },
     BlinkCmpLabel = { fg = c.fg },
-    BlinkCmpLabelDeprecated = { fg = c.muted, strikethrough = true },
+    BlinkCmpLabelDeprecated = { fg = subtle, strikethrough = true },
     BlinkCmpLabelMatch = { fg = c.accent, bold = true },
     BlinkCmpKind = { fg = c.accent },
     BlinkCmpKindClass = { fg = c.yellow },
@@ -894,18 +947,20 @@ function M.setup()
     DapUIWatchesValue = { fg = c.green },
 
     -- Gitsigns (extended)
-    GitSignsAddLn = { bg = c.green },
+    -- Add and delete are shown by the background only. The Inline groups mark the
+    -- changed words on top of the Preview groups, so colored text would vanish.
+    GitSignsAddLn = { bg = blend(c.green, c.bg, 0.15) },
     GitSignsAddNr = { fg = c.green },
-    GitSignsChangeLn = { bg = c.yellow },
+    GitSignsChangeLn = { bg = blend(c.yellow, c.bg, 0.15) },
     GitSignsChangeNr = { fg = c.yellow },
-    GitSignsDeleteLn = { bg = c.red },
+    GitSignsDeleteLn = { bg = blend(c.red, c.bg, 0.15) },
     GitSignsDeleteNr = { fg = c.red },
-    GitSignsCurrentLineBlame = { fg = c.muted, italic = true },
-    GitSignsAddInline = { bg = c.green },
-    GitSignsChangeInline = { bg = c.yellow },
-    GitSignsDeleteInline = { bg = c.red },
-    GitSignsAddPreview = { fg = c.green },
-    GitSignsDeletePreview = { fg = c.red },
+    GitSignsCurrentLineBlame = { fg = subtle, italic = true },
+    GitSignsAddInline = { bg = blend(c.green, c.bg, 0.30) },
+    GitSignsChangeInline = { bg = blend(c.yellow, c.bg, 0.30) },
+    GitSignsDeleteInline = { bg = blend(c.red, c.bg, 0.30) },
+    GitSignsAddPreview = { fg = c.fg, bg = blend(c.green, c.bg, 0.15) },
+    GitSignsDeletePreview = { fg = c.fg, bg = blend(c.red, c.bg, 0.15) },
 
     -- vim-gitgutter (older git plugin, still popular)
     GitGutterAdd = { fg = c.green },
@@ -916,9 +971,9 @@ function M.setup()
     TroubleCount = { fg = c.magenta, bg = c.surface },
     TroubleNormal = { fg = c.fg, bg = c.bg },
     TroubleNormalNC = { fg = c.fg, bg = c.bg },
-    TroublePos = { fg = c.muted },
+    TroublePos = { fg = subtle },
     TroublePreview = { bg = c.surface },
-    TroubleSource = { fg = c.muted },
+    TroubleSource = { fg = subtle },
     TroubleText = { fg = c.fg },
     TroubleIndent = { fg = c.border },
     TroubleIndentFoldClosed = { fg = c.border },
@@ -1133,21 +1188,20 @@ function M.setup()
     RenderMarkdownTableHead = { fg = c.red },
     RenderMarkdownTableRow = { fg = c.yellow },
     RenderMarkdownCodeInline = { link = "@markup.raw.markdown_inline" },
-    -- Heading foregrounds are RenderMarkdownH1..H6 (no "Fg" suffix — that is
-    -- the group name render-markdown.nvim actually reads); backgrounds blend
-    -- each accent over the theme background so the bands track the palette.
+    -- RenderMarkdownH1..H6 color only the icon in front of a heading. Its text
+    -- keeps the treesitter group, @markup.heading.N.markdown.
     RenderMarkdownH1 = { fg = c.red, bold = true },
-    RenderMarkdownH1Bg = { bg = blend(c.red, c.bg, 0.30) },
+    RenderMarkdownH1Bg = h1_band,
     RenderMarkdownH2 = { fg = c.magenta, bold = true },
-    RenderMarkdownH2Bg = { bg = blend(c.magenta, c.bg, 0.30) },
+    RenderMarkdownH2Bg = h2_band,
     RenderMarkdownH3 = { fg = c.cyan, bold = true },
-    RenderMarkdownH3Bg = { bg = blend(c.cyan, c.bg, 0.30) },
+    RenderMarkdownH3Bg = h3_band,
     RenderMarkdownH4 = { fg = c.green, bold = true },
-    RenderMarkdownH4Bg = { bg = blend(c.green, c.bg, 0.30) },
+    RenderMarkdownH4Bg = h4_band,
     RenderMarkdownH5 = { fg = c.yellow, bold = true },
-    RenderMarkdownH5Bg = { bg = blend(c.yellow, c.bg, 0.30) },
+    RenderMarkdownH5Bg = h5_band,
     RenderMarkdownH6 = { fg = c.blue, bold = true },
-    RenderMarkdownH6Bg = { bg = blend(c.blue, c.bg, 0.30) },
+    RenderMarkdownH6Bg = h6_band,
 
     -- headlines.nvim
     CodeBlock = { bg = c.surface },
@@ -1348,11 +1402,11 @@ function M.setup()
     CmpDocumentationBorder = { fg = c.border, bg = c.surface },
     CmpGhostText = { fg = c.muted },
     CmpItemAbbr = { fg = c.fg },
-    CmpItemAbbrDeprecated = { fg = c.muted, strikethrough = true },
+    CmpItemAbbrDeprecated = { fg = subtle, strikethrough = true },
     CmpItemAbbrMatch = { fg = c.accent, bold = true },
     CmpItemAbbrMatchFuzzy = { fg = c.accent, bold = true },
     CmpItemKindDefault = { fg = c.muted },
-    CmpItemMenu = { fg = c.muted },
+    CmpItemMenu = { fg = subtle },
     CmpItemKindText = { fg = c.fg },
     CmpItemKindMethod = { fg = c.blue },
     CmpItemKindFunction = { fg = c.blue },

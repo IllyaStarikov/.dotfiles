@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
-# Theme validation script - ensures all themes have required files
-# Validates theme completeness and symlink integrity for theme switcher
+# Theme validation script - ensures all themes have required files and are readable
+# Validates theme completeness and symlink integrity for theme switcher, and the
+# contrast of text in Neovim and the terminals (needs nvim and jq)
 # JSON-driven: reads theme list from config/themes.json
 
 set -euo pipefail
@@ -60,6 +61,27 @@ get_theme_path() {
   echo "$SCRIPT_DIR/$family/$variant"
 }
 
+# Measure the contrast of the given themes and print what is too faint. The
+# Neovim colorschemes are generated into a scratch directory for this, so the
+# ones in use are left alone.
+check_contrast() {
+  local scratch rc=0 theme
+  local -i started=0
+  scratch=$(mktemp -d) || return 1
+  for theme in "$@"; do
+    XDG_CACHE_HOME="$scratch" "$SCRIPT_DIR/generate-theme.sh" \
+      "${theme%%_*}" "${theme#*_}" neovim >/dev/null &
+    started+=1
+    (( started % 8 )) || wait
+  done
+  wait
+  XDG_CACHE_HOME="$scratch" XDG_STATE_HOME="$scratch" XDG_DATA_HOME="$scratch" \
+    nvim --headless --clean -i NONE -n -l "$SCRIPT_DIR/check-contrast.lua" \
+    "$SCRIPT_DIR" "$scratch/nvim/colors" "$@" 2>&1 || rc=1
+  rm -rf "$scratch"
+  return $rc
+}
+
 echo "Validating theme configurations..."
 echo "===================================="
 echo ""
@@ -82,6 +104,7 @@ TOTAL_THEMES=0
 VALID_THEMES=0
 INVALID_THEMES=0
 MISSING_THEMES=0
+COMPLETE_THEMES=()
 
 # Get expected themes from JSON
 EXPECTED_THEMES=($(get_all_themes_from_json))
@@ -115,6 +138,7 @@ for theme_name in "${EXPECTED_THEMES[@]}"; do
   if [[ "$THEME_VALID" == true ]]; then
     echo -e "${GREEN}[OK]${NC} $theme_name"
     VALID_THEMES=$((VALID_THEMES + 1))
+    COMPLETE_THEMES+=("$theme_name")
 
     # Report presence of optional enhancements
     for file in "${OPTIONAL_FILES[@]}"; do
@@ -174,6 +198,21 @@ if [[ $ORPHANED -eq 0 ]]; then
   echo -e "${GREEN}[OK]${NC} No orphaned directories"
 fi
 
+echo ""
+echo "Checking the contrast of text..."
+echo "--------------------------------"
+UNREADABLE=false
+if ! has_jq; then
+  echo -e "${YELLOW}[WARN]${NC} Contrast not checked: jq is not installed"
+elif ! command -v nvim &>/dev/null; then
+  echo -e "${YELLOW}[WARN]${NC} Contrast not checked: nvim is not installed"
+elif check_contrast "${COMPLETE_THEMES[@]}"; then
+  echo -e "${GREEN}[OK]${NC} All text is readable"
+else
+  echo -e "${RED}[ERROR]${NC} The themes above have text that is hard to read"
+  UNREADABLE=true
+fi
+
 # Display validation summary
 echo ""
 echo "===================================="
@@ -210,7 +249,7 @@ else
 fi
 
 # Exit with status code indicating validation results
-if [[ $INVALID_THEMES -gt 0 ]] || [[ $MISSING_THEMES -gt 0 ]]; then
+if [[ $INVALID_THEMES -gt 0 || $MISSING_THEMES -gt 0 || "$UNREADABLE" == true ]]; then
   echo ""
   echo -e "${RED}Validation failed. Some themes need attention.${NC}"
   exit 1

@@ -11,7 +11,7 @@ M.colors = {
   cursor_fg = "#292d3e",
   cursor_border = "#a6accd",
   selection_fg = "#a6accd",
-  selection_bg = "#676e95",
+  selection_bg = "#4e5579",
 
   -- ANSI colors
   ansi = {
@@ -47,10 +47,10 @@ M.colors = {
     },
     inactive_tab = {
       bg_color = "#424655",
-      fg_color = "#676e95",
+      fg_color = "#a6accd",
     },
     inactive_tab_hover = {
-      bg_color = "#676e95",
+      bg_color = "#4e5579",
       fg_color = "#c792ea",
       italic = false,
     },
@@ -59,7 +59,7 @@ M.colors = {
       fg_color = "#c792ea",
     },
     new_tab_hover = {
-      bg_color = "#676e95",
+      bg_color = "#4e5579",
       fg_color = "#c792ea",
       italic = false,
     },

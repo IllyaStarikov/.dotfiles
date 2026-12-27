@@ -1,0 +1,46 @@
+#!/usr/bin/env zsh
+# Renders parts of the generated prompt configuration with the real starship.
+
+export TEST_DIR="${TEST_DIR:-${0:A:h}/../..}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
+
+source "$TEST_DIR/lib/test_helpers.zsh"
+
+describe "Theme prompt"
+
+if ! command -v starship >/dev/null 2>&1; then
+  skip "starship is not installed"
+  exit 77
+fi
+
+sandbox_theme
+export STARSHIP_CONFIG="$DOTFILES_DIR/src/theme/tokyonight/night/starship.toml"
+export STARSHIP_CACHE="$HOME/.cache/starship" STARSHIP_SHELL=""
+unset STARSHIP_LOG
+
+# Remove color sequences from the text in $1.
+plain() {
+  print -r -- "$1" | sed $'s/\e\\[[0-9;]*m//g'
+}
+
+# The folder name is replaced by an icon, so without one nothing is left.
+test_known_folders_have_an_icon() {
+  local folder shown
+  for folder in Documents Downloads Music Pictures Projects; do
+    mkdir -p "$HOME/$folder"
+    shown="$(plain "$(cd "$HOME/$folder" && starship module directory)")"
+    assert_contains "$shown" "~/" "$folder"
+    assert_not_empty "${${shown#*\~/}//[[:space:]]/}" "$folder is shown as '$shown'"
+  done
+}
+
+test_error_status_is_red_text() {
+  local shown
+  shown="$(starship module status --status 1)"
+  assert_contains "$(plain "$shown")" "ERROR"
+  assert_contains "$shown" $'\e[1;31m' "Bold red text"
+  assert_not_contains "$shown" "41m" "No red background"
+}
+
+run_test_functions
+run_tests

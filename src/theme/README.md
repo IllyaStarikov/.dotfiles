@@ -31,9 +31,12 @@ theme -v storm       # Verbose output
 
 ```
 switch-theme.sh         # Main switching script (zsh)
-validate-themes.sh      # Theme validator
+validate-themes.sh      # Checks that every theme is complete and readable
+check-contrast.lua      # Minimum contrast of each kind of text, and the light
+                        #   palettes that stay below it; run by validate-themes.sh
 generate-theme.sh       # Generate configs from templates + colors.json
-regenerate-all.sh       # Regenerate all 57 themes
+regenerate-all.sh       # Regenerate all 57 themes; --check lists the ones that
+                        #   differ from the generator's output and writes nothing
 templates/              # Template files for each app
   starship.toml         #   Uses {{directory_style}} for light/dark.
                         #   vicmd_symbol is bold yellow (vs green ❯) so
@@ -53,6 +56,10 @@ Note: Neovim colorscheme files are not stored in the variant directory.
 `generate-theme.sh` writes them directly into `~/.cache/nvim/colors/<family>_<variant>.lua`,
 which is added to Neovim's runtimepath at startup (see `src/neovim/ui.lua`).
 
+The generator replaces each file in one step and only with a complete render, so
+a failed run leaves the previous files in place. `THEME_OUT_DIR` sends the
+terminal configs to another directory.
+
 ## Generated Configs
 
 Theme switching copies configs atomically (not symlinks) to:
@@ -64,6 +71,10 @@ Theme switching copies configs atomically (not symlinks) to:
 - `~/.config/starship.toml` (whole file — the theme switcher owns it)
 - `~/.config/theme/current-theme.sh`
 
+The syntax theme for bat and delta (`BAT_THEME`) is the `bat_theme` of the
+variant in `config/themes.json`. Use a name that both `bat --list-themes` and
+`delta --list-syntax-themes` print.
+
 ## Integration
 
 ### Shell
@@ -71,9 +82,11 @@ Theme switching copies configs atomically (not symlinks) to:
 ```bash
 # Environment variables available after switching
 source ~/.config/theme/current-theme.sh
-# CURRENT_THEME="tokyonight_storm"
-# THEME_TYPE="dark"
-# MACOS_THEME="storm"
+# MACOS_THEME="tokyonight_storm"
+# MACOS_VARIANT="dark"
+# BAT_THEME="OneHalfDark"
+# FZF_COLOR="dark"
+# ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=#8991b4"   (text color blended into the background)
 ```
 
 ### Applications
@@ -99,11 +112,13 @@ source-file ~/.config/tmux/theme.conf
 | Flag | Description |
 |------|-------------|
 | (no args) | Interactive picker with live preview |
-| `--auto` | Auto-detect from macOS appearance |
+| `auto`, `--auto` | Auto-detect from macOS appearance |
+| `light`, `dark` | Default light or dark theme (`THEME_LIGHT` and `THEME_DARK` override) |
 | `--local [THEME]` | Session-only theming (terminal OSC + tmux session-local) |
-| `--list [FAMILY]` | List themes, optionally filtered by family |
-| `--pick` | Force interactive picker |
-| `--shell THEME` | Print shell exports to stdout |
+| `-l`, `--list [FAMILY]` | List themes, optionally filtered by family |
+| `-p`, `--pick` | Force interactive picker |
+| `-s`, `--shell THEME` | Print shell exports to stdout |
+| `-t`, `--terminal THEME` | Change only the colors of this terminal |
 | `--tmux THEME` | Reload tmux theme only |
 | `-v`, `--verbose` | Verbose output (composes with other flags) |
 | `-h`, `--help` | Show help |

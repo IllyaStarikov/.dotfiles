@@ -4,7 +4,7 @@
   "bg": "#292D3E",
   "black": "#676E95",
   "blue": "#82AAFF",
-  "border": "#676E95",
+  "border": "#4E5579",
   "bright_black": "#676E95",
   "bright_blue": "#82AAFF",
   "bright_cyan": "#89DDFF",
@@ -21,7 +21,7 @@
   "muted": "#676E95",
   "name": "Material Palenight",
   "red": "#F07178",
-  "selection_bg": "#676E95",
+  "selection_bg": "#4E5579",
   "surface": "#424655",
   "white": "#FFFFFF",
   "yellow": "#FFCB6B"

@@ -16,28 +16,28 @@
           "mode": "light",
           "neovim_colorscheme": "tokyonight-day",
           "neovim_style": "day",
-          "bat_theme": "tokyonight_day"
+          "bat_theme": "OneHalfLight"
         },
         "night": {
           "display_name": "Night",
           "mode": "dark",
           "neovim_colorscheme": "tokyonight-night",
           "neovim_style": "night",
-          "bat_theme": "tokyonight_night"
+          "bat_theme": "OneHalfDark"
         },
         "moon": {
           "display_name": "Moon",
           "mode": "dark",
           "neovim_colorscheme": "tokyonight-moon",
           "neovim_style": "moon",
-          "bat_theme": "tokyonight_moon"
+          "bat_theme": "OneHalfDark"
         },
         "storm": {
           "display_name": "Storm",
           "mode": "dark",
           "neovim_colorscheme": "tokyonight-storm",
           "neovim_style": "storm",
-          "bat_theme": "tokyonight_storm"
+          "bat_theme": "OneHalfDark"
         }
       }
     },
@@ -56,19 +56,19 @@
           "display_name": "Dark",
           "mode": "dark",
           "neovim_colorscheme": "github_dark",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "dark_dimmed": {
           "display_name": "Dark Dimmed",
           "mode": "dark",
           "neovim_colorscheme": "github_dark_dimmed",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "dark_high_contrast": {
           "display_name": "Dark High Contrast",
           "mode": "dark",
           "neovim_colorscheme": "github_dark_high_contrast",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "light_high_contrast": {
           "display_name": "Light High Contrast",
@@ -80,7 +80,7 @@
           "display_name": "Dark Default",
           "mode": "dark",
           "neovim_colorscheme": "github_dark_default",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "light_default": {
           "display_name": "Light Default",
@@ -92,7 +92,7 @@
           "display_name": "Dark Colorblind",
           "mode": "dark",
           "neovim_colorscheme": "github_dark_colorblind",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "light_colorblind": {
           "display_name": "Light Colorblind",
@@ -104,7 +104,7 @@
           "display_name": "Dark Tritanopia",
           "mode": "dark",
           "neovim_colorscheme": "github_dark_tritanopia",
-          "bat_theme": "GitHub"
+          "bat_theme": "OneHalfDark"
         },
         "light_tritanopia": {
           "display_name": "Light Tritanopia",
@@ -195,7 +195,7 @@
           "display_name": "Flat",
           "mode": "dark",
           "neovim_colorscheme": "onelight",
-          "bat_theme": "OneHalfLight"
+          "bat_theme": "OneHalfDark"
         },
         "vaporwave": {
           "display_name": "Vaporwave",
@@ -215,35 +215,35 @@
           "mode": "dark",
           "neovim_colorscheme": "material",
           "neovim_style": "darker",
-          "bat_theme": "Material"
+          "bat_theme": "OneHalfDark"
         },
         "palenight": {
           "display_name": "Palenight",
           "mode": "dark",
           "neovim_colorscheme": "material",
           "neovim_style": "palenight",
-          "bat_theme": "Material"
+          "bat_theme": "OneHalfDark"
         },
         "oceanic": {
           "display_name": "Oceanic",
           "mode": "dark",
           "neovim_colorscheme": "material",
           "neovim_style": "oceanic",
-          "bat_theme": "Material"
+          "bat_theme": "OneHalfDark"
         },
         "lighter": {
           "display_name": "Lighter",
           "mode": "light",
           "neovim_colorscheme": "material",
           "neovim_style": "lighter",
-          "bat_theme": "Material"
+          "bat_theme": "OneHalfLight"
         },
         "deep_ocean": {
           "display_name": "Deep Ocean",
           "mode": "dark",
           "neovim_colorscheme": "material",
           "neovim_style": "deep ocean",
-          "bat_theme": "Material"
+          "bat_theme": "OneHalfDark"
         }
       }
     },
@@ -256,19 +256,19 @@
           "display_name": "Light",
           "mode": "light",
           "neovim_colorscheme": "ayu-light",
-          "bat_theme": "ayu-light"
+          "bat_theme": "OneHalfLight"
         },
         "dark": {
           "display_name": "Dark",
           "mode": "dark",
           "neovim_colorscheme": "ayu-dark",
-          "bat_theme": "ayu-dark"
+          "bat_theme": "OneHalfDark"
         },
         "mirage": {
           "display_name": "Mirage",
           "mode": "dark",
           "neovim_colorscheme": "ayu-mirage",
-          "bat_theme": "ayu-mirage"
+          "bat_theme": "OneHalfDark"
         }
       }
     },
@@ -330,13 +330,13 @@
           "display_name": "Dark",
           "mode": "dark",
           "neovim_colorscheme": "night-owl",
-          "bat_theme": "night-owl"
+          "bat_theme": "OneHalfDark"
         },
         "light": {
           "display_name": "Light",
           "mode": "light",
           "neovim_colorscheme": "light-owl",
-          "bat_theme": "night-owl"
+          "bat_theme": "OneHalfLight"
         }
       }
     },

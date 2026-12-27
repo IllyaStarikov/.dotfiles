@@ -47,7 +47,7 @@ M.colors = {
     },
     inactive_tab = {
       bg_color = "{{surface}}",
-      fg_color = "{{muted}}",
+      fg_color = "{{fg}}",
     },
     inactive_tab_hover = {
       bg_color = "{{border}}",

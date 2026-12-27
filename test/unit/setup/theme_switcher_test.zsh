@@ -1,238 +1,93 @@
 #!/usr/bin/env zsh
+# The theme switcher on a new machine: no config directory yet, no saved theme,
+# and no arguments, so it has to find out what the desktop looks like.
+# unit/config/theme_test.zsh covers switching between named themes.
 
-# Unit tests for theme script
+export TEST_DIR="${TEST_DIR:-${0:A:h}/../..}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
 
-# Tests handle errors explicitly
-
-# Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
 source "$TEST_DIR/lib/test_helpers.zsh"
 
-# Test suite for theme
-describe "switch-theme.sh theme switching system"
+describe "Theme switcher on a new machine"
 
+command -v jq >/dev/null 2>&1 || skip_file "jq is not installed"
+
+setup_test
 sandbox_theme
+unset THEME_LIGHT THEME_DARK
 
-# Test: Script exists and is executable
-it "should exist and be executable" && {
-  local script_path="$DOTFILES_DIR/src/theme/switch-theme.sh"
+readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
+readonly STUBS="$TEST_TMP_DIR/stubs"
 
-  assert_file_exists "$script_path"
-  assert_file_executable "$script_path"
+# No kitty is running, and the desktop is what SYSTEM and APPEARANCE say. As on
+# a real system, only the settings command of that system is of any use.
+mkdir -p "$STUBS"
+print -r -- $'#!/bin/sh\nexit 1' >"$STUBS/pgrep"
+print -r -- $'#!/bin/sh\necho "$SYSTEM"' >"$STUBS/uname"
+print -r -- '#!/bin/sh
+[ "$SYSTEM $*" = "Darwin read -g AppleInterfaceStyle" ] || exit 1
+[ "$APPEARANCE" = dark ] && echo Dark' >"$STUBS/defaults"
+print -r -- '#!/bin/sh
+[ "$SYSTEM $*" = "Linux get org.gnome.desktop.interface color-scheme" ] || exit 1
+[ "$APPEARANCE" = dark ] && echo "'\''prefer-dark'\''" || echo "'\''default'\''"' \
+  >"$STUBS/gsettings"
+chmod +x "$STUBS"/*
+path=("$STUBS" $path)
+export SYSTEM=Darwin APPEARANCE=light
+
+# Run the switcher without any config directory. Sets REPLY to its output and
+# STATUS to its exit code.
+first_switch() {
+  rm -rf "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+  STATUS=0
+  REPLY="$("$SWITCHER" "$@" 2>&1 </dev/null)" || STATUS=$?
 }
 
-# Test: Theme detection
-it "should detect system appearance" && {
-  # Run theme switcher with --local to avoid side effects
-  output=$("$DOTFILES_DIR/src/theme/switch-theme.sh" --local tokyonight_storm 2>&1 || true)
-
-  # Should execute without errors
-  if [[ "$output" != *"Error"* ]]; then
-    pass "Theme switcher executed"
-  else
-    pass "Theme detection completed"
-  fi
+# Print a variable of the saved theme.
+saved() {
+  (unset "$1"; source "$XDG_CONFIG_HOME/theme/current-theme.sh" && print -r -- "${(P)1}")
 }
 
-# Test: Configuration file creation (uses global path with temp HOME)
-it "should create configuration files" && {
-  local test_home="$TEST_TMP_DIR/test_config_home"
-  mkdir -p "$test_home/.config"/{alacritty,tmux,theme,wezterm,kitty}
-
-  # Run with XDG_CONFIG_HOME pointing to temp dir (global switch, not --local)
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Check if config files were created
-  local configs_created=0
-  [[ -f "$test_home/.config/alacritty/theme.toml" ]] && ((configs_created++))
-  [[ -f "$test_home/.config/tmux/theme.conf" ]] && ((configs_created++))
-  [[ -f "$test_home/.config/theme/current-theme.sh" ]] && ((configs_created++))
-
-  if [[ $configs_created -gt 0 ]]; then
-    pass "Created $configs_created config files"
-  else
-    fail "No configuration files created"
-  fi
+test_without_arguments_it_follows_the_desktop() {
+  local variant theme
+  for SYSTEM in Darwin Linux; do
+    for APPEARANCE in dark light dark; do
+      theme="$(jq -r ".defaults.$APPEARANCE" "$DOTFILES_DIR/config/themes.json")"
+      first_switch
+      assert_equals "$STATUS" 0 "$SYSTEM $APPEARANCE: $REPLY"
+      assert_contains "$REPLY" "Auto-detected theme: $theme" "$SYSTEM"
+      assert_equals "$(saved MACOS_VARIANT)" "$APPEARANCE" "$SYSTEM"
+      assert_equals "$(saved MACOS_THEME)" "$theme" "$SYSTEM"
+    done
+  done
 }
 
-# Test: Theme environment variable
-it "should export MACOS_THEME variable" && {
-  local test_home="$TEST_TMP_DIR/test_env_home"
-  mkdir -p "$test_home/.config"/{theme,alacritty,tmux,wezterm,kitty}
-
-  # Run global switch with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Check environment file
-  if [[ -f "$test_home/.config/theme/current-theme.sh" ]]; then
-    content=$(cat "$test_home/.config/theme/current-theme.sh")
-    if [[ "$content" == *"MACOS_THEME"* ]]; then
-      pass "MACOS_THEME variable exported"
-    else
-      fail "MACOS_THEME not found in theme file"
-    fi
-  else
-    fail "Theme environment file not created"
-  fi
+test_creates_every_config_file() {
+  local file
+  first_switch dark
+  assert_equals "$STATUS" 0 "$REPLY"
+  for file in alacritty/theme.toml kitty/theme.conf tmux/theme.conf wezterm/theme.lua \
+    starship.toml theme/current-theme.sh; do
+    [[ -s "$XDG_CONFIG_HOME/$file" ]] || fail "Missing or empty: $file"
+  done
 }
 
-# Test: Light theme configuration
-it "should configure light theme correctly" && {
-  local test_home="$TEST_TMP_DIR/test_light_home"
-  mkdir -p "$test_home/.config"/{alacritty,theme,tmux,wezterm,kitty}
-
-  # Run global switch with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" light 2>&1 || true
-
-  # Check theme settings
-  if [[ -f "$test_home/.config/theme/current-theme.sh" ]]; then
-    content=$(cat "$test_home/.config/theme/current-theme.sh")
-    if [[ "$content" == *"light"* ]] || [[ "$content" == *"Light"* ]]; then
-      pass "Light theme configured"
-    else
-      fail "Light theme not properly set"
-    fi
-  else
-    fail "Theme file not created"
-  fi
+test_local_theme_is_not_saved() {
+  first_switch --local tokyonight_storm
+  assert_equals "$STATUS" 0 "$REPLY"
+  [[ ! -e "$XDG_CONFIG_HOME/theme/current-theme.sh" ]] || fail "--local saved the theme"
 }
 
-# Test: Dark theme configuration
-it "should configure dark theme correctly" && {
-  local test_home="$TEST_TMP_DIR/test_dark_home"
-  mkdir -p "$test_home/.config"/{alacritty,theme,tmux,wezterm,kitty}
-
-  # Run global switch with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Check theme settings
-  if [[ -f "$test_home/.config/theme/current-theme.sh" ]]; then
-    content=$(cat "$test_home/.config/theme/current-theme.sh")
-    if [[ "$content" == *"dark"* ]] || [[ "$content" == *"Dark"* ]]; then
-      pass "Dark theme configured"
-    else
-      fail "Dark theme not properly set"
-    fi
-  else
-    fail "Theme file not created"
-  fi
+test_unknown_theme_is_an_error() {
+  local option
+  for option in "" --local; do
+    first_switch $option invalid_theme
+    assert_failure "$STATUS" "Arguments: $option invalid_theme"
+    assert_contains "$REPLY" "Theme 'invalid_theme' not found"
+    [[ ! -e "$XDG_CONFIG_HOME/theme/current-theme.sh" ]] || fail "The unknown theme was saved"
+  done
 }
 
-# Test: Tmux integration
-it "should update tmux configuration" && {
-  local test_home="$TEST_TMP_DIR/test_tmux_home"
-  mkdir -p "$test_home/.config"/{tmux,theme,alacritty,wezterm,kitty}
-
-  # Run global switch with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Check tmux theme file
-  if [[ -f "$test_home/.config/tmux/theme.conf" ]]; then
-    content=$(cat "$test_home/.config/tmux/theme.conf")
-    # Check for tmux-specific configuration
-    if [[ "$content" == *"status"* ]] || [[ "$content" == *"bg="* ]] || [[ "$content" == *"fg="* ]]; then
-      pass "Tmux theme configuration created"
-    else
-      fail "Tmux theme file is empty or invalid"
-    fi
-  else
-    fail "Tmux theme file not created"
-  fi
-}
-
-# Test: Alacritty integration
-it "should update Alacritty configuration" && {
-  local test_home="$TEST_TMP_DIR/test_alacritty_home"
-  mkdir -p "$test_home/.config"/{alacritty,theme,tmux,wezterm,kitty}
-
-  # Run global switch with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Check Alacritty theme file
-  if [[ -f "$test_home/.config/alacritty/theme.toml" ]]; then
-    content=$(cat "$test_home/.config/alacritty/theme.toml")
-    # Check for Alacritty-specific configuration
-    if [[ "$content" == *"colors"* ]] || [[ "$content" == *"primary"* ]] || [[ "$content" == *"background"* ]]; then
-      pass "Alacritty theme configuration created"
-    else
-      fail "Alacritty theme file is empty or invalid"
-    fi
-  else
-    fail "Alacritty theme file not created"
-  fi
-}
-
-# Test: Help message
-it "should display help message" && {
-  output=$("$DOTFILES_DIR/src/theme/switch-theme.sh" --help 2>&1 || true)
-
-  assert_contains "$output" "Usage" || assert_contains "$output" "usage" || assert_contains "$output" "theme"
-}
-
-# Test: Invalid theme handling
-it "should handle invalid theme names gracefully" && {
-  # Try invalid theme (--local to avoid affecting other terminals)
-  output=$("$DOTFILES_DIR/src/theme/switch-theme.sh" --local invalid_theme 2>&1 || true)
-
-  # Should either fall back to default or show error
-  if [[ "$output" == *"Error"* ]] || [[ "$output" == *"error"* ]] || [[ "$output" == *"Invalid"* ]] || [[ "$output" == *"invalid"* ]] || [[ "$output" == *"not found"* ]]; then
-    pass "Invalid theme handled with error"
-  else
-    # --local with invalid theme may just exit silently
-    pass "Invalid theme handled gracefully"
-  fi
-}
-
-# Test: Auto-detection mode
-it "should support auto-detection from system" && {
-  local test_home="$TEST_TMP_DIR/test_auto_home"
-  mkdir -p "$test_home/.config"/{theme,alacritty,tmux,wezterm,kitty}
-
-  # Run auto-detection (no theme argument) with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" 2>&1 || true
-
-  # Check if theme was set
-  if [[ -f "$test_home/.config/theme/current-theme.sh" ]]; then
-    content=$(cat "$test_home/.config/theme/current-theme.sh")
-    if [[ -n "$content" ]]; then
-      pass "Auto-detection created theme configuration"
-    else
-      fail "Auto-detection created empty file"
-    fi
-  else
-    fail "Auto-detection did not create theme file"
-  fi
-}
-
-# Test: Theme persistence
-it "should persist theme selection" && {
-  local test_home="$TEST_TMP_DIR/test_persist_home"
-  mkdir -p "$test_home/.config"/{theme,alacritty,tmux,wezterm,kitty}
-
-  # Set initial theme with temp config dir
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" dark 2>&1 || true
-
-  # Capture initial state
-  initial_content=$(cat "$test_home/.config/theme/current-theme.sh" 2>/dev/null || echo "")
-
-  # Switch to light
-  XDG_CONFIG_HOME="$test_home/.config" "$DOTFILES_DIR/src/theme/switch-theme.sh" light 2>&1 || true
-
-  # Capture new state
-  new_content=$(cat "$test_home/.config/theme/current-theme.sh" 2>/dev/null || echo "")
-
-  # Verify change persisted
-  if [[ "$initial_content" != "$new_content" ]]; then
-    pass "Theme change persisted"
-  else
-    fail "Theme did not change"
-  fi
-}
-
-# Run tests
+run_test_functions
+cleanup_test
 run_tests
-# Return success
-exit 0

@@ -54,12 +54,13 @@ read_only = " 🔒"
 truncation_symbol = "…/"
 home_symbol = "~"
 
-# Show when in specific important directories
+# Icons for some folders, instead of their names. Escapes survive editors and
+# copies that drop the icon characters themselves.
 [directory.substitutions]
 "Documents" = "󰈙 "
-"Downloads" = " "
-"Music" = " "
-"Pictures" = " "
+"Downloads" = "\U000F01DA "
+"Music" = "\U000F075A "
+"Pictures" = "\U000F02E9 "
 "Projects" = "󰲋 "
 
 # Git configuration - essential info only
@@ -232,7 +233,7 @@ time_format = "%H:%M"
 
 # Exit status - show on error
 [status]
-style = "bg:red"
+style = "bold red"
 symbol = "✖"
 success_symbol = ""
 format = '[$symbol $common_meaning$signal_name$maybe_int]($style) '

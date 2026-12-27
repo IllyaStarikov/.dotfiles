@@ -75,14 +75,14 @@ _theme_aliases() {
 
 _arguments -C \
   '(-h --help)'{-h,--help}'[Show help message]' \
-  '(-l --list)'{-l,--list}'[List available themes]' \
-  '(-c --current)'{-c,--current}'[Show current theme]' \
-  '(-f --force)'{-f,--force}'[Force theme switch even if same]' \
-  '--local[Apply to current terminal only]' \
-  '--terminal[Update terminal colors only]' \
-  '--tmux[Update tmux only]' \
-  '--shell[Update shell prompt only]' \
-  '--neovim[Update neovim only]' \
+  '(-v --verbose)'{-v,--verbose}'[Print each file written]' \
+  '(-l --list)'{-l,--list}'[List themes, or variants of a family]::family:_theme_families' \
+  '(-p --pick)'{-p,--pick}'[Force interactive picker]' \
+  '--auto[Auto-detect from OS appearance]' \
+  '--local[Apply to this session only]' \
+  '(-t --terminal)'{-t,--terminal}'[Terminal colors only]:theme:_theme_full_names' \
+  '(-s --shell)'{-s,--shell}'[Shell exports only]:theme:_theme_full_names' \
+  '--tmux[tmux only]:theme:_theme_full_names' \
   '1: :->first_arg' \
   '2: :->second_arg' \
   && return 0
