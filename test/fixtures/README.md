@@ -28,10 +28,10 @@ TEST_FILE="$TEST_DIR/fixtures/sample.py"
 nvim --headless "$TEST_FILE" -c "lua vim.lsp.buf.hover()"
 
 # Test formatting
-fixy "$TEST_FILE" --check
+fixy --dry-run "$TEST_FILE"
 
-# Test syntax highlighting
-nvim "$TEST_FILE" -c "TSHighlightCapturesUnderCursor"
+# Show the highlight groups under the cursor
+nvim "$TEST_FILE" -c "Inspect"
 ```
 
 ## Why this directory exists
@@ -257,6 +257,6 @@ done
 ## Related Documentation
 
 - [Unit Tests](../unit/README.md) - How fixtures are used
-- [LSP Tests](../functional/lsp_completion_test.sh) - LSP testing
+- [LSP Tests](../functional/lsp_completion_test.zsh) - LSP testing
 - [Performance Tests](../performance/README.md) - Fixture benchmarks
 - [Test Helpers](../lib/README.md) - Fixture utilities

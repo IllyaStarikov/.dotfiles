@@ -4,41 +4,16 @@
 
 This directory contains isolated unit tests that validate individual components of the dotfiles repository. Each subdirectory tests a specific component in isolation, ensuring basic functionality without dependencies on other systems.
 
-### Directory Structure:
+### Files
 
-```
-unit/
-├── core_validation.zsh    # Core system validation (9.6KB)
-├── git/                   # Git configuration tests
-│   ├── git_scripts_test.sh
-│   ├── pre_commit_zsh_test.sh
-│   └── setup_git_signing_zsh_test.sh
-├── keybindings/           # Key binding validation
-│   └── keybinding_test.sh
-├── nvim/                  # Neovim configuration tests
-│   ├── init_zsh_test.sh
-│   ├── lsp_zsh_test.sh
-│   ├── plugin_loading_test.sh
-│   └── plugins_zsh_test.sh
-├── scripts/               # Utility script tests
-│   ├── comprehensive_scripts_test.sh
-│   ├── fixy_zsh_test.sh
-│   ├── scratchpad_zsh_test.sh
-│   └── update_zsh_test.sh
-├── setup/                 # Setup script tests
-│   ├── comprehensive_setup_test.sh
-│   ├── setup_zsh_test.sh
-│   └── symlinks_zsh_test.sh
-├── theme/                 # Theme system tests
-│   ├── comprehensive_theme_test.sh
-│   └── theme_zsh_test.sh
-├── tmux/                  # Tmux configuration tests
-│   └── tmux_conf_zsh_test.sh
-└── zsh/                   # Shell configuration tests
-    ├── aliases_zsh_test.sh
-    ├── plugins_zsh_test.sh
-    └── zshrc_zsh_test.sh
-```
+| Directory | What its tests cover |
+| --- | --- |
+| `config` | Files that programs read: terminals, tmux, zsh, themes, formatters, CI workflows |
+| `framework` | The test suite itself: the runner, the helpers, and the README files below `test/` |
+| `lib` | The zsh library in `src/lib` |
+| `nvim` | The Neovim configuration: options, mappings, commands, plugin specs, snippets |
+| `scripts` | The commands in `src/scripts`, and the git configuration and hook |
+| `setup` | `install.sh`, `update.sh`, `symlinks.sh` and `uninstall.sh` |
 
 ### How to run unit tests:
 
@@ -46,15 +21,12 @@ unit/
 # Run all unit tests
 ./test/runner.zsh --unit
 
-# Run specific component tests
+# Run the tests of one directory
 ./test/runner.zsh unit/nvim
 ./test/runner.zsh unit/setup
 
-# Run single test file
-./test/unit/nvim/init_zsh_test.sh
-
-# Run with verbose output
-TEST_DEBUG=1 ./test/runner.zsh --unit
+# Run a single file, with all of its output
+./test/runner.zsh unit/nvim/init_zsh_test.zsh -v
 
 # Run in CI mode
 CI=true ./test/runner.zsh --unit
@@ -100,76 +72,6 @@ Unit tests provide the first line of defense against configuration errors. They 
 - **Dependencies** - Missing dependencies cause runtime failures
 
 ## 3. Comprehensive overview
-
-### Test Categories:
-
-#### Configuration Validation (core_validation.zsh)
-
-Tests fundamental system requirements:
-
-- Shell version (Zsh 5.8+)
-- Required commands (git, nvim, tmux)
-- Directory structure
-- Symlink integrity
-- Environment variables
-
-#### Component-Specific Tests:
-
-**Git Tests** (`git/`)
-
-- Configuration file syntax
-- Hook executability
-- GPG signing setup
-- Alias definitions
-- Ignore patterns
-
-**Neovim Tests** (`nvim/`)
-
-- Lua syntax validation
-- Plugin loading checks
-- LSP configuration
-- Startup performance
-- Version requirements
-
-**Script Tests** (`scripts/`)
-
-- Shebang correctness
-- Syntax validation
-- Required dependencies
-- Permission checks
-- Function definitions
-
-**Setup Tests** (`setup/`)
-
-- Installation script integrity
-- Symlink creation logic
-- Backup mechanisms
-- Platform detection
-- Dry-run mode
-
-**Theme Tests** (`theme/`)
-
-- Theme file existence
-- Color scheme validation
-- Application integration
-- Switching logic
-- Lock file handling
-
-**Tmux Tests** (`tmux/`)
-
-- Configuration syntax
-- Plugin availability
-- Key binding conflicts
-- Status bar scripts
-- Version compatibility
-
-**Zsh Tests** (`zsh/`)
-
-- RC file syntax
-- Plugin loading
-- Alias definitions
-- Function availability
-- Completion setup
 
 ### Test Framework:
 
@@ -351,28 +253,6 @@ chmod +x "$DOTFILES_DIR/src/scripts/"*.sh
    - Modified system state
    - Moved to integration tests with containers
 
-### Bugs discovered through unit testing:
-
-1. **Missing shebang** (scripts/fixy)
-   - Test revealed script had no shebang
-   - Caused "command not found" errors
-   - Fixed by adding `#!/usr/bin/env bash`
-
-2. **Syntax error in rarely-used alias** (zsh/aliases.zsh:287)
-   - Unclosed quote in `gitlog` alias
-   - Only found through systematic testing
-   - Fixed and added syntax validation
-
-3. **Version detection bug** (nvim/init.lua)
-   - Used `vim.version()` which doesn't exist in 0.8
-   - Caused startup failures on older versions
-   - Fixed with proper version checking
-
-4. **Race condition in theme switcher**
-   - Lock file not atomic
-   - Two processes could run simultaneously
-   - Fixed with proper locking mechanism
-
 ### Best practices discovered:
 
 1. **Always set pipefail**
@@ -426,12 +306,8 @@ chmod +x "$DOTFILES_DIR/src/scripts/"*.sh
 
 1. **Test not found**
 
-   ```bash
-   # Check file is executable
-   ls -l test/unit/component/test.sh
-   # Fix if needed
-   chmod +x test/unit/component/test.sh
-   ```
+   The runner finds every `.zsh` file below `test/unit`. Name it by its path below `test/`, or by
+   part of that path.
 
 2. **Helper functions not available**
 
@@ -473,5 +349,5 @@ time {
 - [Test Helpers](../lib/README.md) - Assertion library
 - [Functional Tests](../functional/README.md) - Feature testing
 - [Integration Tests](../integration/README.md) - End-to-end testing
-- [Test Guide](../TEST_GUIDE.md) - Testing best practices
+- [Test Suite](../README.md) - How the runner works, and the rules for tests
 - [CI Configuration](../../.github/workflows/test.yml) - Automated testing

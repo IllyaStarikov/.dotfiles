@@ -1,91 +1,41 @@
 # Integration Tests
 
-Tests interactions between multiple components to ensure they work together correctly.
+Several parts of the repository at work together: setup scripts on a new home directory, a
+theme switch across all programs, key bindings from several files.
 
-## Test Files
-
-- `dotfiles_sync_test.sh` - Repository synchronization
-- `keybinding_conflicts.zsh` - Key mapping conflicts
-- `scripts_functionality.zsh` - Script interactions
-- `setup_workflow_test.sh` - Installation workflow
-- `theme_switching_test.sh` - Cross-app theme sync
-
-## Running Tests
+## Running
 
 ```bash
-./test/runner.zsh --integration           # All integration tests
-./test/integration/setup_workflow_test.sh  # Specific test
-TEST_DEBUG=1 ./test/runner.zsh integration/      # With debugging
+./test/runner.zsh --integration                             # All of them
+./test/runner.zsh integration/setup                         # Those whose name starts with setup
+./test/runner.zsh integration/theme_switching_test.zsh -v   # One file, with all of its output
 ```
 
-## What We Test
+## Files
 
-### Setup Workflow
+- `dotfiles_sync_test.zsh` - The dotfiles pull in `update.sh`, run on temporary git repositories
+- `keybinding_conflicts.zsh` - No key is bound twice within Neovim (per mode, plugin specs
+  included), tmux (per key table) or zsh (per keymap)
+- `scripts_functionality.zsh` - The scripts in `src/scripts` are executable, have no syntax
+  errors and print their help
+- `setup_scripts_test.zsh` - `install.sh` can be executed, and a dry run of `symlinks.sh` succeeds
+- `setup_workflow_test.zsh` - Whole runs of `install.sh` for a new machine, and what a second run
+  changes
+- `theme_cleanup_test.zsh` - A theme test that is stopped halfway leaves no tmux server and no
+  files behind
+- `theme_picker_test.zsh` - The theme picker in a private tmux server
+- `theme_switching_test.zsh` - What a switch writes for each program, and that a running tmux
+  server follows
 
-- Fresh installation completes successfully
-- Symlinks don't overwrite existing files
-- Dependencies install in correct order
+## Writing One
 
-### Theme Switching
+[`../README.md`](../README.md) describes what a test can rely on, and has a template. The code
+under test here changes home directories and running programs, so in particular:
 
-- All 5 apps update atomically
-- No tmux session crashes
-- Lock file prevents race conditions
-
-### Keybinding Conflicts
-
-- No overlapping shortcuts between:
-  - Neovim leader mappings
-  - Tmux prefix combinations
-  - Zsh vi mode bindings
-  - Terminal app shortcuts
-
-### Script Interactions
-
-- Scripts can call each other
-- Shared functions work
-- PATH resolution correct
-
-## Key Lessons
-
-### Environment Isolation
-
-Always use `TEST_HOME` to avoid modifying real user files:
-
-```bash
-TEST_HOME="$TEST_TMP_DIR/home"
-export HOME="$TEST_HOME"
-```
-
-### Timing Issues
-
-Theme switching needs proper synchronization:
-
-```bash
-# Wait for config files to be written
-while [[ ! -f "$config_file" ]]; do
-    sleep 0.1
-done
-```
-
-### Common Failures
-
-- **Setup order matters** - Brew must install before language tools
-- **Symlink races** - Multiple setup.sh runs can corrupt links
-- **Theme lock timeout** - 5 seconds too short for slow systems
-- **Keybinding shadowing** - Plugin mappings override core mappings
-
-## Debug Tips
-
-```bash
-# Run with verbose output
-TEST_DEBUG=1 ./test/integration/test.sh
-
-# Keep test environment for inspection
-NO_CLEANUP=1 ./test/integration/test.sh
-
-# Test in Docker for clean environment
-docker run -it dotfiles:test
-```
-
-Integration tests have caught 50+ multi-component bugs before production.
+- Set `HOME` and the XDG directories to a place below `TEST_TMP_DIR` before the test runs a
+  setup script, although the runner does so too: the file may be started without it.
+  `lib/install_sandbox.zsh` also replaces Homebrew, sudo and everything else that reaches the
+  machine.
+- Call `sandbox_theme` before a test switches the theme, and use `lib/tmux_sandbox.zsh` for a
+  tmux server.
+- Add the file to the list. `unit/framework/suite_test.zsh` compares it with the directory.
