@@ -168,6 +168,17 @@ nvim_plugins_synced() {
   exit 1
 }
 
+# Skip the test because a plugin is not installed, or fail it with REQUIRE_NVIM_PLUGINS=1: where
+# every plugin has to be there, a skip would hide that one has a new name or is gone.
+# Usage: missing_plugin <plugin>
+missing_plugin() {
+  if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
+    fail "$1 is not installed, but REQUIRE_NVIM_PLUGINS is set"
+  else
+    skip "$1 is not installed"
+  fi
+}
+
 # Skip the whole file, for example when it needs a tool that is not installed.
 # Usage: skip_file <reason>
 skip_file() {

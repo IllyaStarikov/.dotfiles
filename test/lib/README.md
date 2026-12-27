@@ -136,12 +136,13 @@ system_tools_without "$dir" jq       # Fill $dir, a PATH with the system's tools
 snapshot_dir "$HOME"                 # Print what is in there, to compare it after a change
 sandbox_theme                        # Call before running `theme` or switch-theme.sh
 nvim_plugins_synced                  # True when the Neovim plugins are installed
+missing_plugin telescope.nvim        # Skip the test: this plugin is not installed
 ```
 
 A file that starts the whole Neovim configuration calls `skip_file` when
 `nvim_plugins_synced` is false, because CI does not install the plugins in every job. In
 a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` and
-`nvim_embed_setup` fail the file when they are missing.
+`nvim_embed_setup` fail the file when they are missing, and `missing_plugin` the test.
 
 A helper that no test calls is dead code: `unit/framework/helpers_test.zsh` fails for it.
 Calls in a file that defines a function of the same name do not count.

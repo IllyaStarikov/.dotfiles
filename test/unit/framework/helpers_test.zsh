@@ -537,6 +537,17 @@ for required in "" 0 1; do
   check "and true with them" eval 'accepted && [[ "$PROBE_OUT" == yes ]]'
 done
 
+describe "missing_plugin"
+
+for required in "" 0; do
+  probe test_helpers "export REQUIRE_NVIM_PLUGINS=$required" 'missing_plugin one.nvim'
+  check "skips the test, with REQUIRE_NVIM_PLUGINS=$required" \
+    eval '(( PROBE_RC == 0 )) && counts 0 0 1 && says "one.nvim is not installed"'
+done
+probe test_helpers 'export REQUIRE_NVIM_PLUGINS=1' 'missing_plugin one.nvim'
+check "fails it, with REQUIRE_NVIM_PLUGINS=1" \
+  eval 'rejected && says "one.nvim is not installed, but REQUIRE_NVIM_PLUGINS is set"'
+
 describe "The helpers stay away from other processes"
 
 # A test may run next to other tests and to the programs of the user.

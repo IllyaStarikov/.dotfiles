@@ -168,30 +168,18 @@ assert_plugins_load() {
   done
   assert_equals "${(F)problems}" "done"
   (( ${#MISSING} )) || return 0
-  if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
-    fail "not installed: $MISSING"
-  else
-    skip "not installed: $MISSING"
-  fi
+  missing_plugin "${(j:, :)MISSING}"
 }
 
-# Print how assert_plugins_load counts what is in PROBLEMS and MISSING.
-# Usage: verdict <value of REQUIRE_NVIM_PLUGINS>
-verdict() (
-  FAILED=0 SKIPPED=0 REQUIRE_NVIM_PLUGINS="$1"
-  assert_plugins_load >/dev/null
-  print "$FAILED failed, $SKIPPED skipped"
-)
-
-test_a_missing_plugin_skips_or_fails() {
-  local PROBLEMS="done" message="startup: Plugin absent is not installed"
-  local -a MISSING=()
-  assert_equals "$(verdict 1)" "0 failed, 0 skipped" "nothing is wrong"
-  MISSING=(absent) PROBLEMS="$message"$'\ndone'
-  assert_equals "$(verdict 0)" "0 failed, 1 skipped" "a plugin is missing"
-  assert_equals "$(verdict 1)" "1 failed, 0 skipped" "a plugin that has to be there is missing"
-  PROBLEMS="good: bad option"$'\n'"$PROBLEMS"
-  assert_equals "$(verdict 0)" "1 failed, 1 skipped" "another plugin breaks as well"
+test_a_missing_plugin_does_not_hide_that_another_one_breaks() {
+  local PROBLEMS=$'good: bad option\nstartup: Plugin absent is not installed\ndone' counted
+  local -a MISSING=(absent)
+  counted="$(
+    FAILED=0 SKIPPED=0 REQUIRE_NVIM_PLUGINS=0
+    assert_plugins_load >/dev/null
+    print "$FAILED failed, $SKIPPED skipped"
+  )"
+  assert_equals "$counted" "1 failed, 1 skipped"
 }
 
 test_the_check_finds_plugins_that_break() {
@@ -242,7 +230,7 @@ LUA
   assert_contains "$PROBLEMS" "dependent: Plugin absent is not installed"
   output="$(assert_plugins_load)"
   assert_contains "$output" "bad option" "the errors of the others should be reported"
-  assert_contains "$output" "not installed: absent"
+  assert_contains "$output" ": absent is not installed"
   assert_not_contains "$output" "Plugin absent is not installed" "one report is enough"
 }
 

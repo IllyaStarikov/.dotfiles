@@ -6,15 +6,10 @@
 #   output="$(nvim_embed_run <<<"$lua_code")"
 # The Lua code gets `embed`, the module in nvim_embed.lua.
 
-# Skip the test, or fail its file where the plugins have to be there: a skip would hide that a
-# plugin has a new name or is gone.
+# Skip the test, or fail its file with REQUIRE_NVIM_PLUGINS=1.
 # Usage: _nvim_embed_missing <program or plugin>
 _nvim_embed_missing() {
-  if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
-    fail "$1 is not installed, but REQUIRE_NVIM_PLUGINS is set"
-    exit 1
-  fi
-  skip "$1 is not installed"
+  missing_plugin "$1" || exit 1
   return 77
 }
 
