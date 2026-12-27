@@ -423,12 +423,16 @@ test_share_refuses_secrets() {
     $'python3<-m><http.server><9000>\nstatus 0'
 }
 
-test_updateall_runs_the_update_script_only() {
-  new_sandbox updateall
+test_update_aliases_run_the_update_script_only() {
+  new_sandbox update
   mkdir -p "$SANDBOX/dotfiles/src/setup"
   make_stubs pip3 npm update.sh
   mv "$STUBS/update.sh" "$SANDBOX/dotfiles/src/setup/update.sh"
-  assert_equals "$(run_line 'DOTFILES=$HOME/dotfiles; updateall')" "update.sh"
+  local name
+  for name in update updateall update-dotfiles; do
+    assert_equals "$(run_line "DOTFILES=\$HOME/dotfiles; $name --dry-run")" "update.sh<--dry-run>" \
+      "$name"
+  done
 }
 
 test_dstop_stops_every_running_container() {

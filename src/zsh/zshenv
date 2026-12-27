@@ -36,6 +36,12 @@ export RIPGREP_CONFIG_PATH="$HOME/.ripgreprc"
 # Rust configuration
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 
+# "go install" puts its tools here, such as the goimports that fixy uses. Last in PATH,
+# so that a tool from Homebrew with the same name comes first.
+_go_bin="${GOBIN:-${${GOPATH:-$HOME/go}%%:*}/bin}"
+[[ -d "$_go_bin" ]] && path+=("$_go_bin")
+unset _go_bin
+
 # Give the ssh agent socket a fixed path, so that shells in tmux still find the
 # agent after a new login. Terminals move the link to their agent. A script may
 # have an agent of its own, which must not outlive it here: it only replaces a

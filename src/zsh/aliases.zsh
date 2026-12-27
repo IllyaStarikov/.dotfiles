@@ -379,7 +379,7 @@ alias reload="source ~/.zshrc"
 # System maintenance
 alias update='$DOTFILES/src/setup/update.sh' # Update packages and plugins
 alias updateall='update' # The same: update.sh covers npm, and leaves pip packages alone
-alias update-dotfiles='$DOTFILES/src/setup/update.sh' # Pull latest dotfiles changes
+alias update-dotfiles='update' # The same: it updates the dotfiles and everything else
 alias dotfiles-setup='$DOTFILES/src/setup/install.sh'           # Re-run setup
 alias dotfiles-symlinks='$DOTFILES/src/setup/symlinks.sh'     # Re-create symlinks
 alias dotfiles-install='$DOTFILES/src/setup/install.sh --full'  # Full installation

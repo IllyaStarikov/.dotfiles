@@ -70,6 +70,36 @@ test_login_shell_puts_homebrew_before_system_directories() {
   fi
 }
 
+test_go_tools_are_found_after_all_others() {
+  new_sandbox path_go
+  local tool
+  # zzboth stands for gopls, which Homebrew installs and update.sh builds as well.
+  for tool in {go,work,gobin}/bin/{zzgo,zzboth} bin/zzboth; do
+    make_stub "$SANDBOX/$tool" ''
+  done
+  # Which tools a shell finds, and how often the directory of the first is in PATH
+  local probe='print -r -- "RESULT $commands[zzgo] $commands[zzboth]" \
+    "${#${(@M)path:#${commands[zzgo]:h}}}"'
+  # The file for private variables is where a machine would set these.
+  local -A variables=(
+    go ''
+    work "export GOPATH=$SANDBOX/work:$SANDBOX/go"
+    gobin "export GOPATH=$SANDBOX/work GOBIN=$SANDBOX/gobin/bin"
+  )
+  local SANDBOX_PATH="$SYSTEM_PATH" place options expected
+  local -a lines
+  for place in ${(k)variables}; do
+    print -r -- "${variables[$place]}" >"$SANDBOX/.env.zsh"
+    expected="$SANDBOX/$place/bin/zzgo $SANDBOX/bin/zzboth 1"
+    for options in -c -lic; do
+      # A shell, and a script that is started from it
+      lines=("${(@f)$(sandbox_zsh $options "$probe; zsh -c ${(q)probe}")}")
+      lines=("${(@)${(@M)lines:#*RESULT *}##*RESULT }")
+      assert_equals "${(F)lines}" "$expected"$'\n'"$expected" "$place, zsh $options"
+    done
+  done
+}
+
 test_only_the_scripts_are_commands() {
   new_sandbox path_commands
   local name repo="$SANDBOX/.dotfiles"

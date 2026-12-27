@@ -39,6 +39,9 @@ The prompt comes from the Starship template in `src/theme/templates`.
   `theme` in it.
 - **One ssh agent path**: `~/.ssh/ssh_auth_sock` links to the agent of the newest
   terminal, so old tmux panes keep working. A script with its own agent keeps that one.
+- **Go tools**: the commands that `go install` builds are the last ones in `PATH`, for
+  scripts too. They are in `~/go/bin`, or where `GOBIN` or `GOPATH` says. Set those in
+  `~/.env.zsh`, which `zshenv` reads first.
 - **Starship prompt** with git integration
 
 ## Plugin Management
