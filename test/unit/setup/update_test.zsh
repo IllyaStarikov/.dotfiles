@@ -328,6 +328,17 @@ test_a_failed_step_is_reported_and_later_steps_still_run() {
   assert_not_contains "$OUTPUT" "Update complete!"
 }
 
+test_gem_update_leaves_the_commands_in_local_bin_alone() {
+  new_sandbox
+  stub_which
+  stub gem
+  run_update "${ONLY_LANGUAGES[@]}"
+  assert_equals "$RC" 0
+  # The update covers every gem. With --bindir ~/.local/bin, each updated one would
+  # write its commands there, over files of the same name.
+  assert_equals "$(grep '^gem' "$SANDBOX/calls")" $'gem update\ngem cleanup'
+}
+
 test_failures_in_fzf_and_ollama_reach_the_summary() {
   new_sandbox
   mkdir -p "$SANDBOX/home/.fzf"

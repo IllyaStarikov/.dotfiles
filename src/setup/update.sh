@@ -404,6 +404,9 @@ update_languages() {
     else
       echo "Updating Ruby gems..."
       if [[ "${DRY_RUN}" == false ]]; then
+        # Setup installs its gems with --bindir ~/.local/bin. Here that would put the
+        # commands of every updated gem there, over files of the same name. The ones
+        # that setup put there run the newest installed version without it.
         update_with_fallback "gem update" gem update
         update_with_fallback "gem cleanup" gem cleanup
       fi
