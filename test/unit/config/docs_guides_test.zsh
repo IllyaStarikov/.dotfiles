@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # Unit tests for doc/guides: the commands of the theme guide run as they are typed, its recipe for
-# a new theme works, a theme switch writes the files that it lists, and the settings, keys and
-# formatters on the other pages are the ones of this repository.
+# a new theme works, a theme switch writes the files that it lists, and the settings, keys,
+# formatters and indentation on the other pages are the ones of this repository.
 # docs_zinit_test.zsh checks the Zinit guide.
 # unit/nvim/editor_guides_test.zsh checks doc/guides/editor.
 
@@ -17,6 +17,7 @@ THEMES="$GUIDES/terminal/theme-system.md"
 TERMINALS="$GUIDES/terminal/README.md"
 TOOLS="$GUIDES/tools/README.md"
 INDENTATION="$GUIDES/development/indentation_guide.md"
+STYLE="$GUIDES/development/style_guide.md"
 SRC="$DOTFILES_DIR/src"
 TAB=$'\t'
 
@@ -451,6 +452,78 @@ test_style_guide_files_exist() {
   assert_greater_than $#names 10 "the page should list files"
   for name in $names; do
     [[ -e "$DOTFILES_DIR/styleguide/$name" ]] || fail "there is no styleguide/$name"
+  done
+}
+
+# Open a file of each kind in Neovim, with the settings of this repository but without plugins, and
+# compare what it gets with the tables. The limits that autocmds.lua does not set come from the
+# EditorConfig file.
+test_language_settings_are_those_of_neovim() {
+  command -v nvim >/dev/null 2>&1 || { skip "nvim is not installed"; return; }
+  local home="${TEST_TMP_DIR:A}/style_guide" title language limit notes file
+  local -a cells expected
+  local -A files=(
+    C/C++                 "a.c a.cpp a.cc a.h a.hpp"
+    Shell/Bash            "a.sh a.bash a.zsh a.fish"
+    JavaScript/TypeScript "a.js a.ts a.jsx a.tsx a.json"
+    HTML/CSS              "a.html a.css a.scss a.sass a.less"
+    Swift a.swift  Lua a.lua  LaTeX a.tex  Ruby a.rb  YAML/TOML "a.yaml a.toml"
+    Markdown a.md  Python a.py  Rust a.rs  Go a.go  Makefile Makefile
+  )
+  for title in 2-Space 4-Space Tab; do
+    while IFS=$TAB read -rA cells; do
+      language="${cells[1]//\*/}"
+      # The table of the languages with tabs has no limits.
+      limit=", column $cells[3]" notes="$cells[-1]"
+      [[ "$title" != Tab ]] || limit=""
+      [[ -n "${files[$language]:-}" ]] || { fail "this test does not know $language"; continue; }
+      for file in ${=files[$language]}; do
+        expected+=("$file: $title$limit${${(M)notes:#*spell check*}:+, spell check}")
+      done
+    done < <(section "Languages with $title Indentation" "$STYLE" | table_rows)
+  done
+  assert_greater_than $#expected 20 "the page should list languages" || return 0
+
+  mkdir -p "$home"
+  cp "$SRC/editorconfig" "$home/.editorconfig"
+  cat >"$home/init.lua" <<'LUA'
+local src = vim.env.DOTFILES_DIR .. "/src/neovim"
+package.path = src .. "/?.lua;" .. src .. "/?/init.lua;" .. package.path
+vim.g.dotfiles = vim.env.HOME -- where there is no personal dictionary
+require("core")
+dofile(src .. "/autocmds.lua")
+LUA
+  cat >"$home/report.lua" <<'LUA'
+local lines = {}
+for _, file in ipairs(vim.split(vim.env.FILES, " ")) do
+  vim.cmd("silent edit " .. file)
+  local line = file .. ": Tab"
+  if vim.bo.expandtab then
+    local limit = vim.bo.textwidth > 0 and vim.bo.textwidth or "-"
+    line = ("%s: %d-Space, column %s"):format(file, vim.fn.shiftwidth(), limit)
+  end
+  table.insert(lines, line .. (vim.wo.spell and ", spell check" or ""))
+end
+vim.fn.writefile(lines, "report")
+LUA
+  (
+    cd "$home" || exit 1
+    export DOTFILES_DIR HOME="$home" FILES="${(j: :)${(@)expected%%:*}}"
+    export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+    export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
+    unset NVIM DOTFILES
+    nvim --headless --clean -n -i NONE -u init.lua -c "luafile report.lua" -c "qall!" \
+      </dev/null >output 2>&1
+  )
+  if [[ ! -e "$home/report" ]]; then
+    fail "Neovim fails: $(<"$home/output")"
+    return
+  fi
+  local -a actual=("${(@f)$(<"$home/report")}")
+  local -i i
+  for (( i = 1; i <= $#expected; i++ )); do
+    [[ "${actual[i]:-}" == "$expected[i]" ]] \
+      || fail "the page has \"$expected[i]\", and Neovim \"${actual[i]:-}\""
   done
 }
 

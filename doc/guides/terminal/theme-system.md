@@ -132,8 +132,8 @@ theme --verbose storm                      # Print every file that is written
 DEBUG=1 theme storm                        # Print how the name is resolved
 ```
 
-The lock file next to the log always exists. The lock ends with the switch that holds it, so there
-is nothing to remove.
+The lock file, `~/.cache/theme/theme-switch.lock`, always exists. The lock ends with the switch that
+holds it, so there is nothing to remove.
 
 ---
 

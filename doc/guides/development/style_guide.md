@@ -16,23 +16,23 @@ All settings are automatically applied when opening files of the corresponding t
 | **HTML/CSS**              | Industry standard | 100          | Includes SCSS, SASS, LESS                  |
 | **Swift**                 | Industry standard | 100          | Common convention                          |
 | **Lua**                   | Industry standard | 100          | Common convention                          |
-| **LaTeX**                 | Industry standard | 100          | With word wrap enabled                     |
+| **LaTeX**                 | Industry standard | 100          | With spell check                           |
 | **Ruby**                  | Industry standard | 100          | Rails convention                           |
 | **YAML/TOML**             | Industry standard | -            | Configuration files                        |
-| **Markdown**              | Industry standard | 100          | With word wrap enabled                     |
+| **Markdown**              | Industry standard | 100          | With spell check                           |
 
 ### Languages with 4-Space Indentation
 
 | Language   | Style Guide                                                   | Column Limit | Notes               |
 | ---------- | ------------------------------------------------------------- | ------------ | ------------------- |
 | **Python** | PEP 8 standard                                                | 100          | Industry convention |
-| **Rust**   | [Official Rust Style](https://doc.rust-lang.org/1.0.0/style/) | 100          | rustfmt default     |
+| **Rust**   | [Official Rust Style](https://doc.rust-lang.org/style-guide/) | 100          | rustfmt default     |
 
 ### Languages with Tab Indentation
 
 | Language     | Style Guide                                                   | Notes              |
 | ------------ | ------------------------------------------------------------- | ------------------ |
-| **Go**       | [Official Go Style](https://golang.org/doc/effective_go.html) | gofmt enforced     |
+| **Go**       | [Official Go Style](https://go.dev/doc/effective_go)          | gofmt enforced     |
 | **Makefile** | Required by syntax                                            | Tabs are mandatory |
 
 ## Key Features
@@ -44,7 +44,8 @@ All settings are automatically applied when opening files of the corresponding t
 
 ## LSP Integration
 
-These language servers check the code while you type. Formatting is left to `fixy`:
+These language servers, and others, check the code. What they find appears when you leave insert
+mode. Formatting files is left to `fixy`:
 
 - `clangd` for C/C++
 - `pyright` for Python
