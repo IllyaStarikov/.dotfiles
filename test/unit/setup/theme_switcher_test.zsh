@@ -62,6 +62,35 @@ test_without_arguments_it_follows_the_desktop() {
   done
 }
 
+# Without a desktop there is nothing to follow: a server, or a desktop that has
+# no such setting. A PATH of links leaves gsettings out where it is installed.
+test_without_a_desktop_it_is_dark() {
+  local bin="$TEST_TMP_DIR/no_desktop" tool argument
+  local dark="$(jq -r .defaults.dark "$DOTFILES_DIR/config/themes.json")"
+  local -x SYSTEM=Linux
+  mkdir -p "$bin"
+  for tool in zsh env basename mkdir chmod cat date mktemp cp mv rm sed grep touch jq; do
+    ln -sf "$(whence -p "$tool")" "$bin/$tool"
+  done
+  ln -sf "$STUBS"/{uname,pgrep} "$bin/"
+  # stat has other options on Linux, so the one of this system does not fit.
+  print -r -- $'#!/bin/sh\necho 0' >"$bin/stat"
+  chmod +x "$bin/stat"
+  for argument in --auto ""; do
+    PATH="$bin" first_switch $argument
+    assert_equals "$STATUS" 0 "'$argument': $REPLY"
+    assert_equals "$(saved MACOS_THEME)" "$dark" "'$argument' without gsettings"
+  done
+  print -r -- $'#!/bin/sh\necho "No such schema" >&2\nexit 1' >"$bin/gsettings"
+  chmod +x "$bin/gsettings"
+  for argument in --auto ""; do
+    PATH="$bin" first_switch $argument
+    assert_equals "$STATUS" 0 "'$argument': $REPLY"
+    assert_equals "$(saved MACOS_THEME)" "$dark" "'$argument' without the setting"
+    assert_not_contains "$REPLY" "No such schema"
+  done
+}
+
 test_creates_every_config_file() {
   local file
   first_switch dark

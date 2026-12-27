@@ -5,7 +5,7 @@
 source "$(dirname "$0")/../../lib/test_helpers.zsh"
 
 THEME_SCRIPT="$DOTFILES_DIR/src/scripts/theme"
-WORK="$(mktemp -d "$TEST_TMP_DIR/theme_wrapper.XXXXXX")"
+WORK="$(mktemp -d "$TEST_TMP_DIR/theme_wrapper.XXXXXX")" || exit 1
 
 mkdir -p "$WORK/dotfiles/src/theme" "$WORK/empty" "$WORK/bin"
 print -r -- '#!/bin/sh

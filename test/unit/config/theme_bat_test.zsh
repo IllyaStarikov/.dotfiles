@@ -70,18 +70,18 @@ test_variants_have_their_own_theme() {
   assert_equals "${EXPORTED[catppuccin_latte]}" "Catppuccin Latte"
 }
 
-# jq is what reads themes.json. A PATH with the basic tools but no jq stands in
-# for a machine that lacks it.
-test_without_jq_the_mode_decides() {
-  local bin="$TEST_TMP_DIR/no_jq" tool output
-  mkdir -p "$bin"
-  for tool in zsh env basename mkdir chmod cat date stat uname; do
-    ln -s "${commands[$tool]}" "$bin/$tool"
+# A theme of your own does not need to name one.
+test_mode_decides_when_none_is_configured() {
+  local copy="$TEST_TMP_DIR/copy" mode expected output
+  mkdir -p "$copy/config" "$copy/src/theme/nord"
+  cp "$SWITCHER" "$copy/src/theme/"
+  cp -R "$DOTFILES_DIR/src/theme/nord/default" "$copy/src/theme/nord/"
+  for mode expected in dark OneHalfDark light OneHalfLight; do
+    jq --arg mode "$mode" '.families.nord.variants.default = {mode: $mode}' "$THEMES_JSON" \
+      >"$copy/config/themes.json"
+    output="$("$copy/src/theme/switch-theme.sh" --shell nord default 2>&1)"
+    assert_contains "$output" "BAT_THEME=\"$expected\"" "$mode"
   done
-  output="$(PATH="$bin" "$SWITCHER" --shell mocha 2>&1)"
-  assert_contains "$output" 'BAT_THEME="OneHalfDark"'
-  output="$(PATH="$bin" "$SWITCHER" --shell day 2>&1)"
-  assert_contains "$output" 'BAT_THEME="OneHalfLight"'
 }
 
 run_test_functions

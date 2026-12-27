@@ -18,6 +18,7 @@ setup_test
 sandbox_theme
 
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
+readonly README="$DOTFILES_DIR/src/theme/README.md"
 readonly STUBS="$TEST_TMP_DIR/stubs"
 
 # No kitty is running, and the OS appearance is whatever APPEARANCE says.
@@ -110,10 +111,13 @@ test_auto_uses_the_configured_defaults() {
   cp -R "$DOTFILES_DIR/src/theme/github/light" "$copy/src/theme/github/"
   jq '.defaults = {light: "github_light", dark: "nord_default"}' \
     "$DOTFILES_DIR/config/themes.json" >"$copy/config/themes.json"
-  for APPEARANCE name in light github_light dark nord_default; do
-    "$copy/src/theme/switch-theme.sh" --auto >/dev/null 2>&1 </dev/null \
-      || fail "--auto failed for $APPEARANCE"
-    assert_equals "$(saved_theme)" "$name" "$APPEARANCE"
+  local option
+  for option in --auto ""; do
+    for APPEARANCE name in light github_light dark nord_default; do
+      "$copy/src/theme/switch-theme.sh" $option >/dev/null 2>&1 </dev/null \
+        || fail "'$option' failed for $APPEARANCE"
+      assert_equals "$(saved_theme)" "$name" "'$option' with $APPEARANCE"
+    done
   done
 }
 
@@ -141,6 +145,170 @@ test_local_colors_the_terminal_only() {
   done
   exec {fd}>&-
   assert_equals "$(config_state)" "$before" "--local must not change the saved theme"
+}
+
+test_two_word_name_after_an_option() {
+  local option
+  local -x THEME_TTY=/dev/null
+  for option in --shell -s "--local --shell"; do
+    switch_theme ${=option} github dark
+    assert_equals "$STATUS" 0 "$option: $REPLY"
+    assert_contains "$REPLY" 'MACOS_THEME="github_dark"' "$option"
+  done
+  for option in --terminal -t "--local --terminal"; do
+    switch_theme ${=option} github dark
+    assert_equals "$STATUS" 0 "$option: $REPLY"
+  done
+}
+
+test_option_without_a_theme_is_an_error() {
+  local option
+  for option in --local --shell -s --terminal -t --tmux "--local --tmux"; do
+    switch_theme ${=option}
+    assert_equals "$STATUS" 1 "$option: $REPLY"
+    assert_contains "$REPLY" "requires a theme name" "$option"
+  done
+}
+
+# Put a tmux that records what it is told to load first in PATH.
+fake_tmux() {
+  TMUX_LOG="$TEST_TMP_DIR/tmux.log"
+  : >"$TMUX_LOG"
+  mkdir -p "$TEST_TMP_DIR/tmux"
+  [[ -e "$TEST_TMP_DIR/tmux/tmux" ]] || print -r -- "#!/bin/sh
+[ \"\$1\" != source-file ] || cat \"\$2\" >>${(q)TMUX_LOG}" >"$TEST_TMP_DIR/tmux/tmux"
+  chmod +x "$TEST_TMP_DIR/tmux/tmux"
+}
+
+# --tmux changes the options of the server, --local --tmux those of one session.
+test_tmux_only() {
+  fake_tmux
+  local before="$(config_state)" theme="$DOTFILES_DIR/src/theme/github/dark/tmux.conf" name
+  for name in github_dark "github dark"; do
+    PATH="$TEST_TMP_DIR/tmux:$PATH" switch_theme --tmux ${=name}
+    assert_equals "$STATUS" 0 "--tmux $name: $REPLY"
+    assert_equals "$(<"$TMUX_LOG")" "$(<"$theme")" "--tmux $name"
+    : >"$TMUX_LOG"
+    PATH="$TEST_TMP_DIR/tmux:$PATH" switch_theme --local --tmux ${=name}
+    assert_equals "$STATUS" 0 "--local --tmux $name: $REPLY"
+    assert_contains "$(<"$TMUX_LOG")" "set status-style" "--local --tmux $name"
+    assert_not_contains "$(<"$TMUX_LOG")" "set -g" "--local --tmux $name"
+    : >"$TMUX_LOG"
+  done
+  assert_equals "$(config_state)" "$before" "The saved theme must not change"
+}
+
+test_verbose_names_every_file() {
+  local option file
+  switch_theme tokyonight_storm
+  assert_not_contains "$REPLY" "$XDG_CONFIG_HOME" "Paths are printed without --verbose"
+  for option in -v --verbose; do
+    switch_theme "$option" tokyonight_storm
+    assert_equals "$STATUS" 0 "$REPLY"
+    for file in "$XDG_CONFIG_HOME"/**/*(.); do
+      assert_contains "$REPLY"$'\n' "$file"$'\n' "$option"
+    done
+  done
+}
+
+# Run the picker with a stand-in for fzf: print one line and exit with a status.
+# Usage: pick <exit status> <line>
+pick() {
+  mkdir -p "$TEST_TMP_DIR/fzf"
+  [[ -e "$TEST_TMP_DIR/fzf/fzf" ]] || print -r -- '#!/bin/sh
+cat >/dev/null
+[ -z "$FZF_LINE" ] || printf "%s\n" "$FZF_LINE"
+exit "$FZF_STATUS"' >"$TEST_TMP_DIR/fzf/fzf"
+  chmod +x "$TEST_TMP_DIR/fzf/fzf"
+  FZF_STATUS="$1" FZF_LINE="${2:-}" PATH="$TEST_TMP_DIR/fzf:$PATH" switch_theme --pick
+}
+
+test_picker_switches_to_the_selected_theme() {
+  pick 0 $'nord_default\tNord\tdefault\tdark'
+  assert_switched_to nord_default
+}
+
+# fzf exits with 130 after Escape, and with 1 after Enter when nothing matched.
+test_cancelled_picker_restores_the_theme() {
+  local fzf_status
+  switch_theme tokyonight_day
+  local before="$(config_state)"
+  local -x THEME_TTY="$TEST_TMP_DIR/colors"
+  for fzf_status in 130 1; do
+    : >"$THEME_TTY"
+    pick "$fzf_status"
+    assert_equals "$STATUS" 0 "fzf status $fzf_status: $REPLY"
+    assert_contains "$REPLY" "Cancelled - restored previous theme"
+    assert_contains "$(<"$THEME_TTY")" $'\e]4;15;rgb:37/60/bf\a' "Colors sent to the terminal"
+    assert_equals "$(config_state)" "$before" "The saved theme changed"
+  done
+}
+
+test_failed_picker_is_an_error() {
+  switch_theme tokyonight_day
+  local before="$(config_state)"
+  pick 2
+  assert_equals "$STATUS" 1 "$REPLY"
+  assert_not_contains "$REPLY" "Cancelled"
+  assert_equals "$(config_state)" "$before" "The saved theme changed"
+}
+
+# Fill a directory with the basic tools and set REPLY to it. Used as PATH, it is
+# a machine that lacks all others.
+basic_tools() {
+  REPLY="$TEST_TMP_DIR/basic"
+  mkdir -p "$REPLY"
+  local tool
+  for tool in zsh env basename mkdir chmod cat date stat uname mktemp cp mv rm sed grep cut tr \
+    touch; do
+    ln -sf "$(whence -p "$tool")" "$REPLY/$tool"
+  done
+}
+
+# Names, modes and shortcuts are all in themes.json, and jq is what reads it.
+test_missing_jq_is_reported() {
+  switch_theme tokyonight_day
+  local before="$(config_state)" arguments bin
+  basic_tools
+  bin="$REPLY"
+  for arguments in storm --list "--shell mocha" --auto --pick; do
+    PATH="$bin" switch_theme ${=arguments}
+    assert_equals "$STATUS" 1 "$arguments: $REPLY"
+    assert_contains "$REPLY" "jq is required" "$arguments"
+  done
+  PATH="$bin" switch_theme -v storm
+  assert_contains "$REPLY" "jq is required"
+  assert_equals "$(config_state)" "$before" "Configs changed"
+}
+
+# Print the names of the variables that a file or stream exports.
+exported_names() {
+  sed -n 's/^export \([A-Z_]*\)=.*/\1/p' "$@" | sort
+}
+
+test_readme_lists_the_exported_variables() {
+  local documented
+  documented="$(sed -n '/^source .*current-theme.sh/,/^```/s/^# \([A-Z_]*\)=.*/\1/p' "$README" \
+    | sort)"
+  assert_contains "$documented" MACOS_THEME
+  switch_theme storm
+  assert_equals "$(exported_names "$XDG_CONFIG_HOME/theme/current-theme.sh")" "$documented" \
+    "Saved for new shells"
+  switch_theme --shell storm
+  assert_equals "$(print -r -- "$REPLY" | exported_names)" "$documented" "Printed by --shell"
+}
+
+test_readme_lists_every_option() {
+  local options option table
+  switch_theme --help
+  options=(${(uf)"$(print -r -- "$REPLY" | sed -n '/^OPTIONS:/,/^$/p' \
+    | grep -oE '(^| )--?[a-z]+' | tr -d ' ')"})
+  assert_greater_than "${#options}" 10
+  table="$(sed -n '/^## Flags/,/^## /p' "$README")"
+  for option in "${options[@]}" THEME_LIGHT THEME_DARK; do
+    print -r -- "$table" | grep -qE -- "(^|[^a-z-])$option([^a-z]|\$)" \
+      || fail "The README does not list $option"
+  done
 }
 
 test_help_and_list() {

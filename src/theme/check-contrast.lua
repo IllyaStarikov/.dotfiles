@@ -202,6 +202,9 @@ local function check_terminals(theme, dir)
   kitty_pair("selection", 2.9)
   -- The prompt shows errors in red.
   check(theme, "red on the terminal background", kitty.color1, kitty.background, 2.9)
+  -- Many programs print plain text in white, also on a light background.
+  check(theme, "white on the terminal background", kitty.color7, kitty.background, 3.0)
+  check(theme, "bright white on the terminal background", kitty.color15, kitty.background, 3.0)
 
   local ok, wezterm = pcall(dofile, dir .. "/wezterm.lua")
   local colors = ok and wezterm.colors or { tab_bar = { inactive_tab = {} } }

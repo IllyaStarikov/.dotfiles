@@ -71,5 +71,18 @@ test_options_that_need_a_theme_complete_one() {
   done
 }
 
+test_first_word_completes_families_names_and_shortcuts() {
+  complete_line "theme mo"
+  assert_equals "$REPLY" "$(print -l mocha monokai monokai_{classic,machine,octagon,pro} \
+    monokai_{ristretto,spectrum} monokaiclassic monokaiclassic_default moon | sort -u)"
+}
+
+test_second_word_completes_variants_of_the_family() {
+  complete_line "theme catppuccin "
+  assert_equals "$REPLY" "$(print -l frappe latte macchiato mocha)"
+  complete_line "theme storm "
+  assert_empty "$REPLY" "There is nothing to add to a shortcut"
+}
+
 run_test_functions
 run_tests

@@ -13,7 +13,7 @@ COLOR_3='#e0af02'  # yellow
 COLOR_4='#288ed7'    # blue
 COLOR_5='#d6438a' # magenta
 COLOR_6='#2aa298'    # cyan
-COLOR_7='#ffffff'   # white
+COLOR_7='#7a8181'   # white
 
 # Bright colors (8-15)
 COLOR_8='#7a8181'    # bright black
@@ -23,4 +23,4 @@ COLOR_11='#daaa01'  # bright yellow
 COLOR_12='#288ed7'    # bright blue
 COLOR_13='#d6438a' # bright magenta
 COLOR_14='#2aa298'    # bright cyan
-COLOR_15='#ffffff'   # bright white
+COLOR_15='#403f53'   # bright white

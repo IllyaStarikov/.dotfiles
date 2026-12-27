@@ -1,7 +1,7 @@
 #compdef theme
 
 # Zsh completion for theme switcher
-# Provides dynamic completions from themes.json
+# Provides dynamic completions from themes.json, read with jq as the switcher does
 
 local curcontext="$curcontext" state line
 typeset -A opt_args
@@ -11,65 +11,27 @@ local THEMES_JSON="$DOTFILES/config/themes.json"
 
 # Get all theme families from JSON
 _theme_families() {
-  local families
-  if command -v jq &>/dev/null && [[ -f "$THEMES_JSON" ]]; then
-    families=($(jq -r '.families | keys[]' "$THEMES_JSON" 2>/dev/null))
-  else
-    families=(tokyonight github catppuccin dracula onedark material ayu monokai nightowl synthwave84 shadesofpurple atomone)
-  fi
+  local families=($(jq -r '.families | keys[]' "$THEMES_JSON" 2>/dev/null))
   _describe -t families 'theme family' families
 }
 
 # Get variants for a specific family
 _theme_variants() {
-  local family="$1"
-  local variants
-  if command -v jq &>/dev/null && [[ -f "$THEMES_JSON" ]]; then
-    variants=($(jq -r ".families.\"$family\".variants | keys[]" "$THEMES_JSON" 2>/dev/null))
-  else
-    case "$family" in
-      tokyonight) variants=(day night moon storm) ;;
-      github) variants=(light dark dark_dimmed dark_high_contrast light_high_contrast) ;;
-      catppuccin) variants=(latte frappe macchiato mocha) ;;
-      dracula) variants=(classic soft) ;;
-      onedark) variants=(classic darker vivid flat) ;;
-      material) variants=(default darker palenight oceanic lighter) ;;
-      ayu) variants=(light dark mirage) ;;
-      monokai) variants=(pro classic machine octagon ristretto spectrum) ;;
-      nightowl) variants=(dark light) ;;
-      synthwave84) variants=(default) ;;
-      shadesofpurple) variants=(default) ;;
-      atomone) variants=(dark darker cool warm warmer light) ;;
-      *) variants=() ;;
-    esac
-  fi
+  local variants=($(jq -r --arg family "$1" '.families[$family].variants | keys[]' \
+    "$THEMES_JSON" 2>/dev/null))
   _describe -t variants 'variant' variants
 }
 
 # Get all full theme names (family_variant)
 _theme_full_names() {
-  local themes
-  if command -v jq &>/dev/null && [[ -f "$THEMES_JSON" ]]; then
-    themes=($(jq -r '.families | to_entries[] | .key as $f | .value.variants | keys[] | "\($f)_\(.)"' "$THEMES_JSON" 2>/dev/null))
-  else
-    themes=(
-      tokyonight_day tokyonight_night tokyonight_moon tokyonight_storm
-      github_light github_dark github_dark_dimmed
-      catppuccin_latte catppuccin_frappe catppuccin_macchiato catppuccin_mocha
-      dracula_classic dracula_soft
-    )
-  fi
+  local themes=($(jq -r '.families | to_entries[] | .key as $f | .value.variants | keys[]
+    | "\($f)_\(.)"' "$THEMES_JSON" 2>/dev/null))
   _describe -t themes 'theme' themes
 }
 
 # Get aliases from JSON
 _theme_aliases() {
-  local aliases
-  if command -v jq &>/dev/null && [[ -f "$THEMES_JSON" ]]; then
-    aliases=($(jq -r '.aliases | keys[]' "$THEMES_JSON" 2>/dev/null))
-  else
-    aliases=(light dark day night moon storm latte mocha mirage palenight oceanic)
-  fi
+  local aliases=($(jq -r '.aliases | keys[]' "$THEMES_JSON" 2>/dev/null))
   _describe -t aliases 'alias' aliases
 }
 
@@ -96,19 +58,8 @@ case $state in
       'aliases:alias:_theme_aliases'
     ;;
   second_arg)
-    # Second argument: variant for the family (if first arg is a family)
-    local family="${words[2]}"
-    # Check if first arg is a valid family
-    if command -v jq &>/dev/null && [[ -f "$THEMES_JSON" ]]; then
-      if jq -e ".families.\"$family\"" "$THEMES_JSON" &>/dev/null; then
-        _theme_variants "$family"
-      fi
-    else
-      case "$family" in
-        tokyonight|github|catppuccin|dracula|onedark|material|ayu|monokai|nightowl|synthwave84|shadesofpurple|atomone)
-          _theme_variants "$family"
-          ;;
-      esac
-    fi
+    # Second argument: variant of the family. After a full name or an alias there
+    # is nothing to complete.
+    _theme_variants "${words[2]}"
     ;;
 esac

@@ -1,11 +1,13 @@
 # Theme Switcher
 
-Synchronized theme switching across all terminal applications with macOS appearance integration.
+Switches the theme of all terminal applications together. Needs `jq`.
 
 ## Features
 
 - **Unified switching** - Change all apps with one command
-- **macOS integration** - Auto-syncs with system dark/light mode
+- **Follows the system on request** - `theme auto` picks the light or dark default from the
+  appearance of macOS or GNOME. Nothing runs in the background: when the system changes, run it
+  again
 - **Atomic operations** - Crash-proof with file locking
 - **57 theme variants** - 17 families including TokyoNight, GitHub, Catppuccin, Dracula, and more
 - **Template-based generation** - All theme configs are generated from `colors.json` + templates
@@ -22,9 +24,11 @@ theme day            # Light theme
 theme night          # Dark blue theme
 theme moon           # Dark purple theme
 theme storm          # Balanced dark (default)
+theme github dark    # Any theme: family and variant, or github_dark
+theme auto           # Light or dark default, like the system
 theme --list         # List all available themes
 theme --list github  # List variants of a family
-theme -v storm       # Verbose output
+theme -v storm       # Print each file written
 ```
 
 ## Files
@@ -41,7 +45,7 @@ templates/              # Template files for each app
   starship.toml         #   Uses {{directory_style}} for light/dark.
                         #   vicmd_symbol is bold yellow (vs green ❯) so
                         #   vi normal mode is visible at a glance.
-  colors.sh             #   Exports FOREGROUND, BACKGROUND, CURSOR, COLOR_0-15
+  colors.sh             #   Sets FOREGROUND, BACKGROUND, CURSOR, COLOR_0-15
   tmux.conf, alacritty.toml, kitty.conf, wezterm.lua, neovim.lua
                         #   tmux.conf: width-responsive status-right (drops
                         #   cpu/memory/battery on narrow widths, clock always
@@ -65,7 +69,7 @@ terminal configs to another directory.
 Theme switching copies configs atomically (not symlinks) to:
 
 - `~/.config/alacritty/theme.toml`
-- `~/.config/wezterm/theme.lua`
+- `~/.config/wezterm/theme.lua` (and the name of the theme in `current-theme`)
 - `~/.config/kitty/theme.conf`
 - `~/.config/tmux/theme.conf`
 - `~/.config/starship.toml` (whole file — the theme switcher owns it)
@@ -93,6 +97,7 @@ source ~/.config/theme/current-theme.sh
 
 ```toml
 # Alacritty: ~/.config/alacritty/alacritty.toml
+[general]
 import = ["~/.config/alacritty/theme.toml"]
 ```
 
@@ -103,8 +108,8 @@ source-file ~/.config/tmux/theme.conf
 
 ```lua
 -- Neovim: ui.lua parses ~/.config/theme/current-theme.sh directly and
--- re-checks it on FocusGained plus a 2s mtime poll (no env var needed —
--- long-running nvim sessions pick up switches live)
+-- watches it for changes (no env var needed — long-running nvim sessions
+-- pick up switches live)
 ```
 
 ## Flags
@@ -114,21 +119,27 @@ source-file ~/.config/tmux/theme.conf
 | (no args) | Interactive picker with live preview |
 | `auto`, `--auto` | Auto-detect from macOS appearance |
 | `light`, `dark` | Default light or dark theme (`THEME_LIGHT` and `THEME_DARK` override) |
-| `--local [THEME]` | Session-only theming (terminal OSC + tmux session-local) |
+| `--local THEME` | Session-only theming (terminal OSC + tmux session-local) |
+| `--local --tmux THEME` | Only tmux, for this session |
+| `--local --terminal THEME` | Only the colors of this terminal |
+| `--local --shell THEME` | Only print shell exports to stdout |
 | `-l`, `--list [FAMILY]` | List themes, optionally filtered by family |
 | `-p`, `--pick` | Force interactive picker |
-| `-s`, `--shell THEME` | Print shell exports to stdout |
-| `-t`, `--terminal THEME` | Change only the colors of this terminal |
-| `--tmux THEME` | Reload tmux theme only |
-| `-v`, `--verbose` | Verbose output (composes with other flags) |
+| `-s`, `--shell THEME` | Short for `--local --shell` |
+| `-t`, `--terminal THEME` | Short for `--local --terminal` |
+| `--tmux THEME` | Only tmux, for all of its sessions; not saved |
+| `-v`, `--verbose` | Print each file written; goes before the other flags |
 | `-h`, `--help` | Show help |
 
 ## Custom Themes
 
 1. Create `family/variant/` directory with `colors.json`
-2. Run `./generate-theme.sh family variant` to generate configs
-3. Validate: `./validate-themes.sh`
-4. Apply: `theme family_variant`
+2. Register the variant in `config/themes.json` with its `mode` (`light` or `dark`) and a
+   `bat_theme`. The picker, `--list` and the completion only show themes from that file, and the
+   mode decides the colors of fzf, bat and the prompt
+3. Run `./generate-theme.sh family variant` to generate configs
+4. Validate: `./validate-themes.sh`
+5. Apply: `theme family_variant`
 
 ## Performance
 

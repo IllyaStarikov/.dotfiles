@@ -18,7 +18,7 @@ for tool in jq nvim; do
 done
 
 sandbox_theme
-WORK="$(mktemp -d "$TEST_TMP_DIR/theme_contrast.XXXXXX")"
+WORK="$(mktemp -d "$TEST_TMP_DIR/theme_contrast.XXXXXX")" || exit 1
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 
 # No kitty is running as far as the switcher can tell.
@@ -97,6 +97,17 @@ test_unreadable_terminal_colors_are_rejected() {
   assert_contains "$REPLY" "tokyonight_night: kitty inactive_tab has contrast"
   assert_contains "$REPLY" "tokyonight_night: tmux mode-style has contrast"
   assert_contains "$REPLY" "tokyonight_night: wezterm inactive_tab has no text color"
+}
+
+# The usual values for white are the background of a light theme, more or less.
+test_white_has_to_show_on_a_light_background() {
+  copy_theme_tree
+  print -r -- $'color7 #fafafa\ncolor15 #ffffff' >>"$THEME_COPY/ayu/light/kitty.conf"
+  validate_copy
+  assert_equals "$STATUS" 1
+  assert_contains "$REPLY" "ayu_light: white on the terminal background has contrast 1.00"
+  assert_contains "$REPLY" "ayu_light: bright white on the terminal background has contrast 1.04"
+  assert_not_contains "$REPLY" "tokyonight_night: "
 }
 
 # ayu/light has weak accents, which are accepted as they are but no weaker.

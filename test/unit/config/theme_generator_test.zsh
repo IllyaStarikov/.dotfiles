@@ -17,26 +17,29 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 77
 fi
 
-WORK="$(mktemp -d "$TEST_TMP_DIR/theme_generator.XXXXXX")"
+WORK="$(mktemp -d "$TEST_TMP_DIR/theme_generator.XXXXXX")" || exit 1
 export HOME="$WORK/home"
 export XDG_CACHE_HOME="$HOME/.cache"
 mkdir -p "$HOME"
 touch "$WORK/started"
 
-export REAL_JQ="$(command -v jq)"
+export REAL_JQ="$(command -v jq)" REAL_SED="$(command -v sed)"
 readonly THEMES=(dracula/classic nord/default tokyonight/storm)
 readonly GENERATED=(tmux.conf alacritty.toml kitty.conf wezterm.lua colors.sh starship.toml)
 
 THEME_COPY=""
 NVIM_COLORS="$XDG_CACHE_HOME/nvim/colors"
 
-# Make a fresh copy of the theme tree and set THEME_COPY to it.
+# Make a fresh copy of the theme tree and set THEME_COPY to it. The scripts are
+# copied only once: macOS scans every new executable when it first runs, which
+# can take seconds.
 copy_theme_tree() {
   local root="$WORK/repo" theme
-  rm -rf "$root" "$XDG_CACHE_HOME"
+  rm -rf "$root/config" "$root"/src/theme/*(N/) "$XDG_CACHE_HOME"
   mkdir -p "$root/config" "$root/src/theme"
   cp "$DOTFILES_DIR/config/themes.json" "$root/config/"
-  cp "$DOTFILES_DIR"/src/theme/*.sh "$root/src/theme/"
+  [[ -e "$root/src/theme/generate-theme.sh" ]] \
+    || cp "$DOTFILES_DIR"/src/theme/*.sh "$root/src/theme/"
   cp -R "$DOTFILES_DIR/src/theme/templates" "$root/src/theme/"
   for theme in "${THEMES[@]}"; do
     mkdir -p "$root/src/theme/${theme:h}"
@@ -87,7 +90,7 @@ test_failed_run_keeps_the_previous_files() {
   copy_theme_tree
   "$THEME_COPY/generate-theme.sh" tokyonight storm >/dev/null
   local before="$(tree_state)" app rc
-  stub_command mktemp 'exit 1'
+  stub_command sed 'exit 1'
   for app in all neovim; do
     rc=0
     PATH="$REPLY:$PATH" "$THEME_COPY/generate-theme.sh" tokyonight storm "$app" \
@@ -108,19 +111,70 @@ test_unknown_placeholder_is_an_error() {
   assert_tree_unchanged "$before" "The half-rendered file replaced the good one"
 }
 
-# jq runs in the middle of every render, so what it sees of the destination is
+# sed runs in the middle of every render, so what it sees of the destination is
 # what a Neovim that starts at that moment would read.
 test_readers_never_see_a_partial_file() {
   copy_theme_tree
   "$THEME_COPY/generate-theme.sh" tokyonight storm >/dev/null
   local file="$NVIM_COLORS/tokyonight_storm.lua" sizes="$WORK/sizes"
   local full=$(($(wc -c <"$file")))
-  stub_command jq 'wc -c <"$WATCHED_FILE" >>"$SIZE_LOG"
-exec "$REAL_JQ" "$@"'
+  stub_command sed 'wc -c <"$WATCHED_FILE" >>"$SIZE_LOG"
+exec "$REAL_SED" "$@"'
   WATCHED_FILE="$file" SIZE_LOG="$sizes" PATH="$REPLY:$PATH" \
     "$THEME_COPY/generate-theme.sh" tokyonight storm neovim >/dev/null
-  assert_file_exists "$sizes" "The stand-in for jq did not run"
+  assert_file_exists "$sizes" "The stand-in for sed did not run"
   assert_equals "$(sort -u "$sizes" | tr -d ' ')" "$full" "Sizes seen while rendering"
+}
+
+# Starting jq again for each of the seven files took most of the time.
+test_colors_are_read_once_for_all_files() {
+  copy_theme_tree
+  local calls="$WORK/jq-calls"
+  : >"$calls"
+  stub_command jq 'echo "$*" | tr "\n" " " >>"$CALL_LOG"
+echo >>"$CALL_LOG"
+exec "$REAL_JQ" "$@"'
+  CALL_LOG="$calls" PATH="$REPLY:$PATH" "$THEME_COPY/generate-theme.sh" nord default >/dev/null \
+    || fail "The generator failed"
+  assert_equals "$(grep -c "colors.json" "$calls")" 1 "Times that colors.json was read"
+  assert_less_than "$(wc -l <"$calls")" 3 "Times that jq ran"
+}
+
+# A PATH with the basic tools and no jq, as on a machine that has just been set up.
+test_missing_jq_is_reported() {
+  copy_theme_tree
+  local bin="$WORK/no-jq" before="$(tree_state)" tool output rc=0
+  mkdir -p "$bin"
+  for tool in zsh env basename mkdir mktemp mv rm sed grep sort; do
+    ln -sf "$(whence -p "$tool")" "$bin/$tool"
+  done
+  output="$(PATH="$bin" "$THEME_COPY/generate-theme.sh" nord default 2>&1)" || rc=$?
+  assert_equals "$rc" 1
+  assert_contains "$output" "jq is required"
+  assert_tree_unchanged "$before"
+}
+
+test_broken_colors_are_reported_with_their_file() {
+  copy_theme_tree
+  echo "{ not json" >"$THEME_COPY/nord/default/colors.json"
+  local before="$(tree_state)" output rc=0
+  output="$("$THEME_COPY/generate-theme.sh" nord default 2>&1)" || rc=$?
+  assert_failure "$rc"
+  assert_contains "$output" "nord/default/colors.json"
+  assert_contains "$output" "jq: " "It should say what is wrong with the file"
+  assert_tree_unchanged "$before"
+}
+
+# The prompt of a light theme shows directories in blue, that of a dark one in cyan.
+test_mode_comes_from_the_configuration() {
+  copy_theme_tree
+  local config="${THEME_COPY:h:h}/config/themes.json" prompt
+  prompt="$("$THEME_COPY/generate-theme.sh" nord default starship)"
+  assert_contains "${prompt#*\[directory\]}" 'style = "cyan bold"'
+  jq '.families.nord.variants.default.mode = "light"' "$config" >"$config.new"
+  mv "$config.new" "$config"
+  prompt="$("$THEME_COPY/generate-theme.sh" nord default starship)"
+  assert_contains "${prompt#*\[directory\]}" 'style = "blue bold"'
 }
 
 test_check_accepts_a_clean_tree() {

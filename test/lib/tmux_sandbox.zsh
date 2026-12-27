@@ -31,8 +31,7 @@ new_tmux_sandbox() {
   TMUX_SANDBOX="$(mktemp -d "$parent/tmux.XXXXXX")" || exit 1
   TMUX_SANDBOX_OWNER="$sysparams[pid]"
   TMUX_SOCKET="$TMUX_SANDBOX/tmux-$UID/default"
-  mkdir -m 700 "${TMUX_SOCKET:h}"
-  mkfifo "$TMUX_SANDBOX/alive"
+  mkdir -m 700 "${TMUX_SOCKET:h}" && mkfifo "$TMUX_SANDBOX/alive" || exit 1
   exec {TMUX_SANDBOX_PIPE}<>"$TMUX_SANDBOX/alive"
 
   # A signal ends the shell without running the EXIT trap unless it is trapped.
@@ -42,20 +41,33 @@ new_tmux_sandbox() {
   trap 'trap "" HUP INT TERM; exit 143' TERM
 }
 
-# Run a tmux command on the server of this test.
-sandbox_tmux() {
-  tmux -S "$TMUX_SOCKET" "$@"
+# True when TMUX_SANDBOX names a directory that new_tmux_sandbox has made. Ask
+# before using the variable: with an empty one, "$TMUX_SANDBOX"/** is the whole
+# file system, with the sockets of every server of this user in it.
+is_tmux_sandbox() {
+  [[ "${TMUX_SANDBOX:-}" == /?* && -p "$TMUX_SANDBOX/alive" ]]
 }
 
 # True in the shell that called new_tmux_sandbox. Its traps also run in some
 # child processes, which must leave everything alone.
 owns_tmux_sandbox() {
-  [[ -n "${TMUX_SANDBOX:-}" && "$sysparams[pid]" == "$TMUX_SANDBOX_OWNER" ]]
+  is_tmux_sandbox && [[ "$sysparams[pid]" == "${TMUX_SANDBOX_OWNER:-}" ]]
+}
+
+# Run a tmux command on the server of this test.
+sandbox_tmux() {
+  if ! is_tmux_sandbox || [[ "${TMUX_SOCKET:-}" != "$TMUX_SANDBOX"/?* ]]; then
+    echo "sandbox_tmux: there is no sandbox, call new_tmux_sandbox first" >&2
+    return 1
+  fi
+  tmux -S "$TMUX_SOCKET" "$@"
 }
 
 # Wait until every process started since new_tmux_sandbox has ended, servers
-# included. Returns 1 when that takes longer than the given number of seconds.
+# included. Returns 1 when that takes longer than the given number of seconds,
+# and in a shell that has no sandbox of its own.
 wait_for_sandbox_processes() {
+  owns_tmux_sandbox || return 1
   local pipe rc REPLY
   # Reading ends when nobody has the pipe open for writing any more.
   exec {pipe}<"$TMUX_SANDBOX/alive"
@@ -68,11 +80,14 @@ wait_for_sandbox_processes() {
 }
 
 # Stop every server in the sandbox, also those of tests that this one started.
+# Returns 1 in a shell that has no sandbox of its own.
 kill_sandbox_servers() {
+  owns_tmux_sandbox || return 1
   local socket
   for socket in "$TMUX_SANDBOX"/**/tmux-$UID/*(N=); do
     tmux -S "$socket" kill-server 2>/dev/null
   done
+  return 0
 }
 
 # Stop the servers and remove the sandbox. A process that is still running after
@@ -89,6 +104,6 @@ stop_tmux_sandbox() {
     kill_sandbox_servers
     fail "Processes of this test are still running, so $TMUX_SANDBOX was not removed"
   fi
-  TMUX_SANDBOX=""
+  TMUX_SANDBOX="" TMUX_SOCKET=""
   trap - HUP INT TERM
 }

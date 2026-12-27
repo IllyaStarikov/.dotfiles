@@ -16,7 +16,7 @@ for tool in jq nvim; do
   fi
 done
 
-WORK="$(mktemp -d "$TEST_TMP_DIR/theme_colorscheme.XXXXXX")"
+WORK="$(mktemp -d "$TEST_TMP_DIR/theme_colorscheme.XXXXXX")" || exit 1
 export HOME="$WORK/home"
 export XDG_CACHE_HOME="$HOME/.cache" XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_DATA_HOME="$HOME/.local/share"

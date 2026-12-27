@@ -34,7 +34,7 @@ M.colors = {
     "#005cc5", -- bright blue
     "#5a32a3", -- bright magenta
     "#3192aa", -- bright cyan
-    "#d1d5da", -- bright white
+    "#586069", -- bright white
   },
 
   -- Tab bar

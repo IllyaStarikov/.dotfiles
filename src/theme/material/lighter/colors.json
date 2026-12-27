@@ -11,7 +11,7 @@
   "bright_green": "#91B859",
   "bright_magenta": "#7C4DFF",
   "bright_red": "#FF5370",
-  "bright_white": "#FFFFFF",
+  "bright_white": "#546E7A",
   "bright_yellow": "#F6A434",
   "cursor": "#546E7A",
   "cyan": "#39ADB5",
@@ -23,6 +23,6 @@
   "red": "#FF5370",
   "selection_bg": "#CCD7DA",
   "surface": "#e6e6e6",
-  "white": "#FFFFFF",
+  "white": "#7E939E",
   "yellow": "#F6A434"
 }

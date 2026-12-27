@@ -22,7 +22,7 @@ M.colors = {
     "#288ed7", -- blue
     "#d6438a", -- magenta
     "#2aa298", -- cyan
-    "#ffffff", -- white
+    "#7a8181", -- white
   },
 
   -- Bright ANSI colors
@@ -34,7 +34,7 @@ M.colors = {
     "#288ed7", -- bright blue
     "#d6438a", -- bright magenta
     "#2aa298", -- bright cyan
-    "#ffffff", -- bright white
+    "#403f53", -- bright white
   },
 
   -- Tab bar

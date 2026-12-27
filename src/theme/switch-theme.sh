@@ -4,17 +4,17 @@
 # ════════════════════════════════════════════════════════════════════════════════
 #
 # DESCRIPTION:
-#   Synchronizes terminal application themes with macOS appearance settings.
-#   Changes Alacritty, WezTerm, Kitty, tmux, and Starship themes atomically to
-#   prevent visual inconsistencies during switching. (Neovim is NOT written
-#   here: it picks the theme up via the MACOS_THEME export in
-#   current-theme.sh.)
+#   Switches the themes of terminal applications together: Alacritty, WezTerm,
+#   Kitty, tmux, and Starship, atomically to prevent visual inconsistencies
+#   during switching. (Neovim is NOT written here: src/neovim/ui.lua reads
+#   current-theme.sh and watches it for changes.)
 #   Based on Google Shell Style Guide: https://google.github.io/styleguide/shellguide.html
 #
 # USAGE:
-#   switch-theme.sh [THEME|auto]
+#   switch-theme.sh [THEME|OPTION]      (--help lists the options)
 #
-#   switch-theme.sh         # Auto-detect from macOS appearance
+#   switch-theme.sh         # Interactive picker; without a terminal, like auto
+#   switch-theme.sh auto    # Light or dark default, from the OS appearance
 #   switch-theme.sh day     # TokyoNight Day (light)
 #   switch-theme.sh night   # TokyoNight Night (dark)
 #   switch-theme.sh moon    # TokyoNight Moon (dark)
@@ -36,13 +36,14 @@
 # FILES MODIFIED:
 #   ~/.config/alacritty/theme.toml     - Alacritty colors
 #   ~/.config/wezterm/theme.lua        - WezTerm colors
+#   ~/.config/wezterm/current-theme    - Name of the theme, for reference
 #   ~/.config/kitty/theme.conf         - Kitty colors
 #   ~/.config/tmux/theme.conf          - tmux status bar
-#   ~/.config/starship/theme.toml      - Starship prompt
-#   ~/.config/theme/current-theme.sh - Shell environment
+#   ~/.config/starship.toml            - Starship prompt
+#   ~/.config/theme/current-theme.sh   - Shell environment
 #
 # EXAMPLES:
-#   switch-theme.sh              # Auto-detect based on macOS
+#   switch-theme.sh auto         # Auto-detect based on macOS
 #   switch-theme.sh light        # Force light theme
 #   switch-theme.sh moon         # Use moon variant
 #   theme day                    # Using shell alias
@@ -71,26 +72,19 @@ SCRIPT_DIR="${0:A:h}"
 
 # JSON theme configuration file
 THEMES_JSON="${SCRIPT_DIR}/../../config/themes.json"
-THEMES_CACHE=""
+
+# Every theme, mode and shortcut comes from that file
+if ! command -v jq &>/dev/null; then
+  echo "Error: jq is required to read the themes (brew install jq, or apt install jq)" >&2
+  exit 1
+fi
+if [[ ! -f "$THEMES_JSON" ]]; then
+  echo "Error: Theme configuration not found: $THEMES_JSON" >&2
+  exit 1
+fi
 
 # Initialize THEME variable (will be set by args, picker, or auto-detect)
 THEME=""
-
-# Load and cache theme configuration JSON
-# Returns cached value if already loaded, otherwise reads from file
-get_themes_json() {
-  if [[ -z "$THEMES_CACHE" ]]; then
-    if [[ -f "$THEMES_JSON" ]]; then
-      THEMES_CACHE=$(cat "$THEMES_JSON")
-    fi
-  fi
-  echo "$THEMES_CACHE"
-}
-
-# Check if jq is available for JSON parsing
-has_jq() {
-  command -v jq &>/dev/null
-}
 
 # Convert theme name (family_variant) to directory path (family/variant)
 # Example: catppuccin_mocha -> catppuccin/mocha
@@ -109,10 +103,8 @@ get_bat_theme() {
   local mode="$2"
   local bat_theme=""
 
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    bat_theme=$(jq -r --arg family "${theme_name%%_*}" --arg variant "${theme_name#*_}" \
-      '.families[$family].variants[$variant].bat_theme // empty' "$THEMES_JSON" 2>/dev/null) || true
-  fi
+  bat_theme=$(jq -r --arg family "${theme_name%%_*}" --arg variant "${theme_name#*_}" \
+    '.families[$family].variants[$variant].bat_theme // empty' "$THEMES_JSON" 2>/dev/null) || true
 
   if [[ -z "$bat_theme" ]]; then
     [[ "$mode" == "light" ]] && bat_theme="OneHalfLight" || bat_theme="OneHalfDark"
@@ -155,19 +147,10 @@ get_suggestion_style() {
 # Provides comprehensive help for theme selection
 # Dynamically generates theme list from JSON configuration
 show_usage() {
-  local default_light default_dark
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    default_light=$(jq -r '.defaults.light' "$THEMES_JSON" 2>/dev/null || echo "tokyonight_day")
-    default_dark=$(jq -r '.defaults.dark' "$THEMES_JSON" 2>/dev/null || echo "tokyonight_storm")
-  else
-    default_light="tokyonight_day"
-    default_dark="tokyonight_storm"
-  fi
-
   cat <<EOF
 Usage: $SCRIPT_NAME [FAMILY VARIANT|THEME|OPTION]
 
-Theme Switcher - Synchronize terminal themes with macOS appearance
+Theme Switcher - Switch the themes of all terminal applications together
 
 OPTIONS:
     (no args)           Interactive picker with live color preview
@@ -182,11 +165,11 @@ OPTIONS:
     --local --shell THEME   Just shell exports
     -t, --terminal THEME  Alias for --local --terminal
     -s, --shell THEME   Alias for --local --shell
-    --tmux THEME        Alias for --local --tmux
+    --tmux THEME        Just tmux, but for all of its sessions (not saved)
 
 QUICK DEFAULTS:
-    light              Use default light theme ($default_light)
-    dark               Use default dark theme ($default_dark)
+    light              Use default light theme ($LIGHT_THEME)
+    dark               Use default dark theme ($DARK_THEME)
 
 SYNTAX:
     Two-word:          $SCRIPT_NAME github dark
@@ -219,30 +202,19 @@ EOF
 
 # Generate formatted list of theme families from JSON
 generate_family_list() {
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    jq -r '
-      .families | to_entries[] |
-      "    \(.key): \(.value.variants | keys | join(", "))"
-    ' "$THEMES_JSON" 2>/dev/null | head -20
-  else
-    echo "    tokyonight: day, night, moon, storm"
-  fi
+  jq -r '
+    .families | to_entries[] |
+    "    \(.key): \(.value.variants | keys | join(", "))"
+  ' "$THEMES_JSON" 2>/dev/null | head -20
 }
 
 # Generate formatted list of aliases from JSON
 generate_alias_list() {
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    jq -r '
-      .aliases | to_entries[] |
-      select(.value != "defaults.light" and .value != "defaults.dark") |
-      "    \(.key) -> \(.value)"
-    ' "$THEMES_JSON" 2>/dev/null | head -15
-  else
-    echo "    day -> tokyonight_day"
-    echo "    night -> tokyonight_night"
-    echo "    moon -> tokyonight_moon"
-    echo "    storm -> tokyonight_storm"
-  fi
+  jq -r '
+    .aliases | to_entries[] |
+    select(.value != "defaults.light" and .value != "defaults.dark") |
+    "    \(.key) -> \(.value)"
+  ' "$THEMES_JSON" 2>/dev/null | head -15
 }
 
 # Enumerate all available theme variants
@@ -251,54 +223,38 @@ generate_alias_list() {
 list_themes() {
   local filter="${1:-}"
 
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    if [[ -n "$filter" ]]; then
-      # List variants in a specific family
-      local family_exists
-      family_exists=$(jq -r ".families.\"$filter\" // empty" "$THEMES_JSON")
-      if [[ -z "$family_exists" ]]; then
-        echo "Error: Unknown family '$filter'" >&2
-        echo "Use '$SCRIPT_NAME --list' to see all families" >&2
-        return 1
-      fi
-
-      local family_name
-      family_name=$(jq -r ".families.\"$filter\".name // \"$filter\"" "$THEMES_JSON")
-      echo "$family_name variants:"
-      echo ""
-      jq -r "
-        .families.\"$filter\".variants | to_entries[] |
-        \"  ${filter}_\(.key) (\(.value.mode))\"
-      " "$THEMES_JSON"
-    else
-      # List all families and variants
-      echo "Available themes:"
-      echo ""
-
-      jq -r '
-        .families | to_entries | sort_by(.key)[] |
-        "  \(.value.name) (\(.key)):",
-        (.value.variants | to_entries | sort_by(.key)[] | "    - \(.key) [\(.value.mode)]"),
-        ""
-      ' "$THEMES_JSON"
-
-      echo "Shortcuts:"
-      jq -r '.aliases | to_entries[] | "  \(.key) -> \(.value)"' "$THEMES_JSON"
+  if [[ -n "$filter" ]]; then
+    # List variants in a specific family
+    local family_exists
+    family_exists=$(jq -r ".families.\"$filter\" // empty" "$THEMES_JSON")
+    if [[ -z "$family_exists" ]]; then
+      echo "Error: Unknown family '$filter'" >&2
+      echo "Use '$SCRIPT_NAME --list' to see all families" >&2
+      return 1
     fi
+
+    local family_name
+    family_name=$(jq -r ".families.\"$filter\".name // \"$filter\"" "$THEMES_JSON")
+    echo "$family_name variants:"
+    echo ""
+    jq -r "
+      .families.\"$filter\".variants | to_entries[] |
+      \"  ${filter}_\(.key) (\(.value.mode))\"
+    " "$THEMES_JSON"
   else
-    # Fallback: scan theme directories
+    # List all families and variants
     echo "Available themes:"
     echo ""
 
-    local theme_dirs
-    setopt localoptions nullglob
-    theme_dirs=(${SCRIPT_DIR}/*_*(N-/))
-    for theme_path in $theme_dirs; do
-      local theme_name=$(basename "$theme_path")
-      local variant="dark"
-      [[ "$theme_name" =~ (day|light|latte) ]] && variant="light"
-      echo "  $theme_name ($variant)"
-    done
+    jq -r '
+      .families | to_entries | sort_by(.key)[] |
+      "  \(.value.name) (\(.key)):",
+      (.value.variants | to_entries | sort_by(.key)[] | "    - \(.key) [\(.value.mode)]"),
+      ""
+    ' "$THEMES_JSON"
+
+    echo "Shortcuts:"
+    jq -r '.aliases | to_entries[] | "  \(.key) -> \(.value)"' "$THEMES_JSON"
   fi
   echo ""
   echo "Usage: $SCRIPT_NAME FAMILY VARIANT  or  $SCRIPT_NAME THEME_NAME"
@@ -306,15 +262,11 @@ list_themes() {
 
 # Interactive theme picker with live color preview
 # Uses fzf for selection and OSC sequences for live terminal color preview
+# Prints the selected theme. Returns 130 when the user cancels, 1 on an error.
 interactive_picker() {
   if ! command -v fzf &>/dev/null; then
     echo "Error: fzf is required for interactive picker" >&2
     echo "Install with: brew install fzf" >&2
-    return 1
-  fi
-
-  if ! has_jq || [[ ! -f "$THEMES_JSON" ]]; then
-    echo "Error: themes.json required for interactive picker" >&2
     return 1
   fi
 
@@ -435,7 +387,8 @@ interactive_picker() {
   fi
 
   # Run fzf with preview and live color application
-  local selected
+  local selected tty_target="${THEME_TTY:-/dev/tty}"
+  local -i fzf_status=0
   selected=$(echo "$theme_list" | fzf \
     --ansi \
     --height=80% \
@@ -449,11 +402,11 @@ interactive_picker() {
     --delimiter=$'\t' \
     --with-nth=2,3,4 \
     --tabstop=22 \
-  )
+  ) || fzf_status=$?
 
-  clear_pane_colors /dev/tty
+  clear_pane_colors "$tty_target"
 
-  # If cancelled (empty selection), restore original colors and tmux
+  # Without a selection, restore original colors and tmux
   if [[ -z "$selected" ]]; then
     if [[ -n "$current_theme" ]]; then
       local family_key="${current_theme%%_*}"
@@ -473,7 +426,7 @@ interactive_picker() {
           echo "rgb:${hex:0:2}/${hex:2:2}/${hex:4:2}"
         }
 
-        # Restore terminal colors - must write to /dev/tty to reach terminal
+        # Restore terminal colors - stdout does not reach the terminal here
         {
           printf "\033]10;$(_hex_to_rgb "$FOREGROUND")\007"
           printf "\033]11;$(_hex_to_rgb "$BACKGROUND")\007"
@@ -484,7 +437,7 @@ interactive_picker() {
               printf "\033]4;$i;$(_hex_to_rgb "$c")\007"
             fi
           done
-        } > /dev/tty 2>/dev/null || true
+        } 2>/dev/null > "$tty_target" || true
       fi
 
       # Restore tmux theme using source-file (more reliable)
@@ -493,14 +446,51 @@ interactive_picker() {
         tmux refresh-client -S 2>/dev/null || true
       fi
     fi
-    echo "Cancelled - restored previous theme"
-    return 1
+    # Escape and Ctrl-C end fzf with 130, Enter with no match with 1.
+    if (( fzf_status > 1 && fzf_status != 130 )); then
+      echo "Error: fzf failed with status $fzf_status" >&2
+      return 1
+    fi
+    echo "Cancelled${current_theme:+ - restored previous theme}" >&2
+    return 130
   fi
 
   # Extract and return the selected theme name (first field)
   local theme_name
   theme_name=$(echo "$selected" | cut -f1)
   echo "$theme_name"
+}
+
+# Set THEME with the picker. Ends the script when nothing was picked, which is
+# no error if the user cancelled.
+pick_theme() {
+  local -i picker_status=0
+  THEME=$(interactive_picker) || picker_status=$?
+  case $picker_status in
+    0) ;;
+    130) exit 0 ;;
+    *) exit 1 ;;
+  esac
+}
+
+# Print the default theme for the appearance of the desktop. macOS has the key
+# AppleInterfaceStyle only in dark mode. GNOME has color-scheme, which is
+# 'prefer-dark' in dark mode. Without either, as on a server, there is nothing
+# to go by, and dark suits most terminals.
+detect_os_theme() {
+  local appearance
+  if [[ "$(uname)" == Darwin ]]; then
+    appearance=$(defaults read -g AppleInterfaceStyle 2>/dev/null) || appearance=light
+  else
+    appearance=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null) \
+      || appearance=dark
+  fi
+
+  if [[ "${appearance:l}" == *dark* ]]; then
+    echo "$DARK_THEME"
+  else
+    echo "$LIGHT_THEME"
+  fi
 }
 
 # Print shell export commands for local theming
@@ -608,16 +598,15 @@ if [[ "${1:-}" == "-v" || "${1:-}" == "--verbose" ]]; then
   shift
 fi
 
-# Default themes (from JSON config or environment, with fallbacks)
-if has_jq && [[ -f "$THEMES_JSON" ]]; then
-  _json_light=$(jq -r '.defaults.light // "tokyonight_day"' "$THEMES_JSON" 2>/dev/null)
-  _json_dark=$(jq -r '.defaults.dark // "tokyonight_storm"' "$THEMES_JSON" 2>/dev/null)
-  LIGHT_THEME="${THEME_LIGHT:-$_json_light}"
-  DARK_THEME="${THEME_DARK:-$_json_dark}"
-else
-  LIGHT_THEME="${THEME_LIGHT:-tokyonight_day}"
-  DARK_THEME="${THEME_DARK:-tokyonight_storm}"
-fi
+# Default themes (from the environment or JSON config)
+LIGHT_THEME="${THEME_LIGHT:-$(jq -r '.defaults.light // "tokyonight_day"' "$THEMES_JSON")}"
+DARK_THEME="${THEME_DARK:-$(jq -r '.defaults.dark // "tokyonight_storm"' "$THEMES_JSON")}"
+
+# -s and -t are short for two of the --local forms
+case "${1:-}" in
+  -s | --shell) set -- --local --shell "${@[2,-1]}" ;;
+  -t | --terminal) set -- --local --terminal "${@[2,-1]}" ;;
+esac
 
 # Check for help, list, pick, or auto options
 case "${1:-}" in
@@ -632,30 +621,11 @@ case "${1:-}" in
     ;;
   -p | --pick)
     # Force interactive picker
-    THEME=$(interactive_picker) || exit 0
+    pick_theme
     shift
     ;;
   auto | --auto)
-    # Auto-detect from the OS appearance setting. macOS uses
-    # AppleInterfaceStyle (literal "Dark" → dark mode); GNOME exposes
-    # `color-scheme` via gsettings ("prefer-dark" → dark mode).
-    if [[ "$(uname)" == Darwin ]]; then
-      if defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q "Dark"; then
-        THEME="$DARK_THEME"
-      else
-        THEME="$LIGHT_THEME"
-      fi
-    elif command -v gsettings >/dev/null 2>&1; then
-      if gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q "dark"; then
-        THEME="$DARK_THEME"
-      else
-        THEME="$LIGHT_THEME"
-      fi
-    else
-      # No OS appearance signal available; pick the dark default to match
-      # most terminal users' implicit preference.
-      THEME="$DARK_THEME"
-    fi
+    THEME=$(detect_os_theme)
     echo "Auto-detected theme: $THEME"
     shift
     ;;
@@ -681,21 +651,10 @@ fi
 if [[ -z "$THEME" ]]; then
   # If running interactively with a TTY, use interactive picker
   if [[ -t 0 ]] && [[ -t 1 ]] && command -v fzf &>/dev/null; then
-    THEME=$(interactive_picker) || exit 0
+    pick_theme
   else
     # Non-interactive: auto-detect from OS appearance (macOS + GNOME).
-    if [[ "$(uname)" == Darwin ]]; then
-      if defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q "Dark"; then
-        THEME="$DARK_THEME"
-      else
-        THEME="$LIGHT_THEME"
-      fi
-    elif command -v gsettings >/dev/null 2>&1 \
-         && gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q "dark"; then
-      THEME="$DARK_THEME"
-    else
-      THEME="$LIGHT_THEME"
-    fi
+    THEME=$(detect_os_theme)
     echo "Auto-detected theme: $THEME"
   fi
 fi
@@ -801,83 +760,54 @@ determine_theme() {
     [[ $DEBUG -eq 1 ]] && echo "DEBUG: Two-arg syntax -> $THEME" >&2
   fi
 
-  # Try JSON-based resolution if jq is available
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    # Check aliases first
-    local alias_target
-    alias_target=$(get_alias_target "$THEME")
+  # Check aliases first
+  local alias_target
+  alias_target=$(get_alias_target "$THEME")
 
-    # LIGHT_THEME and DARK_THEME already honor THEME_LIGHT and THEME_DARK, and
-    # those may name an alias themselves.
-    case "$alias_target" in
-      defaults.light) THEME="$LIGHT_THEME" ;;
-      defaults.dark) THEME="$DARK_THEME" ;;
-    esac
-    [[ "$alias_target" == defaults.* ]] && alias_target=$(get_alias_target "$THEME")
+  # LIGHT_THEME and DARK_THEME already honor THEME_LIGHT and THEME_DARK, and
+  # those may name an alias themselves.
+  case "$alias_target" in
+    defaults.light) THEME="$LIGHT_THEME" ;;
+    defaults.dark) THEME="$DARK_THEME" ;;
+  esac
+  [[ "$alias_target" == defaults.* ]] && alias_target=$(get_alias_target "$THEME")
 
-    if [[ -n "$alias_target" ]]; then
-      THEME="$alias_target"
-      [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
-    fi
-
-    # Get mode (light/dark) from JSON
-    local family="${THEME%%_*}"
-    local variant="${THEME#*_}"
-    VARIANT=$(jq -r ".families.\"$family\".variants.\"$variant\".mode // empty" "$THEMES_JSON" 2>/dev/null)
-
-    # Fallback to pattern matching if not in JSON
-    if [[ -z "$VARIANT" ]]; then
-      if [[ "$THEME" =~ (day|light|latte)($|_) ]]; then
-        VARIANT="light"
-      else
-        VARIANT="dark"
-      fi
-    fi
-  else
-    # Fallback: hardcoded mappings for when jq is not available
-    case "$THEME" in
-      light)
-        THEME="$LIGHT_THEME"
-        VARIANT="light"
-        ;;
-      dark)
-        THEME="$DARK_THEME"
-        VARIANT="dark"
-        ;;
-      moon)
-        THEME="tokyonight_moon"
-        VARIANT="dark"
-        ;;
-      night)
-        THEME="tokyonight_night"
-        VARIANT="dark"
-        ;;
-      storm)
-        THEME="tokyonight_storm"
-        VARIANT="dark"
-        ;;
-      day)
-        THEME="tokyonight_day"
-        VARIANT="light"
-        ;;
-      latte)
-        THEME="catppuccin_latte"
-        VARIANT="light"
-        ;;
-      mocha)
-        THEME="catppuccin_mocha"
-        VARIANT="dark"
-        ;;
-      *)
-        # Auto-detect variant from theme name patterns
-        if [[ "$THEME" =~ (day|light|latte)($|_) ]]; then
-          VARIANT="light"
-        else
-          VARIANT="dark"
-        fi
-        ;;
-    esac
+  if [[ -n "$alias_target" ]]; then
+    THEME="$alias_target"
+    [[ $DEBUG -eq 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
   fi
+
+  # Get mode (light/dark) from JSON
+  VARIANT=$(jq -r --arg family "${THEME%%_*}" --arg variant "${THEME#*_}" \
+    '.families[$family].variants[$variant].mode // empty' "$THEMES_JSON" 2>/dev/null)
+
+  # Fallback to pattern matching if not in JSON
+  if [[ -z "$VARIANT" ]]; then
+    if [[ "$THEME" =~ (day|light|latte)($|_) ]]; then
+      VARIANT="light"
+    else
+      VARIANT="dark"
+    fi
+  fi
+}
+
+# Take the theme of an option from its arguments: one name, or a family and a
+# variant. Sets THEME and VARIANT, or ends the script.
+# Usage: read_theme_argument <option> [arguments...]
+read_theme_argument() {
+  local option="$1"
+  shift
+  if [[ -z "${1:-}" ]]; then
+    echo "Error: $option requires a theme name" >&2
+    echo "Usage: $SCRIPT_NAME $option THEME" >&2
+    exit 1
+  fi
+  THEME="$1"
+  if [[ -n "${2:-}" && "$2" != -* ]]; then
+    THEME_ARG2="$2"
+  fi
+  determine_theme
+  validate_theme
 }
 
 # Avoid unnecessary operations if theme already active
@@ -910,6 +840,7 @@ export ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="$suggestion_style"
 EOF
   mv -f "$theme_file_tmp" "$CONFIG_DIR/current-theme.sh"
   chmod 644 "$CONFIG_DIR/current-theme.sh"
+  verbose "$CONFIG_DIR/current-theme.sh"
 }
 
 # Update Alacritty configuration with atomic file replacement
@@ -939,6 +870,7 @@ update_alacritty_theme() {
   rm -f "${theme_dest}".tmp.* 2>/dev/null || true
 
   log "Updated Alacritty theme"
+  verbose "$theme_dest"
   return 0
 }
 
@@ -983,14 +915,16 @@ update_wezterm_theme() {
   mkdir -p "$wezterm_config_dir"
 
   if [[ -f "$wezterm_theme_src" ]]; then
-    cp "$wezterm_theme_src" "$wezterm_theme_dest"
+    cp "$wezterm_theme_src" "$wezterm_theme_dest" || return 1
     # Touch main config to trigger WezTerm's auto-reload (same fix as Alacritty)
     [[ -f "$wezterm_main_config" ]] && touch "$wezterm_main_config"
     log "Updated WezTerm theme.lua"
+    verbose "$wezterm_theme_dest"
   fi
 
   # Also update current-theme file for reference
   echo "$THEME" > "$wezterm_config_dir/current-theme"
+  verbose "$wezterm_config_dir/current-theme"
 
   # Determine TTY target
   local tty_target=""
@@ -1063,6 +997,7 @@ atomic_update() {
   # (we already lock, but the temp lives outside the lock window).
   rm -f "${dest}.tmp.$$" 2>/dev/null || true
 
+  verbose "$dest"
   return 0
 }
 
@@ -1202,49 +1137,33 @@ suggest_themes() {
   local input="$1"
   local suggestions=()
 
-  if has_jq && [[ -f "$THEMES_JSON" ]]; then
-    # Get all valid theme names (family_variant format)
-    local all_themes
-    all_themes=$(jq -r '
-      .families | to_entries[] |
-      .key as $family |
-      .value.variants | keys[] |
-      "\($family)_\(.)"
-    ' "$THEMES_JSON" 2>/dev/null)
+  # Get all valid theme names (family_variant format)
+  local all_themes
+  all_themes=$(jq -r '
+    .families | to_entries[] |
+    .key as $family |
+    .value.variants | keys[] |
+    "\($family)_\(.)"
+  ' "$THEMES_JSON" 2>/dev/null)
 
-    # Get all alias keys
-    local all_aliases
-    all_aliases=$(jq -r '.aliases | keys[]' "$THEMES_JSON" 2>/dev/null)
+  # Get all alias keys
+  local all_aliases
+  all_aliases=$(jq -r '.aliases | keys[]' "$THEMES_JSON" 2>/dev/null)
 
-    # Substring match on theme names (case-insensitive)
-    local match
-    while IFS= read -r match; do
-      [[ -n "$match" ]] && suggestions+=("$match")
-    done < <(echo "$all_themes" | grep -i "$input" 2>/dev/null || true)
+  # Substring match on theme names (case-insensitive)
+  local match
+  while IFS= read -r match; do
+    [[ -n "$match" ]] && suggestions+=("$match")
+  done < <(echo "$all_themes" | grep -i "$input" 2>/dev/null || true)
 
-    # Substring match on aliases (case-insensitive)
-    while IFS= read -r match; do
-      if [[ -n "$match" ]]; then
-        local target
-        target=$(jq -r ".aliases.\"$match\" // empty" "$THEMES_JSON" 2>/dev/null)
-        [[ -n "$target" ]] && suggestions+=("$match -> $target")
-      fi
-    done < <(echo "$all_aliases" | grep -i "$input" 2>/dev/null || true)
-  else
-    # Fallback: scan directories for substring matches
-    setopt localoptions nullglob
-    for family_dir in "$SCRIPT_DIR"/*/; do
-      local family=$(basename "$family_dir")
-      [[ "$family" == "templates" ]] && continue
-      for variant_dir in "$family_dir"/*/; do
-        local variant=$(basename "$variant_dir")
-        local full_name="${family}_${variant}"
-        if [[ "${full_name:l}" == *"${input:l}"* ]]; then
-          suggestions+=("$full_name")
-        fi
-      done
-    done
-  fi
+  # Substring match on aliases (case-insensitive)
+  while IFS= read -r match; do
+    if [[ -n "$match" ]]; then
+      local target
+      target=$(jq -r ".aliases.\"$match\" // empty" "$THEMES_JSON" 2>/dev/null)
+      [[ -n "$target" ]] && suggestions+=("$match -> $target")
+    fi
+  done < <(echo "$all_aliases" | grep -i "$input" 2>/dev/null || true)
 
   # Print suggestions (max 5)
   if (( ${#suggestions[@]} > 0 )); then
@@ -1307,22 +1226,6 @@ main() {
   fi
 }
 
-# Handle --shell flag for shell-local theming
-# Must be after function definitions but before main()
-if [[ "${1:-}" == "-s" || "${1:-}" == "--shell" ]]; then
-  shift
-  THEME="${1:-}"
-  if [[ -z "$THEME" ]]; then
-    echo "Error: --shell requires a theme name" >&2
-    echo "Usage: source <($SCRIPT_NAME --shell THEME)" >&2
-    exit 1
-  fi
-  determine_theme
-  validate_theme
-  print_shell_exports
-  exit 0
-fi
-
 # Handle --local flag for per-session theming (no global config changes)
 # Changes terminal colors + tmux for THIS session only
 if [[ "${1:-}" == "--local" ]]; then
@@ -1335,19 +1238,7 @@ if [[ "${1:-}" == "--local" ]]; then
     shift
   fi
 
-  THEME="${1:-}"
-  # Check for two-argument syntax: --local <family> <variant>
-  if [[ -n "${1:-}" ]] && [[ "${1:-}" != -* ]] && \
-     [[ -n "${2:-}" ]] && [[ "${2:-}" != -* ]]; then
-    THEME_ARG2="${2}"
-  fi
-  if [[ -z "$THEME" ]]; then
-    echo "Error: --local requires a theme name" >&2
-    echo "Usage: $SCRIPT_NAME --local [--tmux|--terminal|--shell] THEME" >&2
-    exit 1
-  fi
-  determine_theme
-  validate_theme
+  read_theme_argument "--local${_local_component:+ --$_local_component}" "$@"
 
   # Helper: apply tmux theme to current session only (not global)
   _apply_tmux_session_theme() {
@@ -1392,17 +1283,9 @@ if [[ "${1:-}" == "--local" ]]; then
   exit 0
 fi
 
-# Handle --tmux flag (reload tmux theme only, session-wide)
+# Handle --tmux flag (reload tmux theme only, for all sessions of the server)
 if [[ "${1:-}" == "--tmux" ]]; then
-  shift
-  THEME="${1:-}"
-  if [[ -z "$THEME" ]]; then
-    echo "Error: --tmux requires a theme name" >&2
-    echo "Usage: $SCRIPT_NAME --tmux THEME" >&2
-    exit 1
-  fi
-  determine_theme
-  validate_theme
+  read_theme_argument "$@"
   if [[ -f "$(get_theme_path "$THEME")/tmux.conf" ]]; then
     tmux source-file "$(get_theme_path "$THEME")/tmux.conf" || {
       echo "Error: Failed to reload tmux theme" >&2
@@ -1414,22 +1297,6 @@ if [[ "${1:-}" == "--tmux" ]]; then
     echo "Error: tmux.conf not found for theme $THEME" >&2
     exit 1
   fi
-  exit 0
-fi
-
-# Handle --terminal flag for per-terminal theming via OSC sequences
-# Same as --local, kept for compatibility
-if [[ "${1:-}" == "-t" || "${1:-}" == "--terminal" ]]; then
-  shift
-  THEME="${1:-}"
-  if [[ -z "$THEME" ]]; then
-    echo "Error: --terminal requires a theme name" >&2
-    echo "Usage: $SCRIPT_NAME --terminal THEME" >&2
-    exit 1
-  fi
-  determine_theme
-  validate_theme
-  set_terminal_colors
   exit 0
 fi
 

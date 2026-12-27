@@ -8,7 +8,8 @@
 # USAGE:
 #   theme [THEME|OPTION]
 #
-#   theme         # Auto-detect based on macOS appearance
+#   theme         # Interactive picker with live preview
+#   theme auto    # Light or dark default, from the macOS appearance
 #   theme dark    # Switch to dark theme
 #   theme light   # Switch to light theme
 #   theme --help  # Show detailed help

@@ -26,7 +26,7 @@ trap stop_tmux_sandbox EXIT
 sandbox_theme
 unset THEME_TTY # the picker has to reach its own pane
 readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
-readonly WORK="$(mktemp -d "$TEST_TMP_DIR/theme_picker.XXXXXX")"
+WORK="$(mktemp -d "$TEST_TMP_DIR/theme_picker.XXXXXX")" || exit 1
 
 # No kitty is running as far as the switcher can tell.
 mkdir "$WORK/bin"
@@ -128,6 +128,7 @@ test_cancelled_picker_leaves_no_override() {
   finish_in_pane "zsh ${(q)SWITCHER} tokyonight_day"
   INITIAL_STATUS_STYLE="$(sandbox_tmux show-options -gv status-style)"
   pick_with_key Escape
+  pane_shows "Cancelled - restored previous theme" || fail "Escape should say what it did"
   assert_contains "$(<"$XDG_CONFIG_HOME/theme/current-theme.sh")" "tokyonight_day" \
     "Escape should keep the theme"
   assert_equals "$(sandbox_tmux show-options -gv status-style)" "$INITIAL_STATUS_STYLE" \

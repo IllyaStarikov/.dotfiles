@@ -23,4 +23,4 @@ COLOR_11='#b08800'  # bright yellow
 COLOR_12='#005cc5'    # bright blue
 COLOR_13='#5a32a3' # bright magenta
 COLOR_14='#3192aa'    # bright cyan
-COLOR_15='#d1d5da'   # bright white
+COLOR_15='#586069'   # bright white
