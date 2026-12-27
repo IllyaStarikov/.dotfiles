@@ -76,7 +76,8 @@ exits with 130.
 
 **Network.** `functional/optional_plugin_test.zsh` clones every Neovim plugin from
 GitHub at the commit that `lazy-lock.json` pins, and nothing else: no plugin is
-built or loaded. No option runs it, not even `--all`. Ask for it with a variable:
+built or loaded. It goes through the proxy in `http_proxy` and `https_proxy`, if there is one.
+No option runs it, not even `--all`. Ask for it with a variable:
 
 ```bash
 NETWORK_TESTS=1 ./test/runner.zsh functional/optional_plugin_test.zsh
@@ -106,6 +107,8 @@ mistake. It also gets a home of its own, so that it cannot reach the real one wh
 | `TMUX_GUARD_LIVE` | Socket of the tmux server the run was started in, if any |
 | `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | A test identity |
 | `VERBOSE`, `DEBUG` | `1` with `-v` or `-d`, otherwise `0` |
+| `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE` | As in your shell |
+| `CI`, `CI_MODE`, `GITHUB_ACTIONS`, `REQUIRE_NVIM_PLUGINS`, `NETWORK_TESTS` | As in your shell |
 
 `$XDG_CONFIG_HOME/nvim` holds links to the files in `src/neovim` and a copy of
 `lazy-lock.json`, because lazy.nvim rewrites the lock file when it installs
@@ -113,14 +116,16 @@ something. The installed Neovim plugins, Mason packages, treesitter parsers and
 zinit plugins are linked into `XDG_DATA_HOME`, which means that tests need no
 network and that anything new is installed into the private directory only.
 
-Variables that lead to running programs (`TMUX`, `NVIM`, `KITTY_LISTEN_ON`) or to
-the real home (`ZDOTDIR`, `RIPGREP_CONFIG_PATH`) are unset. Tmux servers that a
-test leaves behind are stopped.
+Nothing else from the shell where you start the runner reaches a test: no running program
+(`TMUX`, `KITTY_LISTEN_ON`), no access token, no setting (`FZF_DEFAULT_OPTS`, `NO_COLOR`), and
+no `TERM`. A test would otherwise pass here and fail in CI, where these are not set. One that
+needs such a variable sets it. Tmux servers that a test leaves behind are stopped.
 
 A test file that is started directly with `zsh` gets only a part of this, from
 `lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, and a `TEST_TMP_DIR`
-where it starts and which is removed at the end. **It runs with the real home** and the
-installed plugins, so give it a private `HOME` if it can change anything there.
+where it starts and which is removed at the end. **It runs with the real home**, the
+installed plugins and all variables of your shell, so give it a private `HOME` if it can
+change anything there.
 
 ### Tests and tmux
 

@@ -277,16 +277,17 @@ mv "$WORK/helpers.zsh" "$FIXTURE/test/lib/test_helpers.zsh"
 
 describe "Time limits"
 
+# A process on a terminal of its own is not in the process group of the test.
+escaping=('print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"'
+  'print "print \$\$ >$REAL_HOME/child" >>"$TEST_TMP_DIR/child.zsh"'
+  'print "while :; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"'
+  'zmodload zsh/zpty zsh/zselect' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'zselect -t 6000')
 if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   rm -rf "$FIXTURE/test/unit"
   add_test unit/quick_test.zsh pass
   add_test unit/slow_test.zsh 'sleep 4' pass
   add_test unit/hang_test.zsh 'sleep 60'
-  # A process on a terminal of its own is not in the process group of the test.
-  add_test unit/terminal_test.zsh 'print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"' \
-    'print "print \$\$ >$REAL_HOME/child" >>"$TEST_TMP_DIR/child.zsh"' \
-    'print "while :; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"' \
-    'zmodload zsh/zpty' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'sleep 60'
+  add_test unit/terminal_test.zsh "${escaping[@]}"
   run_runner TEST_TIMEOUT=7 -- -j 4 --junit
   check "a test over its time limit fails the run" exits 1
   check "it is reported with the limit and the way to change it" \
@@ -308,6 +309,33 @@ else
   test_case "a test over its time limit"
   skip "neither timeout nor gtimeout is installed"
 fi
+
+# `timeout` also sends SIGCONT, and for a process that got one, zsh on macOS now and then returns
+# 19 from `wait`. This one always does: it ends a test at the limit, but not before the process
+# that the test has left behind is there, and exits with 19.
+mkdir "$WORK/continued"
+stand_in "$WORK/continued/gtimeout" <<EOF
+limit=\$2
+shift 2
+"\$@" &
+sleep "\$limit"
+for i in {1..300}; do [ -s ${(q)WORK}/home/child ] && break; sleep 0.1; done
+kill -KILL \$!
+exit 19
+EOF
+rm -f "$WORK/home/child"
+add_test unit/terminal_test.zsh "${escaping[@]}"
+run_runner "PATH=$WORK/continued:$PATH" TEST_TIMEOUT=1 -- unit/terminal
+check "a test that was killed is reported so when its status is the one of SIGCONT" \
+  says "terminal_test - TIMEOUT (killed after 1s;"
+check "and what it left behind is stopped" \
+  eval '[[ -s "$WORK/home/child" ]] && ! kill -0 "$(<$WORK/home/child)" 2>/dev/null'
+
+# As a test file does that ends with the status of a `timeout` of its own
+add_test unit/inner_test.zsh 'exit 124'
+run_runner -- unit/inner
+check "a test that ends in time with status 124 was not killed" \
+  eval 'exits 1 && says "inner_test - EXIT 124" && silent_about TIMEOUT'
 
 run_runner -- unit/quick
 check "without a slow test the summary does not mention any" silent_about "Slow Tests"
@@ -438,13 +466,31 @@ check "new plugins and parsers are not added to the installed ones" test "${#add
 check "removing the test's home keeps the installed plugins" \
   test -f "$real_data/nvim/lazy/one.nvim/lua/one.lua"
 
-add_test unit/a_test.zsh \
-  'for name in TMUX KITTY_LISTEN_ON NVIM ZDOTDIR GIT_DIR; do' \
-  '  (( ${+parameters[$name]} )) && fail "$name is set"' 'done' \
+# Whoever starts the runner, and wherever, a test gets the same environment. Otherwise it passes
+# on one machine and fails on another, and it can reach the accounts and programs of the user.
+outside=(TMUX=/x,1,0 KITTY_LISTEN_ON=unix:/x NVIM=/x ZDOTDIR=/x GIT_DIR=/x TERM=xterm NO_COLOR=1
+  WEZTERM_CONFIG_FILE=/x SOME_API_KEY=x MACOS_THEME=x MACHINE_TYPE=x FZF_DEFAULT_OPTS=x
+  https_proxy=http://x)
+names=(${outside%%=*})
+add_test unit/a_test.zsh "for name in $names; do" \
+  '  printenv "$name" >/dev/null && fail "$name is set"' 'done' \
   '[[ "$TMUX_TMPDIR" == "${TEST_TMP_DIR:h}" ]] || fail "TMUX_TMPDIR is $TMUX_TMPDIR"' true
-run_runner TMUX=/x,1,0 KITTY_LISTEN_ON=unix:/x NVIM=/x ZDOTDIR=/x GIT_DIR=/x TMUX_TMPDIR=/x \
-  -- unit/a_test.zsh
-check "running programs of the user are out of reach" exits 0
+run_runner "${outside[@]}" TMUX_TMPDIR=/x -- unit/a_test.zsh
+check "programs, accounts and settings of the user are out of reach" exits 0
+
+passed_on=(USER=somebody LOGNAME=somebody SHELL=/bin/x TMPDIR="$WORK" LANG=C LC_ALL=C LC_CTYPE=C
+  CI=true CI_MODE=1 GITHUB_ACTIONS=true REQUIRE_NVIM_PLUGINS=1 NETWORK_TESTS=1 https_proxy=http://x)
+add_test unit/a_test.zsh "for setting in ${(j: :)${(@q)passed_on}}; do" \
+  '  assert_equals "${setting%%=*}=$(printenv "${setting%%=*}")" "$setting"' 'done' true
+run_runner "${passed_on[@]}" -- unit/a_test.zsh
+check "what the tests need of it is passed on" exits 0
+
+# src/neovim/init.lua asks only whether the CI variables are set, whatever their value is.
+names=(${${passed_on%%=*}:#(USER|LOGNAME)})
+add_test unit/a_test.zsh "for name in $names; do" \
+  '  printenv "$name" >/dev/null && fail "$name is set"' 'done' true
+run_runner -- unit/a_test.zsh
+check "and what is not set stays unset" exits 0
 
 # zshrc clones the plugins that it misses, so tests get the installed ones or no zinit.
 add_test unit/a_test.zsh 'print -r -- "zinit: ${ZINIT_HOME-unset} $DOTFILES_SKIP_ZINIT_INSTALL"' \
@@ -612,6 +658,11 @@ run_on_terminal NO_COLOR=1
 check "NO_COLOR=1 turns off both" eval 'plain && silent_about █ && says "[PASS] a_test"'
 run_on_terminal -- --no-color
 check "--no-color as well" eval 'plain && silent_about █ && says "[PASS] a_test"'
+for args in "NO_COLOR=1 -- -v" "-- -v --no-color"; do
+  run_on_terminal ${(z)args}
+  check "nor does the output of a test have any while it runs, with $args" \
+    eval 'plain && says "V=1" && says boom'
+done
 run_on_terminal -- --help
 check "the help has colors on a terminal" eval 'colored && silent_about "\\033"'
 run_on_terminal NO_COLOR=1 -- --help

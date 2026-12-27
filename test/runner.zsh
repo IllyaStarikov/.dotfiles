@@ -439,28 +439,35 @@ time_limit() {
   print "${TEST_TIMEOUT:-$limit}"
 }
 
-# Set `reply` to the arguments for `env` that give a test a home of its own.
-# test/README.md lists what tests may rely on.
+# Set `reply` to the whole environment of a test, as NAME=value: a home of its own, and nothing
+# from the shell that the runner was started in except for the names below. The rest leads out
+# of the sandbox (running programs, access tokens, settings of the user) or lets a test pass on
+# one machine and fail on another. test/README.md lists what tests may rely on.
 # Usage: test_environment <directory of the test>
 test_environment() {
   local dir="$1" home="$1/home" name
-  reply=()
+  local -a passed_on=(USER LOGNAME SHELL TMPDIR LANG LC_ALL LC_CTYPE CI CI_MODE GITHUB_ACTIONS
+    REQUIRE_NVIM_PLUGINS NETWORK_TESTS)
+  # Plugins are downloaded through the proxy of the network. Its address can hold a password.
+  [[ "${NETWORK_TESTS:-0}" == 1 ]] && passed_on+=(http_proxy https_proxy no_proxy)
 
-  # Ways out of the sandbox: running programs the tests could reach, and
-  # settings that point into the real home or at another git repository.
-  for name in TMUX TMUX_PANE NVIM NVIM_LISTEN_ADDRESS KITTY_LISTEN_ON WEZTERM_PANE \
-    WEZTERM_UNIX_SOCKET ZDOTDIR ZSH_CACHE_DIR ZINIT_HOME RIPGREP_CONFIG_PATH \
-    GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX; do
-    reply+=(-u "$name")
+  reply=()
+  # Only exported ones: the runner has variables of its own with some of these names.
+  for name in "${passed_on[@]}"; do
+    [[ "${parameters[$name]:-}" == *export* ]] && reply+=("$name=${(P)name}")
   done
 
   # Without tmux the guard would make it look installed.
-  whence -p tmux >/dev/null && reply+=(PATH="$GUARD_DIR:$PATH")
+  whence -p tmux >/dev/null && reply+=(PATH="$GUARD_DIR:$PATH") || reply+=(PATH="$PATH")
 
   reply+=(
     TMUX_GUARD_LIVE="${TMUX_GUARD_LIVE-${${TMUX:-}%%,*}}"
     HOME="$home"
     REAL_HOME="$REAL_HOME"
+    DOTFILES_DIR="$DOTFILES_DIR"
+    TEST_DIR="$TEST_DIR"
+    DEBUG="$DEBUG"
+    VERBOSE="$VERBOSE"
     XDG_CONFIG_HOME="$home/.config"
     XDG_CACHE_HOME="$home/.cache"
     XDG_STATE_HOME="$home/.local/state"
@@ -485,7 +492,7 @@ test_environment() {
 # latter. The names are short to keep socket paths below their limit.
 # Usage: start_test <path below test/>
 start_test() {
-  local file="$1" dir entry
+  local file="$1" dir entry live=0
   local -a reply command
 
   TEST_LIMIT[$file]="$(time_limit "$file")"
@@ -505,7 +512,12 @@ start_test() {
     && cp "$RUN_ROOT/mason-registry-update" "$dir/home/.cache/nvim/"
 
   test_environment "$dir"
-  command=(env "${reply[@]}")
+  if (( VERBOSE && JOBS == 1 )) && [[ -t 1 ]]; then
+    # With one test at a time its output can be shown while it runs.
+    live=1
+    (( NO_COLOR )) && reply+=(NO_COLOR=1)
+  fi
+  command=(env -i "${reply[@]}")
   if (( $+commands[gtimeout] )); then
     command+=(gtimeout --kill-after=5 "$TEST_LIMIT[$file]")
   elif (( $+commands[timeout] )); then
@@ -514,8 +526,7 @@ start_test() {
   command+=(zsh "$RUN_ROOT/wrapper.zsh" "$TEST_DIR/$file" "$dir/counts")
 
   TEST_STARTED[$file]=$EPOCHREALTIME
-  if (( VERBOSE && JOBS == 1 )) && [[ -t 1 ]]; then
-    # With one test at a time its output can be shown while it runs.
+  if (( live )); then
     "${command[@]}" 2>&1 </dev/null &
   else
     "${command[@]}" >"$dir/output.log" 2>&1 </dev/null &
@@ -622,8 +633,10 @@ report_test() {
   fi
   (( failed_checks > 0 )) && [[ $rc -eq 0 || $rc -eq 77 ]] && rc=1
 
-  # `timeout` exits 124, or 137 when it had to use SIGKILL
-  (( rc == 124 || rc == 137 || rc == 143 )) && timed_out=1
+  # `timeout` exits with 124, or 137 when it had to use SIGKILL. It also sends SIGCONT, which is
+  # 19 on macOS, and there `wait` in zsh can return that instead. A file can end with one of
+  # these by itself, for example after a `timeout` of its own, but then it ends in time.
+  (( duration >= limit )) && [[ "$rc" == (19|124|137|143) ]] && timed_out=1
   # Seen in time, a file that gets slower can be repaired before it is killed.
   (( ! timed_out && duration * 2 > limit )) && SLOW_TESTS+=("$name: ${duration}s of ${limit}s")
 
@@ -1163,7 +1176,6 @@ main() {
   [[ "${TEST_TIMEOUT:-1}" == <1-> ]] \
     || usage_error "TEST_TIMEOUT needs a number of seconds, 1 or more: $TEST_TIMEOUT"
   setup_colors
-  export DEBUG VERBOSE
 
   # Determine what to run based on level
   if [[ $RUN_ALL -eq 1 ]]; then

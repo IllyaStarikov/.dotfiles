@@ -197,7 +197,8 @@ sandbox_theme() {
   export XDG_CACHE_HOME="$HOME/.cache"
   export TMUX_TMPDIR="$HOME"  # no server here, so there is nothing to reload
   export THEME_TTY=/dev/null
-  unset TMUX TMUX_PANE
+  # The switcher reads these. The runner exports DEBUG and VERBOSE for its options -d and -v.
+  unset TMUX TMUX_PANE DEBUG VERBOSE THEME_LIGHT THEME_DARK
   mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME/stand-ins"
   stand_in "$HOME/stand-ins/pgrep" <<<'exit 1'
   path=("$HOME/stand-ins" "${(@)path:#$HOME/stand-ins}")

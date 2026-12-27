@@ -365,6 +365,18 @@ probe test_helpers "path=(${(q)WORK}/bin \$path)" 'sh -c "pgrep -x kitty"' \
 check "hides a running kitty" accepted
 check "also from the programs that a test starts" test "$(cat "$WORK/pgrep.log")" = "-x kitty"
 
+if command -v jq >/dev/null; then
+  probe test_helpers 'export DEBUG=1 VERBOSE=1 THEME_DARK=catppuccin_mocha' sandbox_theme \
+    '"$DOTFILES_DIR/src/theme/switch-theme.sh" dark'
+  check "keeps the options of the runner from the switcher" \
+    eval '(( PROBE_RC == 0 )) && ! says "DEBUG:" && ! says "$WORK"'
+  check "and the default themes of the user" \
+    says "$(jq -r .defaults.dark "$DOTFILES_DIR/config/themes.json")"
+else
+  test_case "keeps the options of the runner from the switcher"
+  skip "jq is not installed"
+fi
+
 describe "nvim_plugins_synced"
 
 plugins=("$WORK/data/nvim/lazy"/{lazy.nvim,tokyonight.nvim,blink.cmp})
