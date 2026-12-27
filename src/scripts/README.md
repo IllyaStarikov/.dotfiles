@@ -123,9 +123,13 @@ arguments (`code --wait`). It exits with the editor's status.
 
 ### validate-configs - Config Standards
 
-Compares the terminal, formatter and Neovim configs with `/config/standards.json`. It needs `jq`
-and exits 1 when a value differs or a setting cannot be found. After moving or renaming a setting
-that it checks, update the check too.
+Compares the terminal, formatter and Neovim configs with `/config/standards.json`. It exits 1 when
+a value differs or a setting cannot be found. A comment does not count, and the last of two lines
+that set the same thing does. The WezTerm config is run with a stand-in for WezTerm's module, so it
+does not matter where in the file the font is named.
+
+It needs `jq`, and `lua` or `nvim` for the WezTerm config. After moving or renaming a setting that
+it checks, update the check too.
 
 ### fetch-quotes - Daily Inspiration
 

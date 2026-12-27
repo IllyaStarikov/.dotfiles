@@ -86,61 +86,117 @@ report_failure() {
   fi
 }
 
-# Helper to check a value in a file. A missing file or setting is a failure,
-# because then this script checks something that no longer exists.
-# Usage: check_value "file" "pattern" "expected" "description"
-check_value() {
-  local file="$1"
-  local pattern="$2"
-  local expected="$3"
-  local description="$4"
+# The readers below print the value that a file sets, or nothing. Each takes the
+# file as its last argument.
 
-  if [[ ! -f "$file" ]]; then
-    report_failure "$description: file not found"
-    return
-  fi
+# Print what follows <start> on the last line of stdin that begins with it: the
+# programs that read these files let the last of two lines win. A comment does
+# not begin with <start>.
+# Usage: last_value <start, an extended regular expression>
+last_value() { sed -nE "s/^[[:space:]]*$1//p" | tail -n 1; }
 
-  local actual
-  actual=$(grep -oE "$pattern" "$file" 2>/dev/null | head -1 || true)
+# Reduce a line to the quoted string or the word that it begins with.
+first_word() { sed -E "s/^[\"']([^\"']*)[\"'].*$|[[:space:],;].*$/\1/"; }
 
-  if [[ -z "$actual" ]]; then
-    report_failure "$description: pattern not found"
-  elif [[ "$actual" == *"$expected"* ]]; then
-    report_pass "$description"
-  else
-    report_failure "$description" "$expected" "$actual"
-  fi
+# Usage: toml_value <section.key> <file>
+toml_value() {
+  awk '
+    /^[ \t]*\[/ { gsub(/#.*|[][ \t]/, ""); section = $0 "."; next }
+    { sub(/^[ \t]*/, ""); print section $0 }
+  ' "$2" | last_value "${1//./\\.}[[:space:]]*=[[:space:]]*" | first_word
 }
 
-# Helper to check numeric value with grep
-# Handles formats like: value = 18, value = 18.0, value: 18, "value": 100
-check_numeric() {
-  local file="$1"
-  local pattern="$2"
-  local expected="$3"
-  local description="$4"
+# Usage: yaml_value <key> <file>
+yaml_value() { last_value "$1:[[:space:]]*" <"$2" | first_word; }
+
+# Usage: tmux_value <option> <file>
+tmux_value() {
+  last_value "set(-option)?([[:space:]]+-[[:alpha:]]+)*[[:space:]]+$1[[:space:]]+" <"$2" \
+    | first_word
+}
+
+# A value goes on to the end of the line. A font is a name or family="name".
+# Usage: kitty_value <option> <file>
+kitty_value() {
+  last_value "$1[[:space:]]+" <"$2" \
+    | sed -E 's/^(.*[[:space:]])?family="([^"]*)".*$/\2/; s/[[:space:]]+$//'
+}
+
+# The value of an assignment, as in "vim.opt.name = value" or "{ name = value }"
+# Usage: lua_value <name> <file>
+lua_value() {
+  sed 's/--.*//' "$2" \
+    | last_value "(.*[^[:alnum:]_])?$1[[:space:]]*=[[:space:]]*" | first_word
+}
+
+# The indent that .clang-format sets, or else the one of the Google style
+# Usage: clang_format_indent <file>
+clang_format_indent() {
+  local indent style
+  indent=$(yaml_value IndentWidth "$1")
+  style=$(yaml_value BasedOnStyle "$1")
+  if [[ -z "$indent" && "${(L)style}" == google ]]; then
+    indent=2
+  fi
+  print -r -- "$indent"
+}
+
+# WezTerm's config is a program, so run it and look at what it returns. A
+# stand-in for the wezterm module makes a font its first family; whatever else
+# the config takes from the module can be called and indexed, without effect.
+# Usage: wezterm_value <setting> <file>
+wezterm_value() {
+  local -a lua
+  if command_exists lua; then
+    lua=(lua -)
+  elif command_exists nvim; then
+    lua=(nvim -l -)
+  else
+    echo "Error: lua or nvim is required to read $2" >&2
+    return 1
+  fi
+  "${lua[@]}" "$2" "$1" <<'EOF'
+local function family(font)
+  return type(font) == "table" and font.family or font
+end
+local function itself(object)
+  return object
+end
+local anything = setmetatable({}, { __index = itself, __call = itself })
+
+package.loaded.wezterm = setmetatable({
+  config_builder = function() return {} end,
+  font = family,
+  font_with_fallback = function(fonts) return family(fonts[1]) end,
+}, { __index = anything })
+table.unpack = table.unpack or unpack -- Neovim's Lua is older than WezTerm's
+
+local value = dofile(arg[1])[arg[2]]
+if value ~= nil then
+  io.stdout:write(tostring(value), "\n")
+end
+EOF
+}
+
+# Compare a value with its standard. A missing file or setting is a failure,
+# because then this script checks something that no longer exists.
+# Usage: check <file> <description> <expected> <reader> [<argument of the reader>...]
+check() {
+  local file="$1" description="$2" expected="$3" actual
+  shift 3
 
   if [[ ! -f "$file" ]]; then
     report_failure "$description: file not found"
     return
   fi
 
-  local line
-  line=$(grep -E "$pattern" "$file" 2>/dev/null | head -1 || true)
-
-  if [[ -z "$line" ]]; then
+  actual=$("$@" "$file") || true
+  if [[ -z "$actual" ]]; then
     report_failure "$description: setting not found"
-    return
-  fi
-
-  # Extract the numeric value (handles 18, 18.0, etc.)
-  local actual
-  actual=$(echo "$line" | grep -oE '[0-9]+(\.[0-9]+)?' | head -1 || echo "?")
-  # Convert to integer for comparison (18.0 -> 18)
-  local actual_int="${actual%%.*}"
-
-  if [[ "$actual_int" == "$expected" ]]; then
+  elif [[ "$actual" == "$expected" ]]; then
     report_pass "$description = $expected"
+  elif [[ "$expected" == <-> && "$actual" == <->.<-> ]] && ((actual == expected)); then
+    report_pass "$description = $expected" # 18.0 is 18
   else
     report_failure "$description" "$expected" "$actual"
   fi
@@ -165,31 +221,31 @@ echo "------------------"
 # Alacritty
 echo "Alacritty (src/alacritty.toml):"
 ALACRITTY="${DOTFILES_DIR}/src/alacritty.toml"
-check_value "$ALACRITTY" 'family = "[^"]*"' "$FONT_PRIMARY" "Font family"
-check_numeric "$ALACRITTY" 'size = [0-9]+' "$FONT_SIZE" "Font size"
-check_numeric "$ALACRITTY" 'history = [0-9]+' "$SCROLLBACK" "Scrollback"
+check "$ALACRITTY" "Font family" "$FONT_PRIMARY" toml_value font.normal.family
+check "$ALACRITTY" "Font size" "$FONT_SIZE" toml_value font.size
+check "$ALACRITTY" "Scrollback" "$SCROLLBACK" toml_value scrolling.history
 echo ""
 
 # WezTerm
 echo "WezTerm (src/wezterm/wezterm.lua):"
 WEZTERM="${DOTFILES_DIR}/src/wezterm/wezterm.lua"
-check_value "$WEZTERM" 'family = "[^"]*"' "$FONT_PRIMARY" "Font family"
-check_numeric "$WEZTERM" 'font_size = [0-9]+' "$FONT_SIZE" "Font size"
-check_numeric "$WEZTERM" 'scrollback_lines = [0-9]+' "$SCROLLBACK" "Scrollback"
+check "$WEZTERM" "Font family" "$FONT_PRIMARY" wezterm_value font
+check "$WEZTERM" "Font size" "$FONT_SIZE" wezterm_value font_size
+check "$WEZTERM" "Scrollback" "$SCROLLBACK" wezterm_value scrollback_lines
 echo ""
 
 # Kitty
 echo "Kitty (src/kitty/kitty.conf):"
 KITTY="${DOTFILES_DIR}/src/kitty/kitty.conf"
-check_value "$KITTY" 'font_family.*' "$FONT_FALLBACK" "Font family (uses base variant)"
-check_numeric "$KITTY" 'font_size [0-9]+' "$FONT_SIZE" "Font size"
-check_numeric "$KITTY" '^scrollback_lines [0-9]+' "$SCROLLBACK" "Scrollback"
+check "$KITTY" "Font family (uses base variant)" "$FONT_FALLBACK" kitty_value font_family
+check "$KITTY" "Font size" "$FONT_SIZE" kitty_value font_size
+check "$KITTY" "Scrollback" "$SCROLLBACK" kitty_value scrollback_lines
 echo ""
 
 # tmux
 echo "tmux (src/tmux.conf):"
-TMUX="${DOTFILES_DIR}/src/tmux.conf"
-check_numeric "$TMUX" 'history-limit [0-9]+' "$SCROLLBACK" "History limit"
+TMUX_CONF="${DOTFILES_DIR}/src/tmux.conf"
+check "$TMUX_CONF" "History limit" "$SCROLLBACK" tmux_value history-limit
 echo ""
 
 # ============================================
@@ -201,26 +257,21 @@ echo "-------------------"
 # stylua
 echo "StyLua (src/language/stylua.toml):"
 STYLUA="${DOTFILES_DIR}/src/language/stylua.toml"
-check_numeric "$STYLUA" 'column_width = [0-9]+' "$LINE_LENGTH" "Line length"
-check_numeric "$STYLUA" 'indent_width = [0-9]+' "$INDENT_WIDTH" "Indent width"
+check "$STYLUA" "Line length" "$LINE_LENGTH" toml_value column_width
+check "$STYLUA" "Indent width" "$INDENT_WIDTH" toml_value indent_width
 echo ""
 
 # ruff
 echo "Ruff (src/language/ruff.toml):"
 RUFF="${DOTFILES_DIR}/src/language/ruff.toml"
-check_numeric "$RUFF" 'line-length = [0-9]+' "$LINE_LENGTH" "Line length"
+check "$RUFF" "Line length" "$LINE_LENGTH" toml_value line-length
 echo ""
 
 # clang-format
 echo "Clang-format (src/language/.clang-format):"
 CLANG="${DOTFILES_DIR}/src/language/.clang-format"
-check_numeric "$CLANG" 'ColumnLimit: [0-9]+' "$LINE_LENGTH" "Column limit"
-if [[ "$INDENT_WIDTH" == 2 ]] && ! grep -q '^IndentWidth:' "$CLANG" 2>/dev/null \
-  && grep -qE '^BasedOnStyle: *Google' "$CLANG" 2>/dev/null; then
-  report_pass "Indent width = 2 (from the Google style)"
-else
-  check_numeric "$CLANG" '^IndentWidth: [0-9]+' "$INDENT_WIDTH" "Indent width"
-fi
+check "$CLANG" "Column limit" "$LINE_LENGTH" yaml_value ColumnLimit
+check "$CLANG" "Indent width" "$INDENT_WIDTH" clang_format_indent
 echo ""
 
 # markdownlint (uses jq for JSON parsing)
@@ -253,22 +304,22 @@ echo "------"
 
 echo "UI (src/neovim/ui.lua):"
 NVIM_UI="${DOTFILES_DIR}/src/neovim/ui.lua"
-check_value "$NVIM_UI" 'JetBrainsMono Nerd Font:h[0-9]+' "h$FONT_SIZE" "GUI font"
+check "$NVIM_UI" "GUI font" "${FONT_PRIMARY}:h$FONT_SIZE" lua_value guifont
 echo ""
 
 echo "Plugins (src/neovim/plugins.lua):"
 NVIM_PLUGINS="${DOTFILES_DIR}/src/neovim/plugins.lua"
-check_numeric "$NVIM_PLUGINS" 'virtcolumn = "[0-9]+"' "$LINE_LENGTH" "Virtual column"
+check "$NVIM_PLUGINS" "Virtual column" "$LINE_LENGTH" lua_value virtcolumn
 echo ""
 
 echo "Performance (src/neovim/core/performance.lua):"
 NVIM_PERF="${DOTFILES_DIR}/src/neovim/core/performance.lua"
-check_numeric "$NVIM_PERF" 'maxmempattern = [0-9]+' "$MAX_MEM_PATTERN" "Max mem pattern"
+check "$NVIM_PERF" "Max mem pattern" "$MAX_MEM_PATTERN" lua_value maxmempattern
 echo ""
 
 echo "Backup (src/neovim/core/backup.lua):"
 NVIM_BACKUP="${DOTFILES_DIR}/src/neovim/core/backup.lua"
-check_numeric "$NVIM_BACKUP" 'undolevels = [0-9]+' "$UNDO_LEVELS" "Undo levels"
+check "$NVIM_BACKUP" "Undo levels" "$UNDO_LEVELS" lua_value undolevels
 echo ""
 
 # ============================================

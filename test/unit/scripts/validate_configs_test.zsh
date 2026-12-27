@@ -62,6 +62,12 @@ edit_copy() {
   cat "$WORK/edited" >"$COPY/$1"
 }
 
+# Replace a file of the copy with stdin.
+write_copy() { cat >"$COPY/$1"; }
+
+# Print the value that each failed check found, one per line, in the order of the checks.
+found_values() { print -r -- "$OUT" | sed -nE 's/^ +Found: +//p'; }
+
 # Assert that one check fails after a change, and that it is the expected one.
 # Usage: assert_change_fails <file> <sed expression> <text of the failure>
 assert_change_fails() {
@@ -109,6 +115,222 @@ test_a_missing_setting_or_file_fails() {
   assert_contains "$OUT" "Line length: file not found"
 }
 
+# A comment does not set anything, and the last of two lines wins. Every value here is wrong,
+# next to one that is right and does not count.
+test_only_the_value_in_effect_counts() {
+  fresh_copy
+  write_copy src/alacritty.toml <<'EOF'
+# size = 18
+size = 18
+[font]
+# size = 18
+size = 12.0 # 18
+[font.bold]
+family = "JetBrainsMono Nerd Font"
+[font.normal]
+# family = "JetBrainsMono Nerd Font"
+family = "Alacritty Font" # not "JetBrainsMono Nerd Font"
+[scrolling]
+# history = 50000
+history = 2001
+EOF
+  write_copy src/wezterm/wezterm.lua <<'EOF'
+local wezterm = require("wezterm")
+local config = wezterm.config_builder()
+local unused = { family = "JetBrainsMono Nerd Font" }
+-- config.font_size = 18
+config.font_size = 18
+config.font_size = 13.0
+-- config.scrollback_lines = 50000
+config.scrollback_lines = 2002
+config.font = wezterm.font("WezTerm Font", { weight = "Regular" })
+config.font_rules = { { italic = true, font = wezterm.font(unused) } }
+return config
+EOF
+  write_copy src/kitty/kitty.conf <<'EOF'
+# font_family JetBrains Mono
+font_family JetBrains Mono
+font_family Kitty Font
+bold_font JetBrains Mono
+# font_size 18
+font_size 18
+font_size 14.0
+# scrollback_lines 50000
+scrollback_lines 50000
+scrollback_lines 2003
+EOF
+  write_copy src/tmux.conf <<'EOF'
+# set -g history-limit 50000
+set -g history-limit 50000
+set -g history-limit 2004 # 50000
+EOF
+  write_copy src/language/stylua.toml <<'EOF'
+# column_width = 100
+column_width = 81 # 100
+# indent_width = 2
+indent_width = 3
+[sort_requires]
+column_width = 100
+EOF
+  write_copy src/language/ruff.toml <<'EOF'
+# line-length = 100
+line-length = 82
+[lint.pycodestyle]
+max-line-length = 100
+line-length = 100
+EOF
+  write_copy src/language/.clang-format <<'EOF'
+# ColumnLimit: 100
+# IndentWidth: 2
+BasedOnStyle: Google
+ColumnLimit: 83 # 100
+IndentWidth: 4 # 2
+ContinuationIndentWidth: 2
+EOF
+  print '{"MD013": {"line_length": 84}}' | write_copy src/language/markdownlint.json
+  write_copy src/neovim/ui.lua <<'EOF'
+-- opt.guifont = "JetBrainsMono Nerd Font:h18"
+opt.guifont = "Neovim Font:h18" -- "JetBrainsMono Nerd Font:h18"
+EOF
+  write_copy src/neovim/plugins.lua <<'EOF'
+return { opts = {
+  -- virtcolumn = "100",
+  virtcolumn = "85", -- "100"
+} }
+EOF
+  write_copy src/neovim/core/performance.lua <<'EOF'
+-- opt.maxmempattern = 50000
+opt.maxmempattern = 2005 -- 50000
+EOF
+  write_copy src/neovim/core/backup.lua <<'EOF'
+-- opt.undolevels = 50000
+opt.undolevels = 2006 -- 50000
+EOF
+  validate "$COPY/src/scripts/validate-configs"
+  assert_equals "$RC" 1 "$OUT"
+  assert_match "$OUT" "Passed: +0"$'\n' "every value is wrong"
+  local -a expected=(
+    "Alacritty Font" 12.0 2001 "WezTerm Font" 13.0 2002 "Kitty Font" 14.0 2003 2004
+    81 3 82 83 4 84 "Neovim Font:h18" 85 2005 2006
+  )
+  # LuaJIT, which runs the WezTerm config where lua is missing, prints 13.0 as 13.
+  assert_equals "$(found_values | sed 's/^13$/13.0/')" "${(F)expected}" "$OUT"
+}
+
+# The right values, written differently from this repository's files
+test_other_ways_to_write_a_value_pass() {
+  local TAB=$'\t'
+  fresh_copy
+  write_copy src/alacritty.toml <<'EOF'
+font.size = 18
+scrolling.history=50000 # lines
+[ font.bold ]
+family = "Menlo"
+[ font.normal ] # the first of the faces
+  style = "Regular"
+  family   =   'JetBrainsMono Nerd Font'
+EOF
+  write_copy src/wezterm/wezterm.lua <<'EOF'
+local wezterm = require("wezterm")
+local size, act = 6 * 3, wezterm.action
+wezterm.on("update-status", function() end)
+return {
+  font_rules = { { italic = true, font = wezterm.font({ family = "Menlo" }) } },
+  font = wezterm.font_with_fallback({ "JetBrainsMono Nerd Font", { family = "Menlo" } }),
+  font_size = size,
+  scrollback_lines = 50 * 1000,
+  keys = { { key = "n", mods = "CMD", action = act.SpawnTab("DefaultDomain") } },
+}
+EOF
+  write_copy src/kitty/kitty.conf <<EOF
+font_family${TAB}style="Regular" family="JetBrains Mono"
+  font_size     18
+scrollback_lines${TAB}50000
+EOF
+  print 'set-option -s -g   history-limit "50000"  # lines' | write_copy src/tmux.conf
+  print 'column_width=100\nindent_width   = 2' | write_copy src/language/stylua.toml
+  print '  line-length=100 # columns' | write_copy src/language/ruff.toml
+  print 'BasedOnStyle: "LLVM"\nColumnLimit:   100\nIndentWidth: 2 # spaces' \
+    | write_copy src/language/.clang-format
+  print 'if gui then vim.o.guifont="JetBrainsMono Nerd Font:h18" end' \
+    | write_copy src/neovim/ui.lua
+  print 'return { opts = { char = "│", virtcolumn = "100" } }' | write_copy src/neovim/plugins.lua
+  print 'vim.opt.maxmempattern=50000' | write_copy src/neovim/core/performance.lua
+  print '  vim.go.undolevels = 50000; vim.o.undofile = true' \
+    | write_copy src/neovim/core/backup.lua
+  validate "$COPY/src/scripts/validate-configs"
+  assert_equals "$RC" 0 "$OUT"
+}
+
+# Values that contain the right one
+test_a_similar_value_fails() {
+  fresh_copy
+  local font='JetBrainsMono Nerd Font'
+  edit_copy src/alacritty.toml "s/\"$font\"/\"$font Mono\"/"
+  edit_copy src/alacritty.toml 's/^size = .*/size = 18.5/'
+  edit_copy src/wezterm/wezterm.lua "s/\"$font\"/\"$font Propo\"/"
+  edit_copy src/kitty/kitty.conf 's/^(font_family .*)/\1 NL/'
+  edit_copy src/tmux.conf 's/^(set -g history-limit) .*/\1 500000/'
+  edit_copy src/neovim/ui.lua "s/${font}:h18/&0/"
+  validate "$COPY/src/scripts/validate-configs"
+  assert_equals "$RC" 1
+  local -a expected=("$font Mono" 18.5 "$font Propo" "JetBrains Mono NL" 500000 "${font}:h180")
+  assert_equals "$(found_values)" "${(F)expected}" "$OUT"
+}
+
+# WezTerm uses what the config returns, wherever in the file the font is named.
+test_wezterm_font_is_the_one_in_effect() {
+  local file=src/wezterm/wezterm.lua
+  assert_change_fails "$file" 's/^config.font = .*/config.font = wezterm.font("Menlo")/' \
+    "Font family"
+  assert_equals "$(found_values)" Menlo
+  assert_change_fails "$file" '/^config.font = /d' "Font family: .*not found"
+
+  fresh_copy
+  edit_copy "$file" 's/^  "Symbols Nerd Font Mono",/  { family = "Symbols Nerd Font Mono" },/'
+  validate "$COPY/src/scripts/validate-configs"
+  assert_equals "$RC" 0 "a fallback with attributes: $OUT"
+}
+
+test_a_broken_wezterm_config_is_reported() {
+  fresh_copy
+  print 'local config = {' | write_copy src/wezterm/wezterm.lua
+  validate "$COPY/src/scripts/validate-configs"
+  assert_equals "$RC" 1
+  assert_match "$OUT" "Failed: +3"$'\n' "the three settings of WezTerm"
+  assert_match "$OUT" "wezterm.lua:[0-9]+: .*expected" "the error of Lua"
+}
+
+# Fill a directory with links to the system's tools, except for the given ones.
+# Usage: system_tools_without <directory> <command>...
+system_tools_without() {
+  local bin="$1" name
+  shift
+  mkdir -p "$bin"
+  ln -sf /usr/bin/* /bin/* "$bin/" 2>/dev/null
+  ln -sf "$(whence -p zsh)" "$bin/zsh"
+  for name in "$@"; do rm -f "$bin/$name"; done
+}
+
+# Neovim runs the WezTerm config where the lua command is missing.
+test_wezterm_config_without_lua() {
+  local bin="$WORK/no-lua" VALIDATE_PATH="$WORK/no-lua"
+  system_tools_without "$bin" lua nvim
+  ln -sf "$(whence -p jq)" "$bin/jq"
+  validate "$VALIDATE_CONFIGS"
+  assert_equals "$RC" 1 "without lua and nvim"
+  assert_match "$OUT" "Failed: +3"$'\n' "the three settings of WezTerm"
+  assert_contains "$OUT" "lua or nvim is required"
+
+  if ! whence -p nvim >/dev/null; then
+    skip "nvim is not installed"
+    return
+  fi
+  ln -sf "$(whence -p nvim)" "$bin/nvim"
+  validate "$VALIDATE_CONFIGS"
+  assert_equals "$RC" 0 "with nvim only: $OUT"
+}
+
 # The Google style, which .clang-format is based on, indents by 2.
 test_clang_format_indent() {
   local file="src/language/.clang-format"
@@ -143,12 +365,8 @@ test_unreadable_standards_stop_the_run() {
 }
 
 test_missing_jq_stops_the_run() {
-  local bin="$WORK/bin"
-  mkdir -p "$bin"
-  ln -sf /usr/bin/* /bin/* "$bin/" 2>/dev/null
-  ln -sf "$(whence -p zsh)" "$bin/zsh"
-  rm -f "$bin/jq"
-  local VALIDATE_PATH="$bin"
+  local VALIDATE_PATH="$WORK/no-jq"
+  system_tools_without "$WORK/no-jq" jq
   validate "$VALIDATE_CONFIGS"
   assert_equals "$RC" 1
   assert_contains "$OUT" "jq is required"
