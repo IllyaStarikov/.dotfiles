@@ -73,6 +73,25 @@ function split_files()
   notices = {}
   return one
 end
+
+-- A help file of our own, which :lhelpgrep zyzzyva and :help probe.txt find.
+function write_help_file()
+  vim.fn.mkdir("doc")
+  write("doc/probe.txt", { "*probe.txt*", "zyzzyva one", "zyzzyva two" })
+  vim.cmd("helptags doc")
+  vim.opt.runtimepath:append(vim.fn.getcwd())
+end
+
+-- huge.log, above the 50 MB from which autocmds.lua drops the undo history. In short lines: Neovim
+-- needs seconds to read a single line of that size.
+function write_huge_log()
+  local file = assert(io.open("huge.log", "w"))
+  local megabyte = (("x"):rep(63) .. "\n"):rep(16384)
+  for _ = 1, 51 do
+    file:write(megabyte)
+  end
+  file:close()
+end
 LUA
 
 # Ends a Neovim that hangs. Without coreutils (stock macOS) only the runner's limit applies.
@@ -351,11 +370,7 @@ LUA
 
 test_very_large_files_change_only_their_own_buffer_and_window() {
   probe <<'LUA'
-local file = assert(io.open("huge.log", "w"))
-file:write(("x"):rep(99), "\n")
-file:seek("set", 51 * 1024 * 1024)
-file:write("end\n")
-file:close()
+write_huge_log()
 vim.o.relativenumber, vim.o.cursorline = true, true
 local undoreload, undolevels = vim.go.undoreload, vim.go.undolevels
 vim.cmd("silent edit huge.log")
@@ -371,10 +386,7 @@ LUA
 
 test_reload_can_be_undone_after_a_very_large_file_was_open() {
   probe <<'LUA'
-local file = assert(io.open("huge.log", "w"))
-file:seek("set", 51 * 1024 * 1024)
-file:write("end\n")
-file:close()
+write_huge_log()
 vim.cmd("silent edit huge.log")
 edit("a.txt", "version 1")
 write("a.txt", "version two")
@@ -759,6 +771,45 @@ local _, location = pcall(vim.cmd, "silent lvimgrep /needle/j a.txt")
 return ("%s %s %s"):format(quickfix:match("E%d+"), location:match("E%d+"), list_windows())
 LUA
   assert_equals "$REPLY" "E480 E480 none focus=file"
+}
+
+test_location_window_closes_when_the_next_search_has_no_matches() {
+  probe <<'LUA'
+edit("a.txt", "needle")
+vim.cmd("silent lvimgrep /needle/j a.txt")
+local before = list_windows()
+pcall(vim.cmd, "silent lvimgrep /absent/j a.txt")
+return before .. ", " .. list_windows()
+LUA
+  assert_equals "$REPLY" "location focus=file, none focus=file"
+}
+
+# :lhelpgrep fills the location list of the help window, not that of the current one.
+test_lhelpgrep_opens_the_help_window_without_an_error() {
+  local start
+  for start in 'enew' 'help probe.txt | only'; do
+    export START="$start"
+    probe <<'LUA'
+write_help_file()
+vim.cmd(vim.env.START)
+local ok, err = pcall(vim.cmd, "silent lhelpgrep zyzzyva")
+return ok and list_windows() .. " " .. vim.fn.getline(".") or err
+LUA
+    assert_equals "$REPLY" "none focus=help zyzzyva one" "after :$start"
+  done
+}
+
+test_lhelpgrep_shows_only_the_location_list_that_it_fills() {
+  probe <<'LUA'
+write_help_file()
+edit("a.txt", "needle")
+vim.cmd("silent lvimgrep /needle/j a.txt | lclose")
+vim.cmd("silent lhelpgrep zyzzyva")
+local from_file = list_windows()
+vim.cmd("silent lhelpgrep zyzzyva")
+return from_file .. ", " .. list_windows()
+LUA
+  assert_equals "$REPLY" "none focus=help, location focus=help"
 }
 
 test_quickfix_window_stays_closed_only_in_tex_buffers() {

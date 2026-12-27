@@ -527,7 +527,14 @@ autocmd("QuickFixCmdPost", {
     end
     local win = vim.api.nvim_get_current_win()
     -- Commands that fill the location list start with "l" (lvimgrep, lmake).
-    vim.cmd(vim.startswith(args.match, "l") and "lwindow 8" or "botright cwindow 8")
+    local is_loclist = vim.startswith(args.match, "l")
+    -- :lhelpgrep fills the list of the help window, which it enters after this event. Until then
+    -- the current window has no list, which :lwindow reports as an error, or an unrelated one.
+    local other_window = args.match == "lhelpgrep" and vim.bo.buftype ~= "help"
+    if is_loclist and (other_window or vim.fn.getloclist(0, { nr = "$" }).nr == 0) then
+      return
+    end
+    vim.cmd(is_loclist and "lwindow 8" or "botright cwindow 8")
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_set_current_win(win)
     end
