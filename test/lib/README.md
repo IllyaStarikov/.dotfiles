@@ -24,7 +24,8 @@ each file explains its functions.
 - `nvim_embed.zsh` - Type keys into a Neovim with some of the installed plugins
   (`nvim_embed_setup`, `nvim_embed_run`); `nvim_embed.lua` is its Lua side
 - `nvim_full.zsh` - Type keys into the complete Neovim configuration
-  (`nvim_full_setup`, `nvim_full_run`); `nvim_full.lua` is its Lua side
+  (`nvim_full_setup`, `nvim_full_run`), or make a copy of the installed plugins that can
+  be written to (`link_nvim_plugins`); `nvim_full.lua` is its Lua side
 - `nvim_offline.lua` - Keep that configuration from downloading or installing anything
 - `workflow_sandbox.zsh` - Run the steps of a GitHub workflow with fake commands
   (`new_runner`, `run_job`, `run_step`)
@@ -102,9 +103,9 @@ assert_symlink_exists "/path"
 ```
 
 Every assertion takes an optional message as its last argument. A failure prints
-the message, the compared values and the line that failed. Numeric assertions
-fail when an operand is not an integer, and `assert_contains` fails when the text
-to look for is empty.
+the message, the compared values and the line of the test, also when a helper of
+this directory made the check. Numeric assertions fail when an operand is not an
+integer, and `assert_contains` fails when the text to look for is empty.
 
 An assertion that holds prints and counts nothing: call `pass` after the last one, or
 write a test function. Do not join assertions with `||`, since each one that does not
@@ -130,6 +131,7 @@ setup_test                           # Empty TEST_TMP_DIR
 cleanup_test                         # The same, at the end
 stand_in "$dir/git" <<<'echo "$*"'   # Make a program that runs these shell commands
 system_tools_without "$dir" jq       # Fill $dir, a PATH with the system's tools but jq and tmux
+snapshot_dir "$HOME"                 # Print what is in there, to compare it after a change
 sandbox_theme                        # Call before running `theme` or switch-theme.sh
 nvim_plugins_synced                  # True when the Neovim plugins are installed
 ```

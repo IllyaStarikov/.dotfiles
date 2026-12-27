@@ -434,8 +434,8 @@ time_limit() {
   # Clones every Neovim plugin, if it is asked to.
   [[ "${file:t}" == optional_plugin_test.zsh ]] && limit=600
 
-  # Starts bugreport or parts of it about fifty times.
-  [[ "$file" == unit/scripts/bugreport_test.zsh ]] && limit=300
+  # Runs the test files that switch themes once more, all at the same time.
+  [[ "$file" == unit/config/theme_isolation_test.zsh ]] && limit=300
 
   # Starts this runner about a hundred times.
   [[ "$file" == unit/framework/runner_test.zsh ]] && limit=300
@@ -533,6 +533,7 @@ start_test() {
     && cp "$RUN_ROOT/mason-registry-update" "$dir/home/.cache/nvim/"
 
   test_environment "$dir"
+  reply+=(TEST_TIMEOUT="$TEST_LIMIT[$file]")
   if (( VERBOSE && JOBS == 1 )) && [[ -t 1 ]]; then
     # With one test at a time its output can be shown while it runs.
     live=1

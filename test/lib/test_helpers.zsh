@@ -115,10 +115,12 @@ pass() {
 # Record a failure. The message is printed with its later lines indented, followed by the
 # line of the test file that failed.
 fail() {
-  local frame location="" newline=$'\n'
-  # The first caller outside this directory is the test itself.
+  local frame file location="" newline=$'\n'
+  # The first caller outside this directory is the test itself. A frame has the path that was given
+  # to `source`, which can be relative, so only the names of the file and its directory count.
   for frame in "${funcfiletrace[@]}"; do
-    [[ "$frame" == */lib/(test_helpers|framework).zsh:* ]] && continue
+    file="${frame%:*}"
+    [[ "${file:h:t}" == lib && -e "$__TEST_LIB/${file:t}" ]] && continue
     location="$frame"
     break
   done
@@ -218,6 +220,24 @@ system_tools_without() {
   ln -sf /usr/bin/* /bin/* "$bin/" 2>/dev/null
   ln -sf "$(whence -p zsh)" "$bin/zsh"
   for name in tmux "${@:2}"; do rm -f "$bin/$name"; done
+}
+
+# Print one line for each entry below a directory: links with their target, files with a checksum.
+# Two of these texts show whether something has changed there.
+# Usage: snapshot_dir <directory>
+snapshot_dir() {
+  local entry
+  # An empty name would stand for the whole disk.
+  [[ -d "$1" ]] || { print -r -- "not a directory: $1"; return 1; }
+  for entry in "$1"/**/*(DN); do
+    if [[ -L "$entry" ]]; then
+      print -r -- "$entry -> $(readlink "$entry")"
+    elif [[ -f "$entry" ]]; then
+      print -r -- "$entry $(cksum <"$entry")"
+    else
+      print -r -- "$entry"
+    fi
+  done
 }
 
 # Keep theme switches away from the user's live setup. Call this before running

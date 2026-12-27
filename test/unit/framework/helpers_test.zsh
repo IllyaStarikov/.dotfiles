@@ -131,6 +131,18 @@ check "assert_contains shows the haystack" says "the haystack"
 check "assert_contains shows the caller's message" says $'custom message\n    expected'
 check "the failing line is named" says "probe_test.zsh:2"
 
+# Where in the test a shared helper was called says more than the line of the helper.
+probe test_helpers "source ${(q)TEST_DIR}/lib/nvim_full.zsh" 'expect_fact "a fact" key value'
+check "also when a function of another file in lib/ has failed" \
+  eval 'says "probe_test.zsh:3" && ! says "nvim_full.zsh:"'
+probe test_helpers 'source "$TEST_DIR/unit/../lib/nvim_embed.zsh"' \
+  'REQUIRE_NVIM_PLUGINS=1 nvim_embed_setup none'
+check "however that file is named" eval 'says "probe_test.zsh:3" && ! says "nvim_embed.zsh:"'
+mkdir "$WORK/lib"
+print 'assert_equals a b' >"$WORK/lib/own_test.zsh"
+probe test_helpers "source ${(q)WORK}/lib/own_test.zsh"
+check "a test in another directory of that name is no helper" says "lib/own_test.zsh:1"
+
 probe test_helpers 'assert_not_contains "the haystack" hay "custom message"'
 check "assert_not_contains shows both sides and the message" \
   eval 'says "the haystack" && says "not to contain: hay" && says "custom message"'
@@ -393,6 +405,30 @@ check "leaves out several, also in a directory that it has filled before" \
 probe test_helpers 'ln() { print linked; }' 'system_tools_without "" ls'
 check "links nothing into / when the name of the directory is empty" \
   eval '(( PROBE_RC == 1 )) && ! says linked'
+
+describe "snapshot_dir"
+
+readonly SHOT="$WORK/shot"
+mkdir -p "$SHOT/.hidden"
+print one >"$SHOT/.hidden/file"
+ln -s nowhere "$SHOT/link"
+# Usage: probe_change <command>. Prints how the snapshot before the command compares with the one
+# after it.
+probe_change() {
+  probe test_helpers "cd ${(q)SHOT}" 'before="$(snapshot_dir "$PWD")"' "$1" \
+    'after="$(snapshot_dir "$PWD")"' '[[ "$before" == */link* ]] || print "incomplete"' \
+    '[[ "$after" == "$before" ]] && print same || print different'
+}
+probe_change 'touch .hidden/file'
+check "is the same for the same contents" test "$PROBE_OUT" = same
+for change in 'print two >.hidden/file' 'ln -sfn elsewhere link' 'mkdir .hidden/new' \
+  'rm .hidden/file' 'rm link'; do
+  probe_change "$change"
+  check "is another one after: $change" test "$PROBE_OUT" = different
+done
+# A script that removes the whole directory must not look like one that changes nothing in it.
+probe test_helpers "assert_empty \"\$(snapshot_dir ${(q)WORK}/none)\""
+check "is not empty for a directory that does not exist" rejected
 
 describe "sandbox_theme"
 

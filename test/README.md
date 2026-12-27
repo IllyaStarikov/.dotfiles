@@ -107,6 +107,7 @@ mistake. It also gets a home of its own, so that it cannot reach the real one wh
 | `PATH` | Starts with `lib/guard`, whose `tmux` refuses the live server |
 | `TMUX_TMPDIR` | Private, so the default tmux server is not the live one |
 | `TMUX_GUARD_LIVE` | Socket of the tmux server the run was started in, if any |
+| `TEST_TIMEOUT` | The time limit of the test file in seconds |
 | `TEST_STAND_IN` | The program behind every `stand_in`, one copy for all tests of a run |
 | `GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | A test identity |
 | `VERBOSE`, `DEBUG` | `1` with `-v` or `-d`, otherwise `0` |

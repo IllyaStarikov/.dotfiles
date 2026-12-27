@@ -677,20 +677,23 @@ done
 run_runner CI=false
 check "CI=false is not CI mode" silent_about "[PASS]"
 
-# The limit only has to stop a file that hangs, so it is the same everywhere.
-add_test stress/a_test.zsh pass
-add_test unit/scripts/bugreport_test.zsh pass
-add_test unit/framework/runner_test.zsh pass
+# The limit only has to stop a file that hangs, so it is the same everywhere. A test can see it,
+# to end what hangs in time for a report of its own, as test/lib/nvim_full.zsh does.
+names=(unit/config/plain stress/a unit/config/theme_isolation unit/framework/runner)
+for name in $names; do
+  add_test ${name}_test.zsh "print -r -- \"$name has \$TEST_TIMEOUT s\"" pass
+done
 for entry in "CI=|120 120 300 300" "CI=1|120 120 300 300" "TEST_TIMEOUT=20|20 20 20 20"; do
   limits=(${=entry#*|})
   run_runner "${entry%%|*}" -- -d --unit --stress
-  for name in unit/a stress/a unit/scripts/bugreport unit/framework/runner; do
+  for name in $names; do
     check "${entry%%|*} gives ${name}_test $limits[1] s" \
       says "${name}_test.zsh (limit: $limits[1] s)"
+    check "and the test knows it" says "$name has $limits[1] s"
     shift limits
   done
 done
-rm -rf "$FIXTURE"/test/unit/{scripts,framework}
+rm -rf "$FIXTURE"/test/unit/{config,framework}
 
 # A CI job that has installed the plugins sets the variable.
 add_test unit/needs_plugins_test.zsh 'nvim_plugins_synced || skip_file "no plugins"' pass
