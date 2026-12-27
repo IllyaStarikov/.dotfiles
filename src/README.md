@@ -233,7 +233,7 @@ src/language/.clang-format      → ~/.clang-format
 src/language/clangd_config.yaml → ~/.config/clangd/config.yaml
 src/language/isort.cfg          → ~/.isort.cfg
 src/language/latexmkrc          → ~/.latexmkrc
-src/language/markdownlint.json  → ~/.markdownlint.json
+src/language/markdownlint.json  → ~/.markdownlintrc
 src/language/pyproject.toml     → ~/.config/black
 src/language/ruff.toml          → ~/.ruff.toml
 ```
