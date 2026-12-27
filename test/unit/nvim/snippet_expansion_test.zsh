@@ -681,6 +681,27 @@ H.eq(H.expand("sh", "", "# todo"), { "# TODO: " }, "sh")
 H.eq(H.expand("python", "", "x = 1  # todo"), { "x = 1  # TODO: " }, "trailing comment")
 H.eq(H.expand("html", "", "<!-- todo"), { "<!-- TODO: " }, "html")
 H.eq(H.expand("java", "", " * todo"), { " * TODO: " }, "block comment line")
+for _, ft in ipairs({ "c", "cpp", "go", "java", "javascript", "css" }) do
+  H.eq(H.expand(ft, "", "/* todo"), { "/* TODO: " }, ft .. ", first line of a block comment")
+end
+H.eq(H.expand("java", "", "/** todo"), { "/** TODO: " }, "first line of a doc comment")
+H.eq(H.expand("java", "", "/* a */ /* todo"), { "/* a */ /* TODO: " }, "second block comment")
+LUA
+}
+
+test_todo_after_a_closed_comment_starts_its_own() {
+  run_case <<'LUA'
+local H = ...
+for _, case in ipairs({
+  { "cpp", "x = 1; /* a */ todo", "x = 1; /* a */ // TODO: " },
+  { "java", " * a */ todo", " * a */ // TODO: " },
+  { "java", " */ todo", " */ // TODO: " },
+  { "css", "/* a */ todo", "/* a */ /* TODO:  */" },
+  { "html", "<!-- a --> todo", "<!-- a --> <!-- TODO:  -->" },
+}) do
+  local ft, text, expected = unpack(case)
+  H.eq(H.expand(ft, "", text), { expected }, ("%s, %q"):format(ft, text))
+end
 LUA
 }
 

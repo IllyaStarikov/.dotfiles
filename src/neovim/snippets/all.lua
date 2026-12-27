@@ -35,10 +35,25 @@ local function comment_wrapper()
   return open == "" and "" or open .. " ", close == "" and "" or " " .. close
 end
 
-local function in_comment(before, open)
-  return before:find(open, 1, true) ~= nil
-    -- A continuation line of a C-style block comment: " * todo"
-    or (open:match("^/[/*]$") ~= nil and before:match("^%s*%*%s") ~= nil)
+-- Whether a line that starts with `before` is still in a comment there. `open` and `close` are the
+-- buffer's comment markers.
+local function in_comment(before, open, close)
+  if close == "" and before:find(open, 1, true) then
+    return true
+  end
+  -- The languages with // comments have block comments too.
+  if open == "//" then
+    open, close = "/*", "*/"
+  end
+  if close == "" then
+    return false
+  end
+  local comment = before:match(".*" .. vim.pesc(open) .. "(.*)")
+  if not comment and open == "/*" then
+    -- A continuation line: " * todo"
+    comment = before:match("^%s*%*%s(.*)")
+  end
+  return comment ~= nil and not comment:find(close, 1, true)
 end
 
 -- A snippet whose nodes are wrapped in the buffer's comment markers, unless the trigger was
@@ -71,12 +86,11 @@ local function tag(trig, nodes)
       return not PROSE[vim.bo.filetype] and comment_markers() ~= nil
     end,
     resolveExpandParams = function(_, line_to_cursor, match)
-      local marker = comment_markers()
-      if not marker then
+      if not comment_markers() then
         return nil
       end
       local open, close = comment_wrapper()
-      if in_comment(line_to_cursor:sub(1, -#match - 1), marker) then
+      if in_comment(line_to_cursor:sub(1, -#match - 1), comment_markers()) then
         open, close = "", ""
       end
       return { env_override = { COMMENT_OPEN = open, COMMENT_CLOSE = close } }
