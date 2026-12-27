@@ -80,12 +80,6 @@ vim.lsp.enable = nothing
 -- temporary directory is nested deeply.
 vim.loader.enable = nothing
 
-if vim.env.PROBE_LSP then
-  package.preload["lsp"] = function()
-    return { setup = nothing, mason_servers = { "stand_in_ls" } }
-  end
-end
-
 if vim.env.PROBE_MASON == "real" then
   dofile(vim.env.SANDBOX .. "/before_mason.lua")
   return
@@ -460,8 +454,7 @@ out("downloads", table.concat(_G.downloads, " "))
 LUA
 expect_fact "Nor does its debugger" downloads ""
 
-# What the specs do on their own, without the language server setup of lsp.lua.
-export PROBE_LSP=stand-in
+# lsp.lua names the servers to install, but it must not load Mason to do so: Mason waits for the UI.
 probe personal <<'LUA'
 local function mason_in_path()
   local bin = vim.fn.stdpath("data") .. "/mason/bin"
@@ -477,7 +470,8 @@ end
 local stubs = vim.fn.getcompletion("Mason", "command")
 vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
 out("late", is_loaded("mason.nvim") and require("mason").has_setup)
-out("servers", table.concat(require("mason-lspconfig.settings").current.ensure_installed, " "))
+local wanted = require("mason-lspconfig.settings").current.ensure_installed
+out("servers", #wanted > 0 and vim.deep_equal(wanted, require("lsp").mason_servers))
 out("automatic_enable", require("mason-lspconfig.settings").current.automatic_enable)
 out("mason_commands", vim.deep_equal(stubs, vim.fn.getcompletion("Mason", "command")))
 out("late_LspInstall", vim.fn.exists(":LspInstall"))
@@ -487,11 +481,11 @@ expect_fact "Its tools are found before it loads" early_path true
 expect_fact ":MasonUpdate exists before it loads" early_MasonUpdate 2
 expect_fact ":LspInstall exists before it loads" early_LspInstall 2
 expect_fact "Mason is set up once the UI is there" late true
-expect_fact "The servers that lsp.lua names get installed" servers stand_in_ls
+expect_fact "Mason is asked for the servers that lsp.lua names" servers true
 expect_fact "Mason enables no server by itself" automatic_enable false
 expect_fact "Mason's commands exist before and after it loads" mason_commands true
 expect_fact ":LspInstall exists after it loads" late_LspInstall 2
-unset PROBE_LSP PROBE_MASON
+unset PROBE_MASON
 
 # The spec asks Mason for its tools only where nothing else provides them.
 mkdir -p "$SANDBOX/system_bin" "$XDG_DATA_HOME/nvim/mason/bin"
@@ -876,6 +870,9 @@ cat >"$SANDBOX/cargo.json" <<JSON
 JSON
 print '#!/bin/sh\ncat "$SANDBOX/cargo.json"' >"$SANDBOX/cargo_bin/cargo"
 chmod +x "$SANDBOX/cargo_bin/cargo"
+# macOS checks a program when it runs for the first time. That can take longer than the time that
+# the spec gives to cargo.
+"$SANDBOX/cargo_bin/cargo" >/dev/null
 
 PATH="$SANDBOX/cargo_bin:$PATH" probe personal <<'LUA'
 local dap = require("dap")
@@ -1634,7 +1631,10 @@ out("headless", vim.uv.fs_stat(session("headless")) ~= nil)
 start("quit", { pty = true }, "-c", "qall!")
 out("quit", wait_for(session("quit")))
 
-job = start("closed", { pty = true }, "-c", "call writefile([], 'ready')")
+-- Neovim can end without saving when the terminal closes while it still starts. It has started when
+-- it waits for input after the last plugins were loaded.
+local ready = "autocmd User VeryLazy autocmd SafeState * ++once call writefile([], 'ready')"
+job = start("closed", { pty = true }, "-c", ready)
 wait_for(project("closed") .. "/ready")
 vim.fn.chanclose(job)
 out("closed", wait_for(session("closed")))
