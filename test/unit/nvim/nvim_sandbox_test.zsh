@@ -1,0 +1,80 @@
+#!/usr/bin/env zsh
+# Test: a file that uses test/lib/nvim_sandbox.zsh removes its directory when it is stopped, also
+# while Neovim hangs. A stand-in takes the place of Neovim.
+
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
+
+readonly PROBE="$TEST_TMP_DIR/probe.zsh"
+
+# Like Neovim in an endless loop, where it does not get to a signal. It ends in half a minute if
+# nothing stops it.
+mkdir "$TEST_TMP_DIR/bin"
+stand_in "$TEST_TMP_DIR/bin/nvim" <<'SH'
+trap "" INT TERM
+echo "$$ $NVIM_SANDBOX" >"$TEST_TMP_DIR/hangs"
+for _ in {1..300}; do sleep 0.1; done
+SH
+path=("$TEST_TMP_DIR/bin" $path)
+
+# Write a test file that sets up the sandbox and then has these lines.
+# Usage: write_probe <line>...
+write_probe() {
+  {
+    print -r -- 'source "$TEST_DIR/lib/test_helpers.zsh"'
+    print -r -- 'source "$TEST_DIR/lib/nvim_sandbox.zsh"'
+    print -r -- 'nvim_sandbox_init || exit $?'
+    print -r -- 'trap nvim_sandbox_cleanup EXIT'
+    print -rl -- "$@"
+  } >"$PROBE"
+}
+
+# Usage: expect_removed <directory>
+expect_removed() {
+  assert_match "$1" '/nvim-sandbox\.[^/]+$' || return
+  [[ -e "$1" ]] || return 0
+  rm -rf "$1"
+  fail "$1 is left behind"
+}
+
+test_a_file_that_is_stopped_removes_its_directory() {
+  local signal expected output rc
+  local -a lines
+  for signal expected in INT 130 TERM 143; do
+    write_probe 'print -r -- "$NVIM_SANDBOX"' '[[ -d "$NVIM_SANDBOX/work" ]] && print made' \
+      "kill -$signal \$\$" 'print "still running"'
+    output="$(zsh "$PROBE" 2>&1 </dev/null)"
+    rc=$?
+    lines=("${(@f)output}")
+    assert_equals "$rc: ${lines[2,-1]}" "$expected: made" "After SIG$signal"
+    expect_removed "${lines[1]}"
+  done
+}
+
+test_a_file_that_is_stopped_while_neovim_hangs_removes_its_directory() {
+  local output="$TEST_TMP_DIR/output" directory
+  local -i file nvim
+  write_probe 'nvim_sandbox_config </dev/null'
+
+  # As the runner does it: timeout(1) passes the signal on to the file and everything in its process
+  # group, and after five seconds it sends SIGKILL.
+  timeout --kill-after=5 60 zsh "$PROBE" >"$output" 2>&1 </dev/null &
+  file=$!
+  repeat 1500; do
+    [[ -s "$TEST_TMP_DIR/hangs" ]] && break
+    sleep 0.02
+  done
+  kill -TERM "$file"
+  wait "$file"
+
+  if ! read -r nvim directory <"$TEST_TMP_DIR/hangs"; then
+    fail "Neovim was not started: $(<"$output")"
+    return
+  fi
+  if (( nvim > 1 )) && kill -KILL "$nvim" 2>/dev/null; then
+    fail "Neovim still runs"
+  fi
+  expect_removed "$directory"
+}
+
+run_test_functions
+run_tests

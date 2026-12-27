@@ -15,6 +15,12 @@ nvim_sandbox_init() {
     return 77
   fi
 
+  # The runner stops a file with SIGTERM, and zsh runs the EXIT trap, which removes the directory,
+  # only when it exits by itself. timeout(1) sends the signal twice. The second one must not end
+  # the EXIT trap.
+  trap 'trap "" INT TERM; exit 130' INT
+  trap 'trap "" INT TERM; exit 143' TERM
+
   # Short on purpose: Unix socket paths are limited to about 100 characters.
   NVIM_SANDBOX="$(mktemp -d /tmp/nvim-sandbox.XXXXXX)" || return 1
   NVIM_SANDBOX="${NVIM_SANDBOX:A}"
@@ -83,6 +89,10 @@ nvim_sandbox_cleanup() {
 }
 
 # Run nvim with the sandbox environment, in the directory $NVIM_SANDBOX/work.
+#
+# --foreground leaves nvim in the process group of the test file, so that the signal which stops the
+# file also ends nvim. The traps of the file have to wait for that, and the runner follows up with
+# SIGKILL after five seconds, so an nvim that does not react is killed before.
 nvim_sandbox_exec() {
   local home="$NVIM_SANDBOX/home"
   (
@@ -92,7 +102,7 @@ nvim_sandbox_exec() {
     HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache" \
       XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
       DOTFILES="$NVIM_SANDBOX/dotfiles" NVIM_SANDBOX="$NVIM_SANDBOX" TERM=xterm-256color \
-      timeout 60 nvim -i NONE "$@" 2>&1
+      timeout --foreground --kill-after=2 60 nvim -i NONE "$@" 2>&1
   )
 }
 

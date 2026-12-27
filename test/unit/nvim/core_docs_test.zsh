@@ -1,5 +1,6 @@
 #!/usr/bin/env zsh
 # Test: what the README files under src/neovim say can be followed.
+# unit/config/docs_links_test.zsh checks their links.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
@@ -9,27 +10,7 @@ trap nvim_sandbox_cleanup EXIT
 
 describe "Neovim README files"
 
-setopt extended_glob
 readmes=("$DOTFILES_DIR"/src/neovim/**/README.md(N))
-
-test_relative_links_resolve() {
-  local readme target line
-  local -a broken
-  local -i checked=0
-  for readme in $readmes; do
-    while IFS= read -r line; do
-      while [[ "$line" =~ '\]\(([^)#]+)(#[^)]*)?\)' ]]; do
-        target="$match[1]"
-        line="${line#*"$MATCH"}"
-        [[ "$target" == [a-z]##:* ]] && continue
-        checked+=1
-        [[ -e "${readme:h}/$target" ]] || broken+=("${readme#$DOTFILES_DIR/}: $target")
-      done
-    done <"$readme"
-  done
-  (( checked > 0 )) || { fail "no links found"; return 1; }
-  (( $#broken == 0 )) || fail "broken links: ${(j:, :)broken}"
-}
 
 test_quoted_module_names_have_no_config_prefix() {
   local found
