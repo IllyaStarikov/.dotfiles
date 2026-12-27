@@ -331,18 +331,19 @@ start_directly LC_ALL=en_US.UTF-8 LC_CTYPE=C -- \
 check "it sorts by bytes, and LC_ALL only sets the character set" test "$PROBE_RC" -eq 0
 
 # timeout(1) also signals the process group, and so the rm that removes the directory. The many
-# files give the second signal the time to arrive while rm runs.
+# files give the second signal the time to arrive while rm runs. touch makes them: one redirection
+# to all of them needs as many open files, which is more than most systems allow.
 test_case "it is removed also when the second signal reaches rm"
 if (( ${+commands[timeout]} + ${+commands[gtimeout]} )); then
   cat >"$CHECKOUT/test/unit/a_test.zsh" <<'SCRIPT'
 source "${0:A:h:h}/lib/test_helpers.zsh"
 print -r -- "$TEST_TMP_DIR"
-: >{1..20000}
+touch {1..5000}
 (
   trap "" TERM
   sleep 0.1
   kill -TERM $$
-  while files=(*(N)) && (( ${#files} == 20000 && SECONDS < 20 )); do :; done
+  while files=(*(N)) && (( ${#files} == 5000 && SECONDS < 20 )); do :; done
   kill -TERM -- -$PPID # the group of timeout, in which this process is
 ) &
 busy() { while (( SECONDS < 20 )); do : {1..1000000}; done; }
@@ -350,8 +351,8 @@ busy
 SCRIPT
   USED_TMP_DIR="$(env -u TEST_TMP_DIR TMPDIR="$WORK/tmpdir" \
     ${commands[timeout]:-$commands[gtimeout]} --kill-after=5 30 \
-    zsh "$CHECKOUT/test/unit/a_test.zsh" 2>/dev/null </dev/null)"
-  PROBE_RC=$? PROBE_OUT="" COUNTS="used $USED_TMP_DIR"
+    zsh "$CHECKOUT/test/unit/a_test.zsh" 2>"$WORK/rm_signal.err" </dev/null)"
+  PROBE_RC=$? PROBE_OUT="" COUNTS="used $USED_TMP_DIR, errors: $(<"$WORK/rm_signal.err")"
   if (( PROBE_RC == 143 )) && [[ "$USED_TMP_DIR" == "${WORK:A}"/tmpdir/?* && ! -e "$USED_TMP_DIR" ]]
   then
     pass
