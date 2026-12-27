@@ -55,6 +55,18 @@ test_language_list_names_every_config() {
   assert_empty "$(diff <(print -r -- "$listed") <(print -r -- "$actual"))"
 }
 
+# A plugin goes by its name here, and by that of its repository in the lock file: Minuet is
+# minuet-ai.nvim.
+test_ai_integration_names_installed_plugins() {
+  local locked names name
+  locked="$(<"$SRC/neovim/lazy-lock.json")"
+  names="$(sed -nE 's/^- AI integration \((.+)\)$/\1/p' "$README")"
+  assert_not_empty "$names" "the line should be found"
+  for name in ${(s:, :)names}; do
+    [[ "${(L)locked}" == *"\"${(L)name}"* ]] || fail "$name is not in lazy-lock.json"
+  done
+}
+
 # Some links are made on one system only, and the map says so behind them. symlinks.sh asks uname
 # for the system, so a stand-in lets the test read the map for both.
 test_symlink_map_matches_what_the_setup_links() {

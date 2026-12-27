@@ -35,7 +35,7 @@ src/
 - Font: JetBrainsMono Nerd Font
 - Dynamic theme switching via imports
 - Custom key bindings
-- macOS-specific decorations
+- Option works as Alt on macOS
 
 **kitty/** - Fast, feature-rich terminal
 
@@ -75,7 +75,7 @@ src/
 
 - Plugins managed by lazy.nvim
 - LSP for 20+ languages
-- AI integration (Avante, CodeCompanion)
+- AI integration (CodeCompanion, Minuet)
 - Blink.cmp for ultra-fast completion
 - Custom snippets per language
 
@@ -121,8 +121,8 @@ src/
 
 **Gitleaks** - Secret detection, configured in `.gitleaks.toml` at the root of the repository
 
-- Custom rules for dotfiles
-- Allow patterns for false positives
+- The default rules of Gitleaks, and one for assigned keys that they miss
+- Exempts no path of its own; a `gitleaks:allow` comment on a line marks a single false positive
 - Runs in the pre-commit hook
 
 **editorconfig** - Universal editor settings

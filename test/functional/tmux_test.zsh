@@ -99,7 +99,7 @@ test_prefix_keys_split_and_select_panes() {
 
 test_vi_keys_copy_to_the_clipboard() {
   start_tmux "echo 'alpha beta gamma'"
-  wait_until pane_shows gamma
+  wait_until pane_shows gamma || fail "the pane did not show its text"
   type_keys $'\x01['
   wait_until format_is '#{pane_in_mode}' 1 || fail "prefix [ did not start copy mode"
   type_keys 'gg0wvey'
@@ -110,7 +110,7 @@ test_vi_keys_copy_to_the_clipboard() {
 # OSC 52 is the only copy that reaches the local clipboard over SSH.
 test_double_click_copies_a_word_and_emits_osc52() {
   start_tmux "echo 'alpha beta gamma'"
-  wait_until pane_shows gamma
+  wait_until pane_shows gamma || fail "the pane did not show its text"
   click 2
   wait_until copied beta || fail "a double-click did not copy the word"
   wait_until client_got $'\e]52;;YmV0YQ==' \
@@ -120,7 +120,7 @@ test_double_click_copies_a_word_and_emits_osc52() {
 
 test_clicks_in_a_mouse_program_do_not_copy() {
   start_tmux "stty raw -echo; printf '\033[?1000h\033[?1006hready'; exec cat >'$RECEIVED'"
-  wait_until pane_shows ready
+  wait_until pane_shows ready || fail "the pane did not show its text"
   assert_equals "$(tm display -p '#{mouse_any_flag}')" 1 "the program should own the mouse"
   # A third click is handled at once. A second one waits to see whether a third follows.
   click 3
@@ -142,7 +142,7 @@ test_hyperlinks_reach_kitty() {
   tic -x -o "$TMUX_SANDBOX/.terminfo" "$TMUX_SANDBOX/kitty.ti" || fail "tic failed"
   local CLIENT_TERM=xterm-kitty
   start_tmux "printf '\033]8;;https://example.com\033\\\\linked\033]8;;\033\\\\'"
-  wait_until pane_shows linked
+  wait_until pane_shows linked || fail "the pane did not show its text"
   wait_until client_got ';https://example.com' || fail "kitty did not get the link"
   stop_tmux
 }
@@ -150,7 +150,7 @@ test_hyperlinks_reach_kitty() {
 # A program that asks for extended keys can tell Shift+Enter from Enter.
 test_program_receives_extended_keys_it_asked_for() {
   start_tmux "stty raw -echo; printf '\033[>4;2mready'; exec cat >'$RECEIVED'"
-  wait_until pane_shows ready
+  wait_until pane_shows ready || fail "the pane did not show its text"
   type_keys $'\e[27;2;13~done'
   wait_until received done || fail "the program did not receive the keys"
   assert_equals "$(<"$RECEIVED")" $'\e[13;2udone'
@@ -159,7 +159,7 @@ test_program_receives_extended_keys_it_asked_for() {
 
 test_other_programs_receive_plain_keys() {
   start_tmux "stty raw -echo; printf ready; exec cat >'$RECEIVED'"
-  wait_until pane_shows ready
+  wait_until pane_shows ready || fail "the pane did not show its text"
   type_keys $'\e[27;2;13~done'
   wait_until received done || fail "the program did not receive the keys"
   assert_equals "$(<"$RECEIVED")" $'\rdone'
