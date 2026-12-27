@@ -5,7 +5,7 @@
 # Each case runs lsp.lua in `nvim --clean` with the installed nvim-lspconfig, because its server
 # configs merge with ours. Every server is replaced by one that runs inside Neovim, so no language
 # server has to be installed. Only the ShellCheck and TOML cases start a real one, and skip
-# without it.
+# without it. The case about references needs cursor events, so it drives lib/nvim_embed.lua.
 
 TEST_DIR="${0:A:h:h}"
 export DOTFILES_DIR="${TEST_DIR:h}"
@@ -13,6 +13,7 @@ export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
 mkdir -p "$TEST_TMP_DIR"
 
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_embed.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then
   print "SKIP: nvim is not installed"
@@ -292,6 +293,133 @@ open("a.lua", "lua_ls")
 return ("before=%s after=%s"):format(before, vim.lsp.inlay_hint.is_enabled({ bufnr = 0 }))
 LUA
   assert_equals "$REPLY" "before=false after=true"
+}
+
+# Snacks.words asks for the references of the word under the cursor. A second source would double
+# the requests, and one that clears on every move would make the highlights flicker.
+test_references_are_requested_once_and_stay_while_the_cursor_is_on_the_word() {
+  if [[ ! -d "$PLUGIN_ROOT/snacks.nvim" ]]; then
+    skip "snacks.nvim is not installed"
+    return 0
+  fi
+  # The cursor events need the main loop and a UI, which the probe does not have. CursorHold comes
+  # later than the pause that Snacks.words waits for, so once it fires both have had their turn.
+  local out
+  out="$(
+    unset NVIM NVIM_APPNAME
+    export NVIM_TEST_DATA="${PLUGIN_ROOT:h}" TEST_TMP_DIR="$SANDBOX"
+    nvim_embed_run <<'LUA'
+local child = embed.start({ "nvim-lspconfig", "snacks.nvim" })
+child.lua([[
+  vim.o.updatetime = 500
+  vim.g.dotfiles = vim.env.HOME .. "/no-private-overrides"
+  vim.cmd.edit(vim.env.HOME .. "/plain.txt") -- without a file Snacks opens its dashboard
+  require("plugins.snacks").setup()
+  dofile(vim.env.DOTFILES_DIR .. "/src/neovim/lsp.lua").setup()
+
+  -- A server that finds the whole word under the cursor, and counts how often it is asked.
+  _G.requests = {}
+  local function references(position)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local function words(row)
+      return vim.iter(lines[row]:gmatch("()(%w+)()")):map(function(from, word, to)
+        local first = { line = row - 1, character = from - 1 }
+        local last = { line = row - 1, character = to - 1 }
+        return { word = word, range = { start = first, ["end"] = last } }
+      end)
+    end
+    local current = words(position.line + 1):find(function(item)
+      local range = item.range
+      return range.start.character <= position.character
+        and position.character < range["end"].character
+    end)
+    if not current then
+      return {}
+    end
+    _G.requests[current.word] = (_G.requests[current.word] or 0) + 1
+    local found = {}
+    for row = 1, #lines do
+      vim.list_extend(found, words(row):filter(function(item)
+        return item.word == current.word
+      end):totable())
+    end
+    return found
+  end
+  vim.lsp.config("lua_ls", {
+    cmd = function()
+      return {
+        request = function(method, params, callback)
+          local result = vim.NIL
+          if method == "initialize" then
+            result = { capabilities = { documentHighlightProvider = true } }
+          elseif method == "textDocument/documentHighlight" then
+            result = references(params.position)
+          end
+          vim.schedule(function()
+            callback(nil, result)
+          end)
+          return true, 1
+        end,
+        notify = function()
+          return true
+        end,
+        is_closing = function()
+          return false
+        end,
+        terminate = function() end,
+      }
+    end,
+  })
+  local file = vim.env.HOME .. "/references.lua"
+  vim.fn.writefile({ "local alpha = 1", "local beta = alpha" }, file)
+  vim.cmd.edit(file)
+
+  -- The highlighted text, in the order of the buffer
+  function _G.highlighted()
+    local texts = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+      if (mark[4].hl_group or ""):find("^LspReference") then
+        local row, from, to = mark[2], mark[3], mark[4].end_col
+        table.insert(texts, vim.api.nvim_buf_get_text(0, row, from, row, to, {})[1])
+      end
+    end
+    return table.concat(texts, " ")
+  end
+]])
+child.wait_for("#vim.lsp.get_clients({ bufnr = 0, name = 'lua_ls' }) == 1")
+child.wait_for("vim.lsp.get_clients({ bufnr = 0, name = 'lua_ls' })[1].initialized")
+-- Defined after the attach, so they run after the autocommands of the config.
+child.lua([[
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    callback = function()
+      _G.after_move = highlighted()
+    end,
+  })
+  vim.api.nvim_create_autocmd("CursorHold", {
+    callback = function()
+      _G.rested = true
+    end,
+  })
+]])
+local function move(keys, word)
+  child.lua("_G.rested = false")
+  child.keys(keys)
+  child.wait_for(("rested and vim.startswith(highlighted(), '%s')"):format(word))
+end
+move("l", "local")
+move("w", "alpha")
+print("requests=" .. child.lua("return requests.alpha"))
+print("highlighted=" .. child.lua("return highlighted()"))
+move("l", "alpha")
+print("requests after a move inside the word=" .. child.lua("return requests.alpha"))
+print("highlighted right after that move=" .. child.lua("return after_move"))
+child.stop()
+LUA
+)"
+  assert_equals "$out" "requests=1
+highlighted=alpha alpha
+requests after a move inside the word=1
+highlighted right after that move=alpha alpha"
 }
 
 # Plugins run clients of their own, in buffers whose mappings they own too.

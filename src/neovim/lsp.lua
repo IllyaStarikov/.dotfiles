@@ -223,30 +223,8 @@ local function setup_lsp()
       client.server_capabilities.semanticTokensProvider = nil
     end
 
-    -- Enable document highlight on cursor hold
-    if client.server_capabilities.documentHighlightProvider then
-      local group = vim.api.nvim_create_augroup("lsp_document_highlight", { clear = false })
-      vim.api.nvim_clear_autocmds({ buffer = bufnr, group = group })
-
-      vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
-        buffer = bufnr,
-        group = group,
-        callback = function()
-          -- Wrap in pcall to handle servers that might temporarily not support the method
-          local ok, _ = pcall(vim.lsp.buf.document_highlight)
-          if not ok then
-            -- Silently ignore errors - server might be busy or temporarily unavailable
-            return
-          end
-        end,
-      })
-
-      vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
-        buffer = bufnr,
-        group = group,
-        callback = vim.lsp.buf.clear_references,
-      })
-    end
+    -- No CursorHold autocommand that highlights references: Snacks.words does it, and a second
+    -- source asks the server twice (see plugins/snacks.lua).
 
     local buf = vim.lsp.buf -- alias for convenience
     local map = function(mode, lhs, rhs, desc, extra)

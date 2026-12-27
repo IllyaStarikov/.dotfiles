@@ -41,11 +41,19 @@ export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME" "$SANDBOX/repo"
 
+# $1 is the message; the file is committed as it is.
+commit_file() {
+  git -C "$SANDBOX/repo" add file.txt
+  git -C "$SANDBOX/repo" -c user.name=test -c user.email=test@example.com \
+    commit --quiet --message "$1"
+}
+
+# Line 1 tells the two commits apart. The probe stages line 5, which then tells the index from them.
 git -C "$SANDBOX/repo" init --quiet
+print -l older {2..20} >"$SANDBOX/repo/file.txt"
+commit_file "add file"
 print -l {1..20} >"$SANDBOX/repo/file.txt"
-git -C "$SANDBOX/repo" add file.txt
-git -C "$SANDBOX/repo" -c user.name=test -c user.email=test@example.com \
-  commit --quiet --message "add file"
+commit_file "change line 1"
 print -l 1 2 3 4 changed {6..14} changed {16..20} >"$SANDBOX/repo/file.txt"
 
 cat >"$SANDBOX/probe.lua" <<'LUA'
@@ -119,7 +127,33 @@ for _, hunk in ipairs(gitsigns.get_hunks() or {}) do
   table.insert(unstaged, hunk.added.start)
 end
 
+-- What a diff mapping is called, and which version of the file it opens next to the buffer.
+local versions = {
+  ["1 changed"] = "the index",
+  ["1 5"] = "the last commit",
+  ["older 5"] = "the commit before HEAD",
+}
+local function diff(lhs)
+  local file = vim.api.nvim_get_current_win()
+  vim.api.nvim_feedkeys(vim.keycode(lhs), "xt", false)
+  local version = "nothing"
+  vim.wait(5000, function()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+      if win ~= file and vim.wo[win].diff and #lines == 20 then
+        version = versions[lines[1] .. " " .. lines[5]] or "an unknown version"
+        return true
+      end
+    end
+  end, 10)
+  vim.api.nvim_set_current_win(file)
+  vim.cmd("silent only | diffoff!")
+  return ("%s -> %s"):format(vim.fn.maparg(lhs, "n", false, true).desc, version)
+end
+
 vim.fn.writefile({
+  "hd=[" .. diff("<leader>hd") .. "]",
+  "hD=[" .. diff("<leader>hD") .. "]",
   "typed=[" .. typed .. "]",
   "unstaged=[" .. table.concat(unstaged, " ") .. "]",
   "jumps=" .. jumps,
@@ -159,6 +193,11 @@ test_typing_over_a_placeholder_is_not_a_mapping() {
 
 test_a_visual_selection_can_be_staged() {
   assert_contains "$RESULT" "unstaged=[15]"
+}
+
+test_diff_mappings_say_what_they_compare_with() {
+  assert_contains "$RESULT" "hd=[Diff against index -> the index]"
+  assert_contains "$RESULT" "hD=[Diff against the commit before HEAD -> the commit before HEAD]"
 }
 
 test_every_mapping_has_a_description() {

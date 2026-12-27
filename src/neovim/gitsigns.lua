@@ -74,7 +74,7 @@ function M.setup()
       map("n", "<leader>hd", gs.diffthis, { desc = "Diff against index" })
       map("n", "<leader>hD", function()
         gs.diffthis("~")
-      end, { desc = "Diff against last commit" })
+      end, { desc = "Diff against the commit before HEAD" })
       -- gitsigns v1+: `toggle_deleted` is gone; use the equivalent
       -- preview_hunk_inline (shows the deleted lines inline).
       map("n", "<leader>td", gs.preview_hunk_inline, { desc = "Preview hunk inline" })
