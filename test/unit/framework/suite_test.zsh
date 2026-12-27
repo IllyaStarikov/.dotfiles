@@ -50,17 +50,21 @@ test_links_lead_to_files() {
   assert_greater_than $checked 5 "the links should be found"
 }
 
-test_scripts_that_are_named_exist() {
+test_files_that_are_named_exist() {
   local readme name
   local -i checked=0
   local -a known=({config,src,test}/**/*(D.:t))
   for readme in $READMES; do
-    for name in ${(fu)"$(grep -oE '[$A-Za-z0-9_.*<>/-]+\.(zsh|sh|lua|py)\b' "$readme")"}; do
-      # Patterns, and the names that a new file might have
-      [[ "$name" == *[\*\<]* || "${name:t}" == my_* ]] && continue
+    for name in ${(fu)"$(grep -oE '[$~A-Za-z0-9_.*<>/-]+' "$readme")"}; do
+      name="${${${${name%.}#./}/#\$TEST_DIR/test}#\$DOTFILES_DIR/}"
+      # Scripts, and paths that start at the root of the repository
+      [[ "$name" == (*?.(zsh|sh|lua|py)|(.github|config|src|test)/?*) ]] || continue
+      # Patterns, files in the home directory, the names that a new file might have, and what
+      # the runner writes
+      [[ "$name" == (*[\*\<]*|\~*|test/test-results.xml) ]] && continue
+      [[ "${name:t}" == (my[_-]*|*.new*) ]] && continue
       checked+=1
-      name="${${name/#\$TEST_DIR/test}/#\$DOTFILES_DIR\/}"
-      [[ -f "$name" || -f "test/$name" || -f "${readme:h}/$name" ]] && continue
+      [[ -e "$name" || -f "test/$name" || -f "${readme:h}/$name" ]] && continue
       [[ "$name" != */* ]] && (( ${known[(Ie)$name]} )) && continue
       fail "$readme names $name, which does not exist"
     done
