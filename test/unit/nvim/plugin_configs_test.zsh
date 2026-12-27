@@ -34,8 +34,8 @@ end
 assert(#errors == 0, table.concat(errors, "\n"))
 LUA
 
-# bugreport and many tests start the config with CI set, where it must download nothing. For its
-# other matcher, blink.cmp downloads a library and writes into the directory of the plugin.
+# bugreport and many tests start the config with CI set, and must not change the installed
+# plugins. For its other matcher, blink.cmp downloads a library into the directory of the plugin.
 test_case "blink.cmp matches in Lua when CI is set"
 matcher() { # nvim_sandbox_exec removes CI
   env "$@" HOME="$NVIM_SANDBOX/home" timeout 60 nvim --clean --headless -i NONE \

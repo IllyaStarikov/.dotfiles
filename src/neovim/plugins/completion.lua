@@ -180,8 +180,8 @@ return {
 
   -- Fuzzy matching configuration
   fuzzy = {
-    -- With CI set, the config downloads nothing: bugreport and the tests start it that way. For the
-    -- Rust matcher, blink.cmp fetches a library and writes into the directory of the plugin.
+    -- For the Rust matcher, blink.cmp downloads a library and writes into the directory of the
+    -- plugin. bugreport and the tests set CI, and must not change the installed plugins.
     implementation = vim.env.CI and "lua" or "prefer_rust_with_warning",
     use_proximity = true,
     sorts = { "score", "sort_text" },
