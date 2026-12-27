@@ -18,7 +18,9 @@ runs:
           brew install bash coreutils fzf gitleaks lua ripgrep shellcheck tmux
         else
           sudo apt-get update -qq
+          # The Python packages are those that the cortex command needs (src/cortex/setup.py).
           sudo apt-get install -y \
-            bash build-essential coreutils fd-find findutils fzf git jq lua5.4 ripgrep sed \
+            bash build-essential coreutils fd-find findutils fzf git jq lua5.4 python3-aiohttp \
+            python3-click python3-psutil python3-requests python3-rich python3-yaml ripgrep sed \
             shellcheck tmux zsh
         fi

@@ -64,25 +64,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y lua5.4
 
+      # test/fixtures/sample.lua is broken on purpose. luac stops at the first file with an error,
+      # so it gets one file at a time.
       - name: validate lua syntax
-        run: |
-          echo "::group::Checking Lua syntax"
-          errors=0
-
-          while IFS= read -r -d '' file; do
-            if ! luac -p "$file" 2>/dev/null; then
-              echo "❌ Syntax error: $file"
-              errors=$((errors + 1))
-            fi
-          done < <(find src/neovim src/wezterm -name "*.lua" -type f -print0 2>/dev/null)
-
-          echo "::endgroup::"
-
-          if [[ $errors -gt 0 ]]; then
-            echo "❌ Found $errors Lua syntax errors"
-            exit 1
-          fi
-          echo "✅ All Lua files pass syntax validation"
+        run: git ls-files -z '*.lua' ':!test/fixtures' | xargs -0 -n1 luac -p
 
       - name: install stylua
         run: |
@@ -94,10 +79,8 @@ jobs:
 
       - name: check lua formatting
         run: |
-          echo "::group::Checking Lua formatting"
-          stylua --check src/neovim src/wezterm --config-path src/language/stylua.toml
-          echo "::endgroup::"
-          echo "✅ All Lua files are properly formatted"
+          git ls-files -z '*.lua' ':!test/fixtures' \
+            | xargs -0 stylua --check --config-path src/language/stylua.toml
 
   python:
     name: python files

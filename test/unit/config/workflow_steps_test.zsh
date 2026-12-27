@@ -164,11 +164,10 @@ scripts_of_all_steps() {
   done
 }
 
-test_no_check_hides_its_failure() {
+test_no_step_hides_its_failure() {
   local scripts="$(scripts_of_all_steps)"
   assert_not_empty "$scripts" || return
-  assert_empty "$(grep -iE '^[^:]*(check|validate|lint|scan|detect|verify|test)[^:/]*: ' \
-    <<<"$scripts" | grep -E '\|\| *(echo|true|:)|: +exit 0')"
+  assert_empty "$(grep -E '\|\| *(echo|true|:)|: +exit 0' <<<"$scripts")"
 }
 
 # ── Security ────────────────────────────────────────────────────────────────

@@ -49,9 +49,7 @@ jobs:
         uses: ./.github/actions/setup-neovim
 
       - name: run unit tests
-        run: |
-          chmod +x test/runner.zsh
-          cd test && ./runner.zsh --junit --unit
+        run: ./test/runner.zsh --junit --unit
 
       - name: upload test results
         if: always()
@@ -88,9 +86,7 @@ jobs:
         uses: ./.github/actions/setup-neovim
 
       - name: run functional tests
-        run: |
-          chmod +x test/runner.zsh
-          cd test && ./runner.zsh --junit --functional
+        run: ./test/runner.zsh --junit --functional
 
       - name: upload test results
         if: always()

@@ -32,7 +32,8 @@ new_release() {
   real zsh
 }
 
-# Run the step that finds the version. Sets RC, OUT and RESULT, what it hands to the next steps.
+# Run the step that finds the version. Sets RC, OUT and RESULT, the lines that it hands to the next
+# steps.
 # Usage: determine_version <input of the form> <name of the tag or branch>
 determine_version() {
   local output="$BOX/temp/output"
@@ -48,11 +49,33 @@ test_version_is_the_input_or_the_tag() {
   for version in v1.2.3 v1.2.3-rc.1 v2; do
     determine_version "" $version
     assert_equals "$RC" 0 "$OUT"
-    assert_equals "$RESULT" "version=$version"
+    assert_equals "${RESULT%%$'\n'*}" "version=$version"
     determine_version $version main
     assert_equals "$RC" 0 "$OUT"
-    assert_equals "$RESULT" "version=$version"
+    assert_equals "${RESULT%%$'\n'*}" "version=$version"
   done
+}
+
+# GitHub shows the newest release that is no prerelease as the latest one.
+test_a_version_with_a_suffix_is_a_prerelease() {
+  local version prerelease RESULT
+  new_runner
+  for version prerelease in \
+    v1.2.3 false v2 false v1.2.3-rc.1 true v1.2.3-beta true v1.2.3-alpha.1 true v2-1 true; do
+    determine_version $version main
+    assert_equals "$RESULT" "version=$version"$'\n'"prerelease=$prerelease"
+  done
+  assert_equals "$(uses_of release release softprops/action-gh-release | jq -r .prerelease)" \
+    '${{ steps.version.outputs.prerelease }}'
+}
+
+# Started by hand, there is no tag yet. By default the action tags the newest commit of the default
+# branch, which can be another one than that in the archives.
+test_the_tag_is_the_commit_in_the_archives() {
+  assert_equals "$(uses_of release release softprops/action-gh-release \
+    | jq -r .target_commitish)" '${{ github.sha }}'
+  assert_equals "$(uses_of release release actions/checkout | jq -r '.ref // "github.sha"')" \
+    github.sha
 }
 
 # The version becomes part of file names and of the output of the step, which has a line for each

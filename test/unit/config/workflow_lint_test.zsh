@@ -105,6 +105,32 @@ test_all_markdown_files_are_linted_but_the_broken_sample() {
   assert_not_contains "$(<"$CALLS")" "test/fixtures/sample.md"
 }
 
+test_all_lua_files_are_linted_but_the_broken_sample() {
+  local linter file calls
+  new_lint_runner
+  print 'return {}' | tee "$WORKSPACE"/{src/theme,test/lib}/x.lua >/dev/null
+  print 'return {' >"$WORKSPACE/test/fixtures/sample.lua"
+  commit
+  run_job lint lua Linux
+  assert_equals "$RC" 0 "$OUT"
+  for linter in luac stylua; do
+    calls="$(grep "^$linter " "$CALLS")"
+    for file in src/neovim/init.lua src/theme/x.lua test/lib/x.lua; do
+      assert_contains "$calls" "$file" "$linter"
+    done
+    assert_not_contains "$calls" "test/fixtures/sample.lua" "$linter"
+  done
+
+  # An error in one file does not hide those in the others.
+  : >"$CALLS"
+  fake luac 'echo "luac: $2:1: unexpected symbol" >&2; exit 1'
+  run_job lint lua Linux
+  assert_not_equals "$RC" 0
+  for file in src/neovim/init.lua src/theme/x.lua test/lib/x.lua; do
+    assert_contains "$OUT" "luac: $file:1: unexpected symbol"
+  done
+}
+
 test_shellcheck_reads_the_bash_scripts_and_no_others() {
   new_lint_runner
   print '#!/usr/bin/env bash' >"$WORKSPACE/src/setup/bash.sh"

@@ -29,6 +29,7 @@ create_test_runner() {
   script src/setup/symlinks.sh "$LINKS"
   script src/theme/switch-theme.sh "$APPLY_THEME"
   script test/runner.zsh "command -v nvim
+echo \"plugins required: \${REQUIRE_NVIM_PLUGINS:-0}\" >>'$CALLS'
 $(<"$BOX/fakes/runner.zsh")"
   commit
 }
@@ -190,7 +191,58 @@ test_test_status_follows_every_job() {
   done
 }
 
+# The checkout has the modes that git has. A step that changes one hides that a new clone does not
+# work.
+test_a_script_that_is_not_executable_fails_the_job() {
+  local entry
+  local -aU jobs
+  run_test_jobs
+  for entry in "${TEST_JOBS[@]}"; do
+    (( ${jobs[(Ie)${entry% *}]} )) && continue
+    jobs+=("${entry% *}")
+    new_test_runner
+    rm "$WORKSPACE/test/runner.zsh"
+    print '#!/bin/sh' >"$WORKSPACE/test/runner.zsh"
+    commit
+    run_job ${=entry}
+    assert_not_equals "$RC" 0 "$entry"
+    assert_contains "$OUT" "runner.zsh: Permission denied" "$entry"
+  done
+}
+
 # ── Test tools ──────────────────────────────────────────────────────────────
+
+# The tests skip what is missing, so without its tools a job would test less and be green.
+test_jobs_fail_without_their_tools() {
+  local entry
+  run_test_jobs
+  for entry in "${TEST_JOBS[@]}"; do
+    new_test_runner
+    fake brew 'exit 1'
+    fake sudo 'exit 1'
+    run_job ${=entry}
+    assert_not_equals "$RC" 0 "$entry"
+    assert_not_contains "$(<"$CALLS")" "runner.zsh" "$entry"
+  done
+}
+
+# The tests that compare the documentation with the cortex command are skipped where it does not
+# run. The Ubuntu runner itself has only some of its packages.
+test_ubuntu_jobs_have_the_packages_of_cortex() {
+  local package installed
+  local -a packages
+  packages=(${(f)"$(sed -n '/install_requires=\[/,/\]/s/^ *"\([^<>=~"]*\).*/\1/p' \
+    "$DOTFILES_DIR/src/cortex/setup.py")"})
+  assert_greater_than "${#packages}" 3 "packages in setup.py"
+  new_runner
+  fake_packages
+  run_step actions/install-test-tools "" "install the packages"
+  assert_equals "$RC" 0 "$OUT"
+  installed="$(grep '^sudo apt-get install ' "$CALLS")"
+  for package in "${packages[@]}"; do
+    assert_contains "$installed " " python3-${package#py} "
+  done
+}
 
 # With the GNU versions of date, sed and others first in PATH, code that fails on a Mac is green.
 test_macos_tests_use_the_programs_of_the_system() {
@@ -302,9 +354,17 @@ test_only_jobs_that_ask_for_plugins_install_them() {
   done
 }
 
-test_plugin_job_does_not_skip() {
-  local json="$(github_json workflows/test.yml)"
-  assert_equals "$(jq -r '.jobs["neovim-plugins"].env.REQUIRE_NVIM_PLUGINS' "$json")" 1
+# Otherwise a test that does not find the plugins, for whatever reason, is skipped even there.
+test_jobs_with_plugins_require_them() {
+  local entry jobs=0
+  run_test_jobs
+  for entry in "${TEST_JOBS[@]}"; do
+    [[ "$JOB_CALLS[$entry]" == *"nvim --headless +qa"* ]] || continue
+    ((jobs++))
+    assert_contains "$JOB_CALLS[$entry]" "plugins required: 1" "$entry"
+    assert_not_contains "$JOB_CALLS[$entry]" "plugins required: 0" "$entry"
+  done
+  assert_greater_than "$jobs" 1 "jobs with plugins"
 }
 
 # ── Integration ─────────────────────────────────────────────────────────────

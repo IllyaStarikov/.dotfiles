@@ -36,7 +36,12 @@ jobs:
             echo "::error::Not a version like v1.2.3 or v1.2.3-rc.1: $VERSION"
             exit 1
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          prerelease=false
+          [[ "$VERSION" != *-* ]] || prerelease=true
+          {
+            echo "version=$VERSION"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
       # The whole repository but the styleguide submodule, and an installer in its root
@@ -55,9 +60,12 @@ jobs:
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ steps.version.outputs.version }}
+          # For a tag that does not exist yet: the commit in the archives. The default is the
+          # newest one of the default branch.
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.version.outputs.version }}
           draft: false
-          prerelease: ${{ contains(steps.version.outputs.version, '-rc') || contains(steps.version.outputs.version, '-beta') }}
+          prerelease: ${{ steps.version.outputs.prerelease }}
           files: |
             release/dotfiles-*.tar.gz
             release/dotfiles-*.zip

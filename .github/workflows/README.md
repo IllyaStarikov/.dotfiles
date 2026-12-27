@@ -71,7 +71,8 @@ not see these pins. When a local tool is updated, change them by hand:
 Every job tests the same Neovim. On Linux it is the release in `config/urls.json`, which
 `install.sh` uses too. For macOS the version and the checksum are in
 `../actions/setup-neovim/action.yml`; `workflow_test_test.zsh` fails when the two versions differ.
-The Docker images of `e2e.yml` are the exception: they have what their distribution ships that day.
+The Arch image of `e2e.yml` is the exception: it has the Neovim that Arch ships that day. In the
+Ubuntu image and in `bootstrap`, `install.sh` installs the release from `config/urls.json`.
 
 ## Key Workflows
 
@@ -115,7 +116,7 @@ each run lists what it skipped. The largest groups:
 One job for each kind of file, and every job is blocking:
 
 - the syntax of all shell scripts, each with its own shell (`test/lib/check_shell_syntax.zsh`)
-- the syntax of the Lua files, and their formatting with StyLua
+- the syntax of all Lua files, and their formatting with StyLua
 - ruff for Python, and the tests of cortex
 - taplo for TOML, markdownlint for Markdown, and a parser for YAML and JSON
 - actionlint for the workflows
@@ -135,17 +136,18 @@ findings in old commits that are no secrets.
 Runs for a `v*` tag, or by hand. The version has to look like `v1.2.3` or `v1.2.3-rc.1`. The
 archives hold the repository as `git archive` writes it, without the styleguide submodule, plus
 `install.sh` in the root. GitHub writes the notes: the pull requests merged since the last release,
-and a link to all commits.
+and a link to all commits. A version with a hyphen becomes a prerelease, which GitHub never shows as
+the latest release. Started by hand, the workflow tags the commit that it packed.
 
 ### E2E (`e2e.yml`)
 
-Runs the dotfiles install + smoke tests inside Docker images (Ubuntu, Arch) and on a macOS
-runner so we catch regressions that only surface on a clean machine. `bootstrap` starts from an
-Ubuntu container with nothing but `sudo` and `git`. `nightly-tests` runs the stress and workflow
-tests on macOS with all Neovim plugins, and then the tests of fixy and the terminals. It is skipped
-on a push; start the workflow by hand to run it earlier. A pull request from a fork skips the
-images and macOS; the workflow says why. `test-summary` accepts skipped jobs, but no failed or
-cancelled ones.
+Runs `install.sh --core` in Docker images (Ubuntu, Arch) and on a macOS runner, checks the result
+and runs the unit tests there, so we catch regressions that only surface on a clean machine. The
+images also run the functional tests. `bootstrap` starts from an Ubuntu container with nothing but
+`sudo` and `git`. `nightly-tests` runs the stress and workflow tests on macOS with all Neovim
+plugins, and then the tests of fixy and the terminals. It is skipped on a push; start the workflow
+by hand to run it earlier. A pull request from a fork skips the images and macOS; the workflow says
+why. `test-summary` accepts skipped jobs, but no failed or cancelled ones.
 
 ## Performance Optimizations
 
