@@ -1,0 +1,21 @@
+# What stays out of the test images, which copy this whole directory. Docker does not read
+# .gitignore, so anything private or left behind by a run has to be listed here as well.
+# .git is needed: the tests run git on the checkout.
+
+# keep-sorted start
+**/*.log
+**/.DS_Store
+**/.claude
+**/.env*
+**/.pytest_cache
+**/.remember
+**/.ruff_cache
+**/__pycache__
+**/settings.local.json
+.dotfiles.private
+bugreport_*
+dotfiles_bugreport_*
+test/logs
+test/reports
+test/test-results.xml
+# keep-sorted end

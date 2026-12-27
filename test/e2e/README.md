@@ -1,264 +1,88 @@
-# End-to-End Test Suite
+# End-to-End Tests
 
-Comprehensive E2E testing for the dotfiles repository that validates the complete setup process across multiple platforms.
+These tests set up a new system from this repository and check the result.
 
-## Overview
+## What They Check
 
-The E2E test suite ensures that:
+`docker-e2e-test.zsh` runs inside a container, in these phases. It exits with 1 when one fails.
 
-- The setup script runs successfully on all supported platforms
-- All symlinks are created correctly
-- Core tools are installed and configured
-- Unit and functional tests pass in a clean environment
-- The development environment is fully functional after setup
+1. **System Information** - prints the system, the user and the shell
+2. **Prepare Environment** - makes the scripts executable
+3. **Run Setup Script** - `install.sh --core --skip-brew` succeeds
+4. **Verify Installations** - git, zsh, tmux and nvim are in `PATH`
+5. **Verify Symlinks** - `~/.zshrc`, `~/.gitconfig`, `~/.tmux.conf` and `~/.config/nvim` are links
+   to the right files in this repository
+6. **Test Shell Configuration** - an interactive zsh starts without errors, has the aliases, and
+   finds `fd` and `bat` under these names
+7. **Test Neovim** - Neovim is 0.12 or newer and loads the whole config without errors, except
+   that plugins are missing: they are not installed when `CI` is set
+8. **Run Unit Tests** - `test/runner.zsh --unit` passes
+9. **Run Functional Tests** - `test/runner.zsh --functional` passes
+10. **Verify Development Tools** - lists what else is there; it cannot fail
 
-## Test Coverage
+Only the `--core` mode of `install.sh` is covered. Nothing runs the full installation, with
+the terminals, Python, Node, Go, Ruby, the Neovim plugins and the git hooks, on a new system:
+the unit tests in `test/unit/setup/` run its parts with fake package managers.
 
-### Platforms Tested
+## Running Them
 
-- **Ubuntu 22.04 LTS** - Primary Debian-based distribution
-- **Fedora 39** - RPM-based distribution
-- **Arch Linux** - Rolling release distribution
-- **macOS** - Latest and previous versions (in CI)
-
-### Test Phases
-
-1. **Environment Preparation**
-   - Set execute permissions on scripts
-   - Create required directories
-   - Validate dotfiles structure
-
-2. **Setup Script Execution**
-   - Run `setup.sh` with appropriate flags
-   - Handle platform-specific installations
-   - Create all symlinks
-
-3. **Installation Verification**
-   - Check core tools (git, zsh, tmux, nvim)
-   - Verify development tools (python, node, etc.)
-   - Validate optional tools (ripgrep, fd, fzf)
-
-4. **Configuration Verification**
-   - Verify all symlinks point to correct targets
-   - Test shell configuration loads without errors
-   - Validate Neovim starts successfully
-
-5. **Test Suite Execution**
-   - Run unit tests
-   - Run functional tests
-   - Run integration tests (where applicable)
-
-## Running E2E Tests
-
-### Local Docker Testing
-
-Run tests for all Linux distributions:
+Docker has to be installed. The script tries to start it if it is not running.
 
 ```bash
-./test/e2e/runner.zsh
+./test/e2e/runner.zsh          # Up to 20 minutes, prints the end of the log on a failure
+./test/e2e/runner.zsh --debug  # Up to 30 minutes, shows the output while it runs
 ```
 
-Test specific platform:
+This builds the Ubuntu image from the checkout, uncommitted changes included, and runs the
+script above in it. The logs are in `test/logs/e2e_<timestamp>/`, or in `$E2E_LOG_DIR`:
+
+- `main.log` - what `runner.zsh` did
+- `test.log` - the output of the build and of the container
+- `report.txt` - the result in one line
+
+To look around in the image, which contains the repository but has not run the setup:
 
 ```bash
-# Ubuntu only
-./test/e2e/runner.zsh --linux
-docker-compose -f test/e2e/docker-compose.yml up ubuntu-e2e
-
-# With debugging
-./test/e2e/runner.zsh --verbose --keep-container
+docker run --rm -it dotfiles-test:latest bash
 ```
 
-### macOS Testing
-
-Run on macOS host:
+CI also uses Arch Linux. Its image exists only for x86-64, hence the platform:
 
 ```bash
-./test/e2e/runner.zsh --macos
+docker build --platform linux/amd64 -t dotfiles-test:arch -f test/e2e/Dockerfile.arch .
+docker run --rm --platform linux/amd64 -e CI=true -e E2E_TEST=true dotfiles-test:arch \
+  zsh /home/testuser/.dotfiles/test/e2e/docker-e2e-test.zsh
 ```
 
-### Docker Compose
+## In CI
 
-Test all platforms in parallel:
+`.github/workflows/e2e.yml` runs for pushes to main, for pull requests, every night and by hand:
 
-```bash
-cd test/e2e
-docker-compose up --abort-on-container-exit
-```
+- Arch Linux and Ubuntu 26.04 in Docker, with the script above
+- A bare Ubuntu 26.04 container with only `sudo` and `git`, which runs `bootstrap.sh --core`
+- macOS without Docker: `install.sh --core --skip-brew`, then `test/runner.zsh --quick`
 
-Interactive debugging:
+The last two check the same links as phase 5, and that the setup changed no file in the
+repository. All output is in the log of the job.
 
-```bash
-docker-compose -f test/e2e/docker-compose.yml run debug-e2e
-```
+## Files
 
-## CI/CD Integration
+- `runner.zsh` - builds the Ubuntu image and runs the tests in it
+- `docker-e2e-test.zsh` - the script inside the container
+- `Dockerfile.ubuntu`, `Dockerfile.arch` - the images. Neither has an `ENTRYPOINT`, so the
+  command after the name of the image has to start with a shell. The Ubuntu image has no Neovim,
+  because installing one that is new enough is a job of `install.sh`
+- `complete_workflows.zsh` - the `--e2e` category of `test/runner.zsh`. It runs on this machine,
+  without Docker
 
-The E2E tests run automatically on:
+The images contain everything in the checkout that `.dockerignore` at the top of the repository
+does not list. Add new kinds of private or generated files there as well as to `.gitignore`.
 
-- Every push to main branch
-- All pull requests
-- Nightly schedule (2 AM UTC)
-- Manual workflow dispatch
-
-### GitHub Actions Workflow
-
-The workflow tests on:
-
-- Ubuntu (Docker)
-- Fedora (Docker)
-- Arch (Docker)
-- macOS latest
-- macOS 14
-
-View workflow: `.github/workflows/e2e.yml`
-
-## Test Results
-
-### Success Criteria
-
-All tests must pass:
-
-- ✅ Setup script completes without errors
-- ✅ All required tools installed
-- ✅ All symlinks created correctly
-- ✅ Shell configuration loads
-- ✅ Neovim starts without errors
-- ✅ Unit tests pass
-- ✅ Functional tests pass (or gracefully skip in CI)
-
-### Logs and Artifacts
-
-Test logs are saved to:
-
-- Local: `test/logs/e2e_<timestamp>/`
-- CI: Available as workflow artifacts
-
-Each test run generates:
-
-- `main.log` - Overall test execution
-- `<platform>.log` - Platform-specific results
-- `report.md` - Summary report
-
-## Troubleshooting
-
-### Common Issues
-
-**Docker build fails**
-
-```bash
-# Clean Docker cache
-docker system prune -a
-docker volume prune
-
-# Rebuild without cache
-docker-compose build --no-cache
-```
-
-**Tests fail in container but pass locally**
-
-- Check for hardcoded paths
-- Verify CI environment variables
-- Review permission issues
-
-**Symlinks not created**
-
-- Ensure setup script has execute permissions
-- Check `$HOME` variable in container
-- Verify source files exist
-
-### Debugging
-
-Enter debug container:
-
-```bash
-docker-compose -f test/e2e/docker-compose.yml run debug-e2e
-
-# Inside container
-cd /home/testuser/.dotfiles
-./src/setup/install.sh --verbose
-```
-
-Run specific test phase:
-
-```bash
-docker run --rm -it \
-  -v $(pwd):/home/testuser/.dotfiles:ro \
-  dotfiles-e2e:ubuntu \
-  bash -c "cd /home/testuser/.dotfiles && ./test/e2e/run_e2e_test.sh"
-```
-
-## Development
-
-### Adding New Platform
-
-1. Create Dockerfile:
-
-```dockerfile
-# test/e2e/Dockerfile.newplatform
-FROM newplatform:latest
-# ... setup
-```
-
-2. Add to docker-compose.yml:
-
-```yaml
-newplatform-e2e:
-  build:
-    dockerfile: test/e2e/Dockerfile.newplatform
-  # ... configuration
-```
-
-3. Update CI workflow:
-
-```yaml
-matrix:
-  distro: [ubuntu, fedora, arch, newplatform]
-```
-
-### Extending Test Coverage
-
-Add test phases to `run_e2e_test.sh`:
-
-```bash
-phase_custom_test() {
-  print_info "Running custom test..."
-  # Test implementation
-  return 0
-}
-
-# In main()
-run_phase "Custom Test" phase_custom_test
-```
-
-## Performance
-
-Typical execution times:
-
-- Ubuntu E2E: ~3-5 minutes
-- Fedora E2E: ~3-5 minutes
-- Arch E2E: ~3-5 minutes
-- macOS E2E: ~2-3 minutes (symlinks only)
-- Full suite: ~10-15 minutes (parallel)
-
-## Security Considerations
-
-- Tests run in isolated containers
-- No sensitive data in test environments
-- Read-only mount of dotfiles in containers
-- Temporary directories cleaned after tests
-
-## Contributing
-
-When adding new features:
-
-1. Ensure E2E tests still pass
-2. Add verification for new functionality
-3. Update this README if needed
-4. Test on at least Ubuntu and macOS
+Tests of these scripts are in `test/unit/framework/`: `e2e_runner_test.zsh`,
+`e2e_container_test.zsh` and `e2e_image_test.zsh`. They need no running Docker.
 
 ## Related Documentation
 
-- [Main Test README](../README.md)
-- [Setup Script](../../src/setup/README.md)
-- [CI/CD Documentation](../../.github/workflows/README.md)
+- [Test suite](../README.md)
+- [Setup scripts](../../src/setup/README.md)
+- [CI workflows](../../.github/workflows/README.md)

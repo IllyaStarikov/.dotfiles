@@ -27,6 +27,10 @@ readonly TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 readonly LOG_DIR="${E2E_LOG_DIR:-${TEST_DIR}/logs/e2e_${TIMESTAMP}}"
 readonly MAIN_LOG="${LOG_DIR}/main.log"
 
+# How long the script in the container may take, in seconds
+readonly TIME_LIMIT=1200
+readonly DEBUG_TIME_LIMIT=1800
+
 # Test options
 typeset -g EXIT_CODE=0
 typeset -g DEBUG_MODE=false
@@ -160,12 +164,13 @@ run_docker_test() {
   # Build the command based on debug mode
   local docker_cmd="cd /home/testuser/.dotfiles && chmod +x test/e2e/docker-e2e-test.zsh && "
   if [[ "$DEBUG_MODE" == true ]]; then
-    docker_cmd+="DEBUG=true timeout 1800 zsh test/e2e/docker-e2e-test.zsh" # Increased to 30 minutes
+    docker_cmd+="DEBUG=true timeout $DEBUG_TIME_LIMIT zsh test/e2e/docker-e2e-test.zsh"
   else
-    docker_cmd+="DEBUG=false timeout 1200 zsh test/e2e/docker-e2e-test.zsh" # Increased to 20 minutes
+    docker_cmd+="DEBUG=false timeout $TIME_LIMIT zsh test/e2e/docker-e2e-test.zsh"
   fi
 
-  # Run the test script in the container
+  # Run the test script in the container. The images have no ENTRYPOINT, so the command starts
+  # with the shell.
   if [[ "$DEBUG_MODE" == true ]]; then
     # In debug mode, show output in real-time (timeout: 33 minutes)
     timeout 2000 docker run --name "$container_name" \
@@ -174,7 +179,7 @@ run_docker_test() {
       -e CI=true \
       -e DEBUG=true \
       "dotfiles-test:latest" \
-      -c "$docker_cmd" 2>&1 | tee -a "$log_file"
+      bash -c "$docker_cmd" 2>&1 | tee -a "$log_file"
     # In zsh, use pipestatus (lowercase) array
     local result=${pipestatus[1]:-$?}
   else
@@ -185,7 +190,7 @@ run_docker_test() {
       -e CI=true \
       -e DEBUG=false \
       "dotfiles-test:latest" \
-      -c "$docker_cmd" \
+      bash -c "$docker_cmd" \
       >>"$log_file" 2>&1
     local result=$?
   fi
@@ -251,15 +256,13 @@ parse_args() {
       --help)
         echo "Usage: ./runner.zsh [--debug]"
         echo ""
-        echo "Run end-to-end tests in a Docker container"
+        echo "Run end-to-end tests in a Docker container. They may take" \
+          "$((TIME_LIMIT / 60)) minutes."
         echo ""
         echo "Options:"
-        echo "  --debug    Enable debug output and verbose logging"
-        echo "             Shows real-time output and runs full test suite"
+        echo "  --debug    Show the output of the container while it runs, with more details."
+        echo "             The tests may take $((DEBUG_TIME_LIMIT / 60)) minutes."
         echo "  --help     Show this help message"
-        echo ""
-        echo "Without --debug: Runs full tests with 10-minute timeout"
-        echo "With --debug: Runs full tests with 15-minute timeout and live output"
         exit 0
         ;;
       *)

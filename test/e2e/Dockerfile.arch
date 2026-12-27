@@ -1,7 +1,7 @@
 # ════════════════════════════════════════════════════════════════════════════════
 # Arch Linux E2E Test Environment
 # ════════════════════════════════════════════════════════════════════════════════
-# Uses Arch Linux for the absolute latest packages including Neovim 0.10+
+# Uses Arch Linux for the absolute latest packages including Neovim 0.12+
 
 FROM archlinux:latest
 
@@ -21,7 +21,6 @@ RUN pacman -Syu --noconfirm && \
     wget \
     sudo \
     which \
-    inetutils \
     # Development tools
     cmake \
     python \
@@ -31,7 +30,7 @@ RUN pacman -Syu --noconfirm && \
     # Shell and terminal
     zsh \
     tmux \
-    # Neovim (latest version, usually 0.10+)
+    # Neovim (the current release, 0.12+)
     neovim \
     # Additional tools
     ripgrep \

@@ -1,0 +1,111 @@
+#!/usr/bin/env zsh
+# Tests of test/e2e/runner.zsh and its README, with a stand-in for docker.
+
+source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+
+readonly RUNNER="$DOTFILES_DIR/test/e2e/runner.zsh"
+readonly README="$DOTFILES_DIR/test/e2e/README.md"
+readonly BIN="${TEST_TMP_DIR:A}/bin"
+export IMAGE_REPO="${TEST_TMP_DIR:A}/image" # /home/testuser/.dotfiles in the image
+export DOCKER_LOG="${TEST_TMP_DIR:A}/docker.log"
+
+readonly TIMEOUT="$(whence -p timeout || whence -p gtimeout)"
+[[ -n "$TIMEOUT" ]] || skip_file "timeout is not installed"
+
+mkdir -p "$BIN" "$IMAGE_REPO/test/e2e"
+ln -s "$TIMEOUT" "$BIN/timeout"
+# Runs the command of `docker run` right here. It is what follows the name of the image, as in
+# Docker when the image has no ENTRYPOINT, which is the case for both e2e images.
+cat >"$BIN/docker" <<'EOF'
+#!/usr/bin/env zsh
+print -r -- "$*" >>"$DOCKER_LOG"
+[[ $1 == run ]] || exit 0
+shift ${argv[(i)dotfiles-test:latest]}
+exec "${@//\/home\/testuser\/.dotfiles/$IMAGE_REPO}"
+EOF
+chmod +x "$BIN/docker"
+# The script in the container. It passes unless TEST_RESULT says otherwise.
+print 'print "tests are running"
+exit ${TEST_RESULT:-0}' >"$IMAGE_REPO/test/e2e/docker-e2e-test.zsh"
+
+# Usage: run_e2e [option]... Sets OUT, RC, LOG_DIR and DOCKER_CALLS.
+run_e2e() {
+  LOG_DIR="$(mktemp -d "$TEST_TMP_DIR/logs.XXXXXX")"
+  rm -f "$DOCKER_LOG"
+  RC=0
+  OUT="$(PATH="$BIN:$PATH" E2E_LOG_DIR="$LOG_DIR" "$RUNNER" "$@" 2>&1 </dev/null)" || RC=$?
+  DOCKER_CALLS="$(cat "$DOCKER_LOG" 2>/dev/null)"
+}
+
+test_the_script_runs_in_the_container() {
+  run_e2e
+  assert_equals "$RC" 0 "$OUT"
+  assert_file_contains "$LOG_DIR/test.log" "tests are running"
+
+  run_e2e --debug
+  assert_equals "$RC" 0 "$OUT"
+  assert_contains "$OUT" "tests are running" "--debug shows the output"
+}
+
+test_failed_tests_fail_the_run() {
+  local option
+  for option in "" --debug; do
+    TEST_RESULT=3 run_e2e $option
+    assert_equals "$RC" 1 "$option: $OUT"
+    assert_contains "$OUT" "tests are running" "$option"
+    assert_file_contains "$LOG_DIR/report.txt" "Tests failed" "$option"
+  done
+}
+
+test_help_states_the_time_limits_in_use() {
+  local option help
+  run_e2e --help
+  help="$OUT"
+  for option in "" --debug; do
+    run_e2e $option
+    assert_match "$DOCKER_CALLS" 'timeout [0-9]+ zsh' "$option"
+    [[ "$DOCKER_CALLS" =~ 'timeout ([0-9]+) zsh' ]] || return
+    assert_contains "$help" "$((match[1] / 60)) minutes" "$option"
+  done
+}
+
+# ── README.md ───────────────────────────────────────────────────────────────
+
+test_readme_options_exist() {
+  local option
+  local -a options
+  options=("${(@fu)$(grep -o 'e2e/runner\.zsh.*' "$README" | grep -oE -- '--[a-z-]+')}")
+  assert_contains "$options" "--debug"
+  for option in "${options[@]}"; do
+    # With an unknown option, the runner does not get to --help.
+    run_e2e "$option" --help
+    assert_equals "$RC" 0 "$option: $OUT"
+  done
+}
+
+test_readme_paths_exist() {
+  local name
+  local -a files links
+  files=("${(@fu)$(grep -oE '(test/e2e|\.github)/[A-Za-z0-9_./-]*[A-Za-z0-9]' "$README")}")
+  links=("${(@fu)$(grep -oE '\]\([^)#]+' "$README" | sed 's/^](//')}")
+  assert_greater_than "${#files}" 2
+  assert_greater_than "${#links}" 2
+  for name in "${files[@]}"; do
+    [[ -e "$DOTFILES_DIR/$name" ]] || fail "README.md names $name, which does not exist"
+  done
+  for name in "${(@)links:#https:*}"; do
+    [[ -e "${README:h}/$name" ]] || fail "README.md links to $name, which does not exist"
+  done
+}
+
+test_readme_names_every_log_file() {
+  local file
+  run_e2e
+  for file in "$LOG_DIR"/*(N:t); do
+    assert_file_contains "$README" "\`$file\`"
+  done
+  assert_file_exists "$LOG_DIR/main.log"
+}
+
+run_test_functions
+run_tests

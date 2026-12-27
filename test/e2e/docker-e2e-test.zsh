@@ -174,19 +174,18 @@ phase_verify_installations() {
 }
 
 phase_verify_symlinks() {
-  local symlinks=(
-    "${HOME}/.zshrc"
-    "${HOME}/.gitconfig"
-    "${HOME}/.tmux.conf"
-    "${HOME}/.config/nvim"
-  )
-
-  local failed=0
-  for link in $symlinks; do
-    if [[ -L "$link" ]] || [[ -f "$link" ]] || [[ -d "$link" ]]; then
-      print_success "$(basename "$link") exists"
+  # The images already contain ~/.config/nvim as a plain directory, so it is not enough that
+  # something exists at each path.
+  local link target failed=0
+  for link target in \
+    .zshrc src/zsh/zshrc \
+    .gitconfig src/git/gitconfig \
+    .tmux.conf src/tmux.conf \
+    .config/nvim src/neovim; do
+    if [[ -L "$HOME/$link" && "$(readlink "$HOME/$link")" == "$DOTFILES_DIR/$target" ]]; then
+      print_success "~/$link is linked to $target"
     else
-      print_error "$(basename "$link") missing"
+      print_error "~/$link is not a link to $DOTFILES_DIR/$target"
       failed=1
     fi
   done
@@ -194,42 +193,93 @@ phase_verify_symlinks() {
   return "$failed"
 }
 
-phase_test_shell_config() {
-  # Test that zshrc loads without errors
-  if zsh -c "source ${HOME}/.zshrc" 2>/dev/null; then
-    print_success "Zsh configuration loads"
-  else
-    print_warning "Zsh configuration has warnings (non-critical)"
-  fi
-
-  # Test that basic aliases work
-  if zsh -c "source ${HOME}/.zshrc && alias | grep -q 'll'"; then
-    print_success "Aliases configured"
-  else
-    print_warning "Some aliases missing"
-  fi
-
-  return 0
+# Run a command in the interactive shell that a user gets.
+# TERM: a container has none, and without it zinit ends the shell after it installs a plugin.
+# --foreground: in the background, a shell that finds a terminal stops and waits for it.
+in_user_shell() {
+  TERM=xterm-256color timeout --foreground 180 zsh -ic "$1" </dev/null
 }
 
-phase_test_neovim() {
-  print_debug "Testing Neovim startup..."
-  # Test that Neovim starts without errors
-  if timeout 10 nvim --headless -c ':qa' 2>/dev/null; then
-    print_success "Neovim starts successfully"
-  else
-    print_warning "Neovim startup has issues (may be plugin installation)"
-  fi
+phase_test_shell_config() {
+  local name output failed=0
+  local -a errors
 
-  # Test basic Neovim functionality
-  if timeout 10 nvim --headless -c ':echo "test"' -c ':qa' 2>/dev/null; then
-    print_success "Neovim basic functionality works"
-  else
-    print_error "Neovim basic functionality failed"
+  # The first shell also downloads zinit and its plugins, which it reports on stderr.
+  output="$(in_user_shell 'print -u2 the-end' 2>&1 >/dev/null)"
+  if [[ "$output" != *the-end* ]]; then
+    print_error "An interactive zsh ends before it runs a command:"
+    print -r -- "$output"
     return 1
   fi
 
-  return 0
+  # zsh carries on after an error in a startup file, so the exit status says nothing. It reports
+  # errors as "<file>:<line>: <message>". The one message left out only means that there is no
+  # terminal.
+  errors=("${(@f)output}")
+  errors=("${(@M)errors:#*:<->: *}")
+  errors=("${(@)errors:#*can't change option: zle}")
+  if (( ${#errors} )); then
+    print_error "The zsh configuration has errors:"
+    print -rl -- "${errors[@]}"
+    failed=1
+  else
+    print_success "Zsh configuration loads without errors"
+  fi
+
+  # Debian and Ubuntu install fd and bat under other names, for which setup makes links.
+  output="$(in_user_shell '
+    [[ "$(alias gs)" == *"git status"* ]] && print "the alias gs"
+    for name in fd bat; do
+      command $name --version >/dev/null && print $name
+    done' 2>/dev/null)"
+  for name in "the alias gs" fd bat; do
+    if (( ${${(f)output}[(Ie)$name]} )); then
+      print_success "An interactive zsh has $name"
+    else
+      print_error "An interactive zsh does not have $name"
+      failed=1
+    fi
+  done
+
+  return "$failed"
+}
+
+phase_test_neovim() {
+  local output failed=0
+  local -a problems
+
+  # What init.lua leaves behind when all of it was loaded. cquit makes Neovim exit with 1.
+  local check='
+    local errors = vim.g.dotfiles_load_errors or { "init.lua did not reach its end" }
+    if vim.fn.has("nvim-0.12") == 0 then
+      table.insert(errors, "this Neovim is older than 0.12")
+    end
+    if vim.g.mapleader ~= " " or not package.loaded["lazy"] then
+      table.insert(errors, "the options or lazy.nvim are missing")
+    end
+    if #errors > 0 then
+      io.stderr:write("\nFailed to load the config: " .. table.concat(errors, ", ") .. "\n")
+      vim.cmd("cquit")
+    end'
+
+  # The first start also downloads lazy.nvim.
+  if ! output="$(timeout 180 nvim --headless -c "lua $check" -c qa 2>&1 </dev/null)"; then
+    failed=1
+  fi
+
+  # Neovim exits with 0 after most errors in the config, so look at what it printed. Plugins are
+  # not installed when CI is set, and those that load at startup are reported as missing.
+  problems=("${(@f)${output//$'\r'/}}")
+  problems=("${(@)problems:#Plugin * is not installed}")
+  problems=("${(@)problems:#Error */init.lua:}")
+  problems=("${(@M)problems:#*(Error|E<->:|Failed to|stack traceback)*}")
+  if (( failed || ${#problems} )); then
+    print_error "Neovim does not start without errors:"
+    print -r -- "$output"
+    return 1
+  fi
+
+  print_success "Neovim starts and loads the config"
 }
 
 phase_run_unit_tests() {

@@ -1,0 +1,215 @@
+#!/usr/bin/env zsh
+# Tests of test/e2e/docker-e2e-test.zsh, the script that checks a new system in a container.
+#
+# It runs here with a home directory like the one in the images and a small stand-in for the
+# repository, whose setup and configuration work or are broken in one way.
+
+source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+
+readonly E2E_SCRIPT="$DOTFILES_DIR/test/e2e/docker-e2e-test.zsh"
+readonly LAZY_NVIM="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/lazy.nvim"
+
+readonly TIMEOUT="$(whence -p timeout || whence -p gtimeout)"
+[[ -n "$TIMEOUT" ]] || skip_file "timeout is not installed"
+
+# What the real installer does, as far as the script checks it
+readonly LINKS='
+ln -sfn "$DOTFILES_DIR/src/zsh/zshrc" "$HOME/.zshrc"
+ln -sfn "$DOTFILES_DIR/src/git/gitconfig" "$HOME/.gitconfig"
+ln -sfn "$DOTFILES_DIR/src/tmux.conf" "$HOME/.tmux.conf"
+rm -rf "$HOME/.config/nvim"
+ln -sfn "$DOTFILES_DIR/src/neovim" "$HOME/.config/nvim"'
+
+# What Neovim prints when it starts without plugins
+readonly WITHOUT_PLUGINS='printf "%s\r\n" "Error in $HOME/.dotfiles/src/neovim/init.lua:" \
+  "Plugin blink.cmp is not installed" >&2
+printf "Plugin tokyonight.nvim is not installed" >&2'
+
+# Every fake command is a link to this one, which runs the code in ~/fake/<name of the command>.
+# One file for all, because macOS takes its time to check each new executable.
+readonly FAKE="${TEST_TMP_DIR:A}/fake"
+print -r -- '#!/bin/sh
+[ ! -f "$HOME/fake/${0##*/}" ] || . "$HOME/fake/${0##*/}"' >"$FAKE"
+chmod +x "$FAKE"
+
+# Set what a fake command does. Usage: behave <name> <sh code>
+behave() {
+  print -r -- "$2" >"$BOX_HOME/fake/$1"
+}
+
+# Create a system on which every phase passes. Sets BOX, BOX_HOME and REPO.
+new_container() {
+  local name
+  BOX="$(mktemp -d "${TEST_TMP_DIR:A}/box.XXXX")"
+  BOX_HOME="$BOX/home"
+  REPO="$BOX_HOME/.dotfiles"
+  mkdir -p "$BOX/bin" "$BOX_HOME"/{fake,.config/nvim} \
+    "$REPO"/{src/{setup,zsh,git,neovim},test/e2e}
+  cp "$E2E_SCRIPT" "$REPO/test/e2e/"
+  # zinit ends a shell without TERM after it installs a plugin.
+  print "[[ -n \$TERM ]] || exit 0
+alias gs='git status'" >"$REPO/src/zsh/zshrc"
+  touch "$REPO/src/git/gitconfig" "$REPO/src/tmux.conf"
+  ln -s "$TIMEOUT" "$BOX/bin/timeout"
+  for name in "$REPO/src/setup/install.sh" "$REPO/test/runner.zsh" "$BOX"/bin/{tmux,nvim,fd,bat}; do
+    ln -s "$FAKE" "$name"
+  done
+  behave install.sh "$LINKS"
+  behave nvim "$WITHOUT_PLUGINS"
+}
+
+# Run the script. Sets OUT and RC. Usage: run_container [VAR=value]...
+run_container() {
+  RC=0
+  OUT="$(cd "$BOX_HOME" && env -i HOME="$BOX_HOME" DOTFILES_DIR="$REPO" USER=testuser \
+    SHELL=/bin/zsh LANG=en_US.UTF-8 PATH="$BOX/bin:$PATH" CI=true E2E_TEST=true \
+    "$@" zsh "$REPO/test/e2e/docker-e2e-test.zsh" 2>&1 </dev/null)" || RC=$?
+}
+
+# Usage: expect_failed_phase <name of the phase> <text in the output> <what is broken>
+expect_failed_phase() {
+  run_container
+  assert_not_equals "$RC" 0 "$3"
+  assert_contains "$OUT" "$1 failed" "$3"
+  assert_contains "$OUT" "$2" "$3"
+}
+
+test_a_working_setup_passes_every_phase() {
+  local phase
+  local -a phases
+  new_container
+  run_container
+  assert_equals "$RC" 0 "$OUT"
+  assert_contains "$OUT" "Phases Failed: 0"
+
+  # The README describes the phases in this order.
+  phases=("${(@f)$(grep -oE 'Phase [0-9]+: [A-Za-z ]+' <<<"$OUT")}")
+  assert_greater_than "${#phases}" 5
+  for phase in "${phases[@]}"; do
+    phase="${${phase#Phase }/: /. **}**" # 1. **Name**
+    assert_contains "$(<"$DOTFILES_DIR/test/e2e/README.md")" "$phase"
+  done
+}
+
+# Usage: expect_no_links <what is broken>
+expect_no_links() {
+  local link
+  expect_failed_phase "Verify Symlinks" "is not a link" "$1"
+  for link in .zshrc .gitconfig .tmux.conf .config/nvim; do
+    assert_contains "$OUT" "~/$link is not a link to $REPO/src/" "$1"
+  done
+}
+
+test_setup_has_to_link_the_files_of_the_repository() {
+  new_container
+  behave install.sh 'touch "$HOME/.zshrc" "$HOME/.gitconfig" "$HOME/.tmux.conf"'
+  expect_no_links "nothing is linked"
+
+  new_container
+  behave install.sh 'rmdir "$HOME/.config/nvim"
+for link in .zshrc .gitconfig .tmux.conf .config/nvim; do
+  ln -s /dev/null "$HOME/$link"
+done'
+  expect_no_links "the links lead elsewhere"
+}
+
+test_errors_in_zshrc_fail() {
+  new_container
+  # After each of these, zsh carries on and exits with 0.
+  print "no-such-command\nsource /no/such/file\nfi" >>"$REPO/src/zsh/zshrc"
+  expect_failed_phase "Test Shell Configuration" "command not found: no-such-command" "zshrc"
+  assert_contains "$OUT" "no such file or directory: /no/such/file"
+  assert_contains "$OUT" "parse error near"
+}
+
+test_zshrc_that_ends_the_shell_fails() {
+  new_container
+  print 'exit 0' >>"$REPO/src/zsh/zshrc"
+  expect_failed_phase "Test Shell Configuration" "ends before it runs a command" "exit in zshrc"
+}
+
+test_messages_that_are_no_errors_pass() {
+  new_container
+  print "print -u2 \"Cloning into '/home/testuser/.local/share/zinit/zinit.git'...\"
+print -u2 \"(eval):1: can't change option: zle\"" >>"$REPO/src/zsh/zshrc"
+  run_container
+  assert_equals "$RC" 0 "$OUT"
+}
+
+test_missing_alias_fails() {
+  new_container
+  # Names that contain gs are not enough
+  print "alias gsx='git status'" >"$REPO/src/zsh/zshrc"
+  expect_failed_phase "Test Shell Configuration" "not have the alias gs" "no gs"
+}
+
+test_tools_with_another_name_on_debian_have_to_work() {
+  new_container
+  behave fd 'exit 127'
+  behave bat 'exit 127'
+  expect_failed_phase "Test Shell Configuration" "does not have fd" "no fd"
+  assert_contains "$OUT" "does not have bat"
+}
+
+test_neovim_errors_fail_whatever_the_exit_status() {
+  local message
+  # As printed by Neovim 0.13, which exits with 0 after each of them
+  for message in \
+    'E5113: Lua chunk: /home/testuser/.dotfiles/src/neovim/init.lua:1: boom' \
+    'Failed to load keymaps.core: keymaps/core.lua:112: boom' \
+    'Error in /home/testuser/.dotfiles/src/neovim/ui.lua:'; do
+    new_container
+    behave nvim "$WITHOUT_PLUGINS
+printf '\r\n%s' '$message' >&2"
+    expect_failed_phase "Test Neovim" "$message" "$message"
+  done
+
+  new_container
+  behave nvim 'exit 1'
+  expect_failed_phase "Test Neovim" "does not start" "exit status 1"
+}
+
+# The rest uses the real configuration, which shows that the script accepts what zsh and Neovim
+# really print on a new system: only lazy.nvim is there, because nothing installs the plugins.
+# Neovim creates files in its data directory, so it gets a copy of lazy.nvim.
+use_real_config() {
+  new_container
+  rm -rf "$REPO/src" "$BOX/bin/nvim"
+  mkdir -p "$REPO/src/setup" "$BOX_HOME/.local/share/nvim/lazy"
+  cp -R "$DOTFILES_DIR"/src/{zsh,git,neovim,lib,tmux.conf} "$REPO/src/"
+  cp -RL "$LAZY_NVIM" "$BOX_HOME/.local/share/nvim/lazy/"
+  ln -s "$FAKE" "$REPO/src/setup/install.sh"
+  behave install.sh "$LINKS
+ln -sfn \"\$DOTFILES_DIR/src/zsh/zshenv\" \"\$HOME/.zshenv\""
+}
+
+# With DOTFILES_SKIP_ZINIT_INSTALL, zshrc does not download zinit.
+run_real_config() {
+  run_container DOTFILES_SKIP_ZINIT_INSTALL=1
+}
+
+test_the_real_config_passes_without_plugins() {
+  command -v nvim >/dev/null || { skip "nvim is not installed"; return }
+  [[ -d "$LAZY_NVIM" ]] || { skip "lazy.nvim is not installed"; return }
+  use_real_config
+  run_real_config
+  assert_equals "$RC" 0 "$OUT"
+
+  print 'error("boom")' >>"$REPO/src/neovim/keymaps/core.lua"
+  run_real_config
+  assert_not_equals "$RC" 0
+  assert_contains "$OUT" "Test Neovim failed"
+  assert_contains "$OUT" "boom"
+}
+
+test_an_incomplete_neovim_config_fails() {
+  command -v nvim >/dev/null || { skip "nvim is not installed"; return }
+  new_container
+  rm "$BOX/bin/nvim"
+  # It starts silently, but nothing is loaded.
+  print 'return' >"$REPO/src/neovim/init.lua"
+  expect_failed_phase "Test Neovim" "init.lua did not reach its end" "empty config"
+}
+
+run_test_functions
+run_tests
