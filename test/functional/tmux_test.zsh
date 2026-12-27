@@ -25,12 +25,12 @@ tm() {
     PATH="$TMUX_SANDBOX/bin:$PATH" TERM="$CLIENT_TERM" tmux -u -S "$TMUX_SANDBOX/socket" "$@"
 }
 
-# Wait until a command succeeds, while reading what tmux draws on the client.
-# Usage: wait_until <seconds> <command> [argument...]
+# Wait until a command succeeds, while reading what tmux draws on the client. The limit is for a
+# busy machine, where one look at tmux can take more than a second.
+# Usage: wait_until <command> [argument...]
 wait_until() {
   local chunk
-  local -F deadline=$((EPOCHREALTIME + $1))
-  shift
+  local -F deadline=$((EPOCHREALTIME + 20))
   while true; do
     while zpty -rt client chunk 2>/dev/null; do CLIENT_OUTPUT+="$chunk"; done
     "$@" && return 0
@@ -41,10 +41,12 @@ wait_until() {
 
 type_keys() { zpty -wn client "$1"; }
 
-# Click the first line of the screen in column 8, as a terminal reports it.
+# Click the first line of the screen in column 8, as a terminal reports it. tmux counts clicks
+# that are less than 300 ms apart, which only one write ensures on a busy machine.
 click() {
-  local i
-  for i in {1..$1}; do type_keys $'\e[<0;8;1M\e[<0;8;1m'; done
+  local i clicks=""
+  for i in {1..$1}; do clicks+=$'\e[<0;8;1M\e[<0;8;1m'; done
+  type_keys "$clicks"
 }
 
 client_attached() { [[ -n "$(tm list-clients 2>/dev/null)" ]]; }
@@ -64,9 +66,12 @@ start_tmux() {
   tm -f /dev/null new-session -d -s keeper cat
   tm source-file "$DOTFILES_DIR/src/tmux.conf" || return 1
   tm set -g status off \; set -g default-command cat # no status scripts, no shell startup
+  # The tests type without a pause. Before 3.7, tmux takes that for a paste and leaves out the
+  # key bindings; later versions do so only when the terminal has no bracketed paste.
+  tm set -g assume-paste-time 0
   tm new-session -d -s main "$1; exec cat"
   zpty -b client tm attach -t main
-  wait_until 5 client_attached || fail "no client attached to tmux"
+  wait_until client_attached || fail "no client attached to tmux"
 }
 
 stop_tmux() {
@@ -78,13 +83,13 @@ stop_tmux() {
 test_prefix_keys_split_and_select_panes() {
   start_tmux true
   type_keys $'\x01|'
-  wait_until 5 pane_count_is 2 || fail "prefix | did not split the window"
+  wait_until pane_count_is 2 || fail "prefix | did not split the window"
   assert_equals "$(tm display -p '#{pane_at_left}#{pane_at_right}')" 01 \
     "prefix | should put the new pane on the right"
   type_keys $'\x01h'
-  wait_until 5 format_is '#{pane_at_left}' 1 || fail "prefix h did not select the left pane"
+  wait_until format_is '#{pane_at_left}' 1 || fail "prefix h did not select the left pane"
   type_keys $'\x01-'
-  wait_until 5 pane_count_is 3 || fail "prefix - did not split the pane"
+  wait_until pane_count_is 3 || fail "prefix - did not split the pane"
   assert_equals "$(tm display -p '#{pane_at_top}#{pane_at_bottom}')" 01 \
     "prefix - should put the new pane below"
   stop_tmux
@@ -92,33 +97,33 @@ test_prefix_keys_split_and_select_panes() {
 
 test_vi_keys_copy_to_the_clipboard() {
   start_tmux "echo 'alpha beta gamma'"
-  wait_until 5 pane_shows gamma
+  wait_until pane_shows gamma
   type_keys $'\x01['
-  wait_until 5 format_is '#{pane_in_mode}' 1 || fail "prefix [ did not start copy mode"
+  wait_until format_is '#{pane_in_mode}' 1 || fail "prefix [ did not start copy mode"
   type_keys 'gg0wvey'
-  wait_until 5 copied beta || fail "v and y did not copy the word to the clipboard"
+  wait_until copied beta || fail "v and y did not copy the word to the clipboard"
   stop_tmux
 }
 
 # OSC 52 is the only copy that reaches the local clipboard over SSH.
 test_double_click_copies_a_word_and_emits_osc52() {
   start_tmux "echo 'alpha beta gamma'"
-  wait_until 5 pane_shows gamma
+  wait_until pane_shows gamma
   click 2
-  wait_until 5 copied beta || fail "a double-click did not copy the word"
-  wait_until 2 client_got $'\e]52;;YmV0YQ==' \
+  wait_until copied beta || fail "a double-click did not copy the word"
+  wait_until client_got $'\e]52;;YmV0YQ==' \
     || fail "a double-click did not send the word to the terminal as OSC 52"
   stop_tmux
 }
 
 test_clicks_in_a_mouse_program_do_not_copy() {
   start_tmux "stty raw -echo; printf '\033[?1000h\033[?1006hready'; exec cat >'$RECEIVED'"
-  wait_until 5 pane_shows ready
+  wait_until pane_shows ready
   assert_equals "$(tm display -p '#{mouse_any_flag}')" 1 "the program should own the mouse"
   # A third click is handled at once. A second one waits to see whether a third follows.
   click 3
   type_keys done # handled after the clicks, so the clicks are finished when it arrives
-  wait_until 5 received done || fail "the program did not receive the keys"
+  wait_until received done || fail "the program did not receive the keys"
   assert_contains "$(<"$RECEIVED")" $'\e[<0;8;1M' "the program should receive the clicks"
   assert_empty "$(tm list-buffers)" "tmux should not copy"
   stop_tmux
@@ -135,26 +140,26 @@ test_hyperlinks_reach_kitty() {
   tic -x -o "$TMUX_SANDBOX/.terminfo" "$TMUX_SANDBOX/kitty.ti" || fail "tic failed"
   local CLIENT_TERM=xterm-kitty
   start_tmux "printf '\033]8;;https://example.com\033\\\\linked\033]8;;\033\\\\'"
-  wait_until 5 pane_shows linked
-  wait_until 2 client_got ';https://example.com' || fail "kitty did not get the link"
+  wait_until pane_shows linked
+  wait_until client_got ';https://example.com' || fail "kitty did not get the link"
   stop_tmux
 }
 
 # A program that asks for extended keys can tell Shift+Enter from Enter.
 test_program_receives_extended_keys_it_asked_for() {
   start_tmux "stty raw -echo; printf '\033[>4;2mready'; exec cat >'$RECEIVED'"
-  wait_until 5 pane_shows ready
+  wait_until pane_shows ready
   type_keys $'\e[27;2;13~done'
-  wait_until 5 received done || fail "the program did not receive the keys"
+  wait_until received done || fail "the program did not receive the keys"
   assert_equals "$(<"$RECEIVED")" $'\e[13;2udone'
   stop_tmux
 }
 
 test_other_programs_receive_plain_keys() {
   start_tmux "stty raw -echo; printf ready; exec cat >'$RECEIVED'"
-  wait_until 5 pane_shows ready
+  wait_until pane_shows ready
   type_keys $'\e[27;2;13~done'
-  wait_until 5 received done || fail "the program did not receive the keys"
+  wait_until received done || fail "the program did not receive the keys"
   assert_equals "$(<"$RECEIVED")" $'\rdone'
   stop_tmux
 }
@@ -163,7 +168,7 @@ test_other_programs_receive_plain_keys() {
 test_prefix_works_as_an_extended_key() {
   start_tmux true
   type_keys $'\e[27;5;97~|'
-  wait_until 5 pane_count_is 2 || fail "an extended Ctrl+A did not act as the prefix"
+  wait_until pane_count_is 2 || fail "an extended Ctrl+A did not act as the prefix"
   stop_tmux
 }
 

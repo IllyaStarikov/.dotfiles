@@ -57,6 +57,7 @@ test_config_keeps_the_default_thread_count() {
 }
 
 test_hidden_files_are_searched_and_dependencies_are_not() {
+  local LC_ALL=C # to sort by bytes: glibc's en_US.UTF-8 ignores the dot
   local -a files
   files=("${(@fo)$(rg_configured --files-with-matches needle)}")
   assert_equals "${(j: :)files}" ".hidden/dot.txt file.txt"
