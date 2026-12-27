@@ -274,7 +274,6 @@ update_homebrew() {
   if [[ "${DRY_RUN}" == true ]]; then
     echo "From the package lists of the last 'brew update':"
     HOMEBREW_NO_AUTO_UPDATE=1 report brew outdated
-    HOMEBREW_NO_AUTO_UPDATE=1 report brew outdated --cask
   else
     update_with_fallback "Homebrew update" brew update
 

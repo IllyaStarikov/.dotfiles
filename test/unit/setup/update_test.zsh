@@ -63,8 +63,12 @@ run_update() {
 seed_home() {
   local state="$SANDBOX/home/.local/state/nvim"
   mkdir -p "$state/swap" "$state/logs"
-  touch "$state/swap/draft.swp" "$state/recent.log" "$SANDBOX/home/.zcompdump-host"
+  touch "$state/swap/draft.swp" "$SANDBOX/home/.zcompdump-host"
+  # In reverse order of names the old log comes first, before all the recent ones.
+  touch "$state"/{a,b,c,d,e}.log "$state/logs/f.log"
   touch -t 202001010000 "$state/swap/old.swp" "$state/zz_old.log" "$state/logs/old.log"
+  # A log of 11 MB
+  dd if=/dev/zero of="$state/huge.log" bs=1024 seek=11263 count=1 2>/dev/null
 }
 
 home_files() { (cd "$SANDBOX/home" && find . | sort) }
@@ -167,7 +171,7 @@ test_dry_run_changes_nothing() {
   # Anything outside this list of read-only queries is a change.
   local unexpected
   unexpected="$(grep -vE -e '^(uname|df|du|which) ' \
-    -e '^softwareupdate -l$' -e '^mas outdated$' -e '^brew outdated( --cask)?$' \
+    -e '^softwareupdate -l$' -e '^mas outdated$' -e '^brew outdated$' \
     -e '^fnm default$' -e '^npm (outdated|root) -g$' "$SANDBOX/calls")"
   assert_empty "$unexpected"
 }
@@ -190,7 +194,7 @@ test_dry_run_on_linux_survives_the_update_probes() {
 
 # ---- Cleanup --------------------------------------------------------------
 
-test_cleanup_keeps_swap_files_and_recent_logs() {
+test_cleanup_goes_by_the_age_and_size_of_logs() {
   new_sandbox
   seed_home
   run_update "${SKIP_ALL[@]}"
@@ -198,8 +202,9 @@ test_cleanup_keeps_swap_files_and_recent_logs() {
   local state="$SANDBOX/home/.local/state/nvim"
   assert_file_exists "$state/swap/draft.swp"
   assert_file_exists "$state/swap/old.swp"
-  assert_file_exists "$state/recent.log"
-  assert_empty "$(print -l "$state"/**/*old.log(N))" "Old logs should be removed"
+  local -a logs=("$state"/**/*.log(N))
+  logs=("${(@)logs#$state/}")
+  assert_equals "${(oj: :)logs}" "a.log b.log c.log d.log e.log logs/f.log"
   assert_empty "$(print -l "$SANDBOX"/home/.zcompdump*(N))"
 }
 
@@ -236,6 +241,15 @@ test_homebrew_upgrades_everything_once_and_uninstalls_nothing() {
   # Without a name, `brew upgrade` covers formulae (pyenv too) and casks.
   assert_equals "$(grep '^brew upgrade' "$SANDBOX/calls")" "brew upgrade"
   assert_not_contains "$CALLS" "uninstall"
+}
+
+test_dry_run_lists_outdated_packages_once() {
+  new_sandbox
+  stub brew
+  run_update --dry-run "${ONLY_PACKAGES[@]}"
+  assert_equals "$RC" 0
+  # Without an option, `brew outdated` lists formulae and casks.
+  assert_equals "$(grep '^brew' "$SANDBOX/calls")" "brew outdated"
 }
 
 test_skip_packages_keeps_homebrew_out_of_the_pyenv_step() {
