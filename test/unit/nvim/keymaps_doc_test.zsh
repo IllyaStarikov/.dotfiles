@@ -28,7 +28,7 @@ export HOME="$sandbox/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
 export CI=true GIT_CONFIG_NOSYSTEM=1
-unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON
+unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON MACHINE_TYPE HOSTNAME
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/nvim" "$XDG_STATE_HOME/nvim/lazy" "$XDG_CACHE_HOME"
 ln -s "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
 ln -s "$plugin_data/lazy" "$XDG_DATA_HOME/nvim/lazy"

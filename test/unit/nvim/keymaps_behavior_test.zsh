@@ -23,7 +23,7 @@ export KEYMAP_TEST_PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy"
 export HOME="$TEST_TMP_DIR/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
-unset NVIM NVIM_APPNAME VIMRUNTIME
+unset NVIM NVIM_APPNAME VIMRUNTIME MACHINE_TYPE HOSTNAME
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 
 cat >"$TEST_TMP_DIR/prelude.lua" <<'LUA'
@@ -186,6 +186,42 @@ test_visual_grep_searches_the_current_selection() {
     check("a search for two lines", #searched, 3)
     check("two lines say why", notes, { "Select text within one line to search for it" })
     check("the selection stays", vim.fn.mode(), "V")
+LUA
+}
+
+test_every_hidden_grep_runs_the_same_search() {
+  need_plugins telescope.nvim plenary.nvim || return 0
+  if ! command -v rg >/dev/null 2>&1; then
+    skip "ripgrep is not installed"
+    return 0
+  fi
+  run_lua <<'LUA'
+    vim.g.dotfiles = vim.env.DOTFILES_DIR
+    use("telescope.nvim", "plenary.nvim")
+    require("telescope") -- telescope.lua in src/neovim has the same name
+    dofile(vim.g.dotfiles .. "/src/neovim/telescope.lua").setup()
+    require("keymaps")
+
+    -- Telescope gives this function another one that makes the command from the typed text.
+    local finders, command_for = require("telescope.finders"), nil
+    local new_job = finders.new_job
+    finders.new_job = function(make_command, ...)
+      command_for = make_command
+      return new_job(make_command, ...)
+    end
+    local function search(text)
+      command_for = nil
+      feed("<Space>fG")
+      assert(command_for, "no search started")
+      require("telescope.actions").close(vim.api.nvim_get_current_buf())
+      return command_for(text)
+    end
+    local first = search("needle")
+    check("the text is searched for", first[#first], "needle")
+    check("hidden files are searched", vim.tbl_contains(first, "--hidden"), true)
+    for _ = 1, 2 do
+      check("a later search", search("needle"), first)
+    end
 LUA
 }
 

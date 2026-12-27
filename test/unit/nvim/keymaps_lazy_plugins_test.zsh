@@ -28,7 +28,7 @@ export HOME="$sandbox/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
 export XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
 export CI=true
-unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON
+unset NVIM NVIM_APPNAME VIMRUNTIME TMUX KITTY_LISTEN_ON MACHINE_TYPE HOSTNAME
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/nvim" "$XDG_STATE_HOME/nvim/lazy" "$XDG_CACHE_HOME"
 ln -s "$DOTFILES_DIR/src/neovim" "$XDG_CONFIG_HOME/nvim"
 ln -s "$plugin_data/lazy" "$XDG_DATA_HOME/nvim/lazy"
@@ -226,26 +226,37 @@ LUA
 
 test_every_command_a_mapping_runs_exists() {
   : >"$sandbox/files/any.txt"
-  run_case <<'LUA'
-    vim.cmd("edit any.txt") -- loads the plugins that wait for a file
-    -- bufferline adds its commands a moment later
-    eventually(function() return vim.fn.exists(":BufferLineCycleNext") == 2 end)
-    local missing, seen = {}, 0
-    for _, mode in ipairs({ "n", "x" }) do
-      for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
-        local command = (map.rhs or ""):match("^<[Cc]md>(%u%w*)")
-          or (map.rhs or ""):match("^:(%u%w*)")
-        if command then
-          seen = seen + 1
-          if vim.fn.exists(":" .. command) ~= 2 then
-            table.insert(missing, map.lhs .. " " .. command)
+  local machine
+  # On a work machine some plugins are turned off.
+  for machine in personal acme; do
+    MACHINE_TYPE="$machine" run_case <<'LUA' || { echo "on the machine type $machine"; return 1 }
+      check("company", vim.g.work_profile or "personal", vim.env.MACHINE_TYPE)
+      vim.cmd("edit any.txt") -- loads the plugins that wait for a file
+      -- bufferline adds its commands a moment later
+      eventually(function() return vim.fn.exists(":BufferLineCycleNext") == 2 end)
+      local missing, ai_keys, seen = {}, 0, 0
+      for _, mode in ipairs({ "n", "x" }) do
+        for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
+          local command = (map.rhs or ""):match("^<[Cc]md>(%u%w*)")
+            or (map.rhs or ""):match("^:(%u%w*)")
+          if command then
+            seen = seen + 1
+            if vim.fn.exists(":" .. command) ~= 2 then
+              table.insert(missing, map.lhs .. " " .. command)
+            end
+          end
+          if vim.startswith(map.lhs, " a") then
+            ai_keys = ai_keys + 1
           end
         end
       end
-    end
-    check("mappings that run a command were found", seen > 10, true)
-    check("mappings to commands that do not exist", missing, {})
+      check("mappings that run a command were found", seen > 10, true)
+      check("mappings to commands that do not exist", missing, {})
+      -- Some of them call a function, so the check above does not see them.
+      local codecompanion = require("lazy.core.config").plugins["codecompanion.nvim"] ~= nil
+      check("AI keys exist where CodeCompanion does", ai_keys > 0, codecompanion)
 LUA
+  done
 }
 
 test_no_key_is_defined_twice() {

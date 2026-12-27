@@ -29,6 +29,8 @@
 
 ## AI (`<leader>a`)
 
+Not mapped on a work machine, where CodeCompanion does not load.
+
 | Key  | Action                   |
 | ---- | ------------------------ |
 | `ac` | Chat                     |

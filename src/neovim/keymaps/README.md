@@ -42,7 +42,7 @@ Mappings also live next to the feature they need:
 | Test in `test/unit/nvim/`       | Checks                                                |
 | ------------------------------- | ----------------------------------------------------- |
 | `keymaps_behavior_test.zsh`     | What happens when the keys are typed                  |
-| `keymaps_lazy_plugins_test.zsh` | Plugins not loaded yet, and keys that are set twice   |
+| `keymaps_lazy_plugins_test.zsh` | Plugins not loaded or turned off, and keys set twice  |
 | `keymaps_doc_test.zsh`          | The keys in these two documents against the live ones |
 | `plugin_spec_behavior_test.zsh` | Keys from `../plugins.lua`, including the debug keys  |
 

@@ -30,12 +30,12 @@ local function get_snacks()
   return nil
 end
 
--- Telescope helper
+-- Telescope helper. Telescope writes into the options it gets, so each call has its own copy.
 local function telescope_builtin(picker, opts_override)
   return function()
     local ok, builtin = pcall(require, "telescope.builtin")
     if ok and builtin[picker] then
-      builtin[picker](opts_override)
+      builtin[picker](vim.deepcopy(opts_override))
     else
       vim.notify("Telescope not available", vim.log.levels.WARN)
     end
@@ -45,87 +45,90 @@ end
 -- ============================================================================
 -- AI (<leader>a) - CodeCompanion
 -- ============================================================================
-local ok, ai_config = pcall(require, "plugins.ai")
-if not ok then
-  ai_config = {}
-end
-
--- Chat and interaction
-map("n", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat" })
-map("x", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat with selection" })
-map("n", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
-map("x", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
-map("n", "<leader>ai", "<cmd>CodeCompanion<cr>", { desc = "AI Inline" })
-map("x", "<leader>ai", ":CodeCompanion<cr>", { silent = true, desc = "AI Inline with selection" })
-
--- Quick code actions. ":" puts the selection's range in front of the command.
-local function selection_action(lhs, command, desc)
-  map("x", lhs, ":" .. command .. "<cr>", { silent = true, desc = desc })
-end
-
--- Prompts that ship with CodeCompanion
-selection_action("<leader>ae", "CodeCompanion /explain", "AI Explain")
-selection_action("<leader>af", "CodeCompanion /fix", "AI Fix")
-
--- A chat that is sent with the selection attached. The words add, changes, toggle and
--- refreshcache are subcommands wherever they stand, so a prompt cannot contain them.
-selection_action(
-  "<leader>ar",
-  "CodeCompanionChat Review this code for bugs, unclear naming and missed edge cases.",
-  "AI Review"
-)
-selection_action(
-  "<leader>ao",
-  "CodeCompanionChat Optimize this code and explain what each optimization gains.",
-  "AI Optimize"
-)
-selection_action(
-  "<leader>at",
-  "CodeCompanionChat Write unit tests for this code, including its edge cases.",
-  "AI Tests"
-)
-selection_action(
-  "<leader>am",
-  "CodeCompanionChat Write comments for this code that explain why it is the way it is.",
-  "AI Comments"
-)
-
--- Chat management
-map("n", "<leader>an", "<cmd>CodeCompanionChat<cr>", { desc = "AI New Chat" })
-map("n", "<leader>al", "<cmd>CodeCompanionChat Toggle<cr>", { desc = "AI Toggle Chat" })
-map("n", "<leader>as", function()
-  local loaded, codecompanion = pcall(require, "codecompanion")
-  local chat = loaded and codecompanion.last_chat()
-  if chat then
-    chat:stop()
+-- plugins.lua loads CodeCompanion only on a personal machine
+if (vim.g.work_profile or "personal") == "personal" then
+  local ok, ai_config = pcall(require, "plugins.ai")
+  if not ok then
+    ai_config = {}
   end
-end, { desc = "AI Stop" })
 
--- Model switching
-map("n", "<leader>a1", function()
-  ai_config.use_small_model()
-end, { desc = "AI Small Model" })
-map("n", "<leader>a2", function()
-  ai_config.use_medium_model()
-end, { desc = "AI Medium Model" })
-map("n", "<leader>a3", function()
-  ai_config.use_large_model()
-end, { desc = "AI Large Model" })
-map("n", "<leader>a?", function()
-  ai_config.list_models()
-end, { desc = "AI List Models" })
+  -- Chat and interaction
+  map("n", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat" })
+  map("x", "<leader>ac", "<cmd>CodeCompanionChat<cr>", { desc = "AI Chat with selection" })
+  map("n", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
+  map("x", "<leader>aa", "<cmd>CodeCompanionActions<cr>", { desc = "AI Actions" })
+  map("n", "<leader>ai", "<cmd>CodeCompanion<cr>", { desc = "AI Inline" })
+  map("x", "<leader>ai", ":CodeCompanion<cr>", { silent = true, desc = "AI Inline with selection" })
 
--- macOS: MLX/Ollama switching
-if vim.fn.has("mac") == 1 then
-  map("n", "<leader>aM", function()
-    ai_config.use_mlx()
-  end, { desc = "AI Use MLX" })
-  map("n", "<leader>aO", function()
-    ai_config.use_ollama()
-  end, { desc = "AI Use Ollama" })
-  map("n", "<leader>aX", function()
-    ai_config.start_mlx_server()
-  end, { desc = "AI Start MLX" })
+  -- Quick code actions. ":" puts the selection's range in front of the command.
+  local function selection_action(lhs, command, desc)
+    map("x", lhs, ":" .. command .. "<cr>", { silent = true, desc = desc })
+  end
+
+  -- Prompts that ship with CodeCompanion
+  selection_action("<leader>ae", "CodeCompanion /explain", "AI Explain")
+  selection_action("<leader>af", "CodeCompanion /fix", "AI Fix")
+
+  -- A chat that is sent with the selection attached. The words add, changes, toggle and
+  -- refreshcache are subcommands wherever they stand, so a prompt cannot contain them.
+  selection_action(
+    "<leader>ar",
+    "CodeCompanionChat Review this code for bugs, unclear naming and missed edge cases.",
+    "AI Review"
+  )
+  selection_action(
+    "<leader>ao",
+    "CodeCompanionChat Optimize this code and explain what each optimization gains.",
+    "AI Optimize"
+  )
+  selection_action(
+    "<leader>at",
+    "CodeCompanionChat Write unit tests for this code, including its edge cases.",
+    "AI Tests"
+  )
+  selection_action(
+    "<leader>am",
+    "CodeCompanionChat Write comments for this code that explain why it is the way it is.",
+    "AI Comments"
+  )
+
+  -- Chat management
+  map("n", "<leader>an", "<cmd>CodeCompanionChat<cr>", { desc = "AI New Chat" })
+  map("n", "<leader>al", "<cmd>CodeCompanionChat Toggle<cr>", { desc = "AI Toggle Chat" })
+  map("n", "<leader>as", function()
+    local loaded, codecompanion = pcall(require, "codecompanion")
+    local chat = loaded and codecompanion.last_chat()
+    if chat then
+      chat:stop()
+    end
+  end, { desc = "AI Stop" })
+
+  -- Model switching
+  map("n", "<leader>a1", function()
+    ai_config.use_small_model()
+  end, { desc = "AI Small Model" })
+  map("n", "<leader>a2", function()
+    ai_config.use_medium_model()
+  end, { desc = "AI Medium Model" })
+  map("n", "<leader>a3", function()
+    ai_config.use_large_model()
+  end, { desc = "AI Large Model" })
+  map("n", "<leader>a?", function()
+    ai_config.list_models()
+  end, { desc = "AI List Models" })
+
+  -- macOS: MLX/Ollama switching
+  if vim.fn.has("mac") == 1 then
+    map("n", "<leader>aM", function()
+      ai_config.use_mlx()
+    end, { desc = "AI Use MLX" })
+    map("n", "<leader>aO", function()
+      ai_config.use_ollama()
+    end, { desc = "AI Use Ollama" })
+    map("n", "<leader>aX", function()
+      ai_config.start_mlx_server()
+    end, { desc = "AI Start MLX" })
+  end
 end
 
 -- ============================================================================
