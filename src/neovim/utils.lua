@@ -89,6 +89,101 @@ function M.get_visual_selection()
   return vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = last_mode })
 end
 
+-- The bytes of a file, or nil when it cannot be read
+local function read_file(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local content = file:read("*a")
+  file:close()
+  return content
+end
+
+-- Call this when another program starts to rewrite the file of a saved buffer. It keeps Neovim
+-- from loading the file again until that is done: the program may write it in several steps, and
+-- each reload would show half of the work and be an undo step of its own.
+--
+-- Returns a function to call when the program has ended. That one loads the file as one undoable
+-- change, which keeps marks and the view of every window. If the buffer was edited or saved in
+-- the meantime, it keeps the text of the buffer. It returns false if the file then has other text.
+function M.hold_reloads(bufnr)
+  local api = vim.api
+  local path = api.nvim_buf_get_name(bufnr)
+  local group = api.nvim_create_augroup("HoldReloads" .. bufnr, { clear = true })
+  local autoread = vim.bo[bufnr].autoread -- nil when the buffer follows the global option
+  local saved_content = read_file(path)
+  local saved_since = false
+  local done = false
+  local held_back = false
+
+  api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      saved_content = read_file(path)
+      saved_since = true
+    end,
+  })
+
+  -- Without 'autoread', the file watcher of Neovim 0.13 stops, and :checktime asks this event.
+  vim.bo[bufnr].autoread = false
+  api.nvim_create_autocmd("FileChangedShell", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      vim.v.fcs_choice = done and "reload" or ""
+      held_back = not done
+    end,
+  })
+
+  local function show_file()
+    if not api.nvim_buf_is_loaded(bufnr) then
+      return true
+    end
+    local content = read_file(path)
+    if vim.bo[bufnr].modified or saved_since then
+      if content == saved_content then
+        return true
+      end
+      vim.bo[bufnr].modified = true -- or 'autoread' would replace the text after all
+      return false
+    end
+
+    local views = {}
+    for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+      views[win] = api.nvim_win_call(win, vim.fn.winsaveview)
+    end
+    -- :checktime does not report a change again that was held back. Without a file, :edit!
+    -- would empty the buffer.
+    local edit = held_back and content ~= nil
+    api.nvim_buf_call(bufnr, function()
+      vim.cmd(edit and "silent edit!" or "silent! checktime " .. bufnr)
+    end)
+    for win, view in pairs(views) do
+      if api.nvim_win_is_valid(win) then
+        api.nvim_win_call(win, function()
+          vim.fn.winrestview(view)
+        end)
+      end
+    end
+    return true
+  end
+
+  return function()
+    done = true
+    local ok, result = pcall(show_file)
+    api.nvim_del_augroup_by_id(group)
+    if api.nvim_buf_is_valid(bufnr) then
+      vim.bo[bufnr].autoread = autoread
+    end
+    if not ok then
+      error(result, 0)
+    end
+    return result
+  end
+end
+
 -- Require several modules; one that fails does not stop the rest
 -- Returns the loaded modules by name, and a list of "name: error" strings
 function M.batch_require(module_names)

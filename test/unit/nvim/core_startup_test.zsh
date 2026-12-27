@@ -398,12 +398,16 @@ LUA
 test_secret_files_leave_no_undo_history() {
   nvim_sandbox_config <<'LUA'
 vim.fn.mkdir(".ssh", "p")
-local function undo_file_after_writing(name)
-  vim.cmd.edit(name)
+-- write_first is the command that writes the file for the first time.
+local function undo_file_after_writing(name, write_first)
+  if not write_first then
+    vim.cmd.edit(name)
+  end
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "old key" })
-  vim.cmd("silent write")
+  vim.cmd("silent " .. (write_first or "write"))
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "new key" })
   vim.cmd("silent write")
+  assert(vim.fn.expand("%") == name, "the buffer is " .. vim.fn.expand("%"))
   return vim.fn.filereadable(vim.fn.undofile(vim.fn.expand("%:p"))) == 1
 end
 vim.fn.writefile({ "already there" }, ".env.zsh")
@@ -411,6 +415,13 @@ for _, name in ipairs({ ".env", ".env.zsh", "api.env", ".ssh/config", "server.pe
   assert(not undo_file_after_writing(name), name .. " has an undo file")
 end
 assert(undo_file_after_writing("notes.txt"), "an ordinary file has no undo file")
+
+-- A buffer can also become a secret file when it is written.
+assert(not undo_file_after_writing(".env.local", "saveas .env.local"), "undo file after :saveas")
+vim.cmd("enew")
+assert(not undo_file_after_writing("new.pem", "write new.pem"), "undo file of an unnamed buffer")
+vim.cmd("enew")
+assert(undo_file_after_writing("new.txt", "write new.txt"), "an ordinary file has no undo file")
 LUA
 }
 

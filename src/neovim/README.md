@@ -140,14 +140,17 @@ Silent, robust formatting integrated with the repo-wide `fixy` formatter:
 
 ```vim
 :Fixy          " Format current file
+:Format        " The same, with a message when it starts and when it ends
 :FixyAuto      " Toggle auto-format
 :FixyStatus    " Show status
 :FixyDebug     " Toggle debug mode
 ```
 
-- `:Fixy` works on the file on disk, so it saves the buffer first.
+- Both work on the file on disk, so they save the buffer first.
 - `u` undoes a format in one step, and the next `u` the edit before it.
-- A buffer that is edited while the formatter runs is left alone, with a warning.
+- A buffer that is edited or saved while the formatter runs is left alone, with a warning.
+- `:Fixy` stops after five seconds. `:Format` has no limit, and can run one step of `fixy` alone:
+  `:Format trailing`, `tabs`, `quotes` or `formatters`.
 
 ## Customization
 

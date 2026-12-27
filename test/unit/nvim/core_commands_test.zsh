@@ -10,30 +10,35 @@ trap nvim_sandbox_cleanup EXIT
 
 describe "Neovim commands"
 
-# A formatter that takes as long as the test wants: it creates $FAKE.started, waits for
-# $FAKE.go, then appends a line to the file and exits with the status in $FAKE.status.
-cat >"$NVIM_SANDBOX/dotfiles/src/scripts/fixy" <<'SH'
-#!/bin/sh
+# A formatter that takes as long as the test wants: it reads the file, adds a line to
+# $FAKE.started, waits for $FAKE.go, then writes the text with one more line and exits with the
+# status in $FAKE.status. If there is a $FAKE.halfway, it also writes the file before it waits.
+# If there is a $FAKE.idle, it finds nothing to change.
+stand_in "$NVIM_SANDBOX/dotfiles/src/scripts/fixy" <<'SH'
 fake="$NVIM_SANDBOX/fake"
-echo "$@" >"$fake.started"
+for file in "$@"; do :; done
+text="$(cat "$file")"
+[ ! -e "$fake.halfway" ] || echo "half formatted" >>"$file"
+echo "$@" >>"$fake.started"
 i=0
 while [ ! -e "$fake.go" ] && [ "$i" -lt 500 ]; do
   sleep 0.02
   i=$((i + 1))
 done
-for file in "$@"; do :; done
-echo "formatted" >>"$file"
+[ -e "$fake.idle" ] || printf '%s\n' "$text" "formatted" >"$file"
 echo "formatter complaint" >&2
 exit "$(cat "$fake.status" 2>/dev/null || echo 0)"
 SH
-chmod +x "$NVIM_SANDBOX/dotfiles/src/scripts/fixy"
 
 # Lua shared by the :Format tests.
 cat >"$NVIM_SANDBOX/format.lua" <<'LUA'
 local M = { fake = vim.env.NVIM_SANDBOX .. "/fake", messages = {} }
-for _, suffix in ipairs({ ".started", ".go", ".status" }) do
-  vim.fn.delete(M.fake .. suffix)
+function M.reset()
+  for _, suffix in ipairs({ ".started", ".go", ".status", ".halfway", ".idle" }) do
+    vim.fn.delete(M.fake .. suffix)
+  end
 end
+M.reset()
 vim.notify = function(msg)
   table.insert(M.messages, msg)
 end
@@ -42,6 +47,9 @@ function M.said(text)
 end
 function M.started()
   return vim.uv.fs_stat(M.fake .. ".started") ~= nil
+end
+function M.runs()
+  return #vim.fn.readfile(M.fake .. ".started")
 end
 function M.lines(buf)
   return table.concat(vim.api.nvim_buf_get_lines(buf or 0, 0, -1, false), "|")
@@ -80,7 +88,36 @@ t.finish()
 t.equal(t.lines(), "ONE|two|three|formatted")
 t.equal(vim.bo.modified, false)
 t.equal(vim.api.nvim_win_get_cursor(0)[1], 3)
-assert(t.said("completed"), vim.inspect(t.messages))
+t.equal(table.concat(t.messages, "; "), "Format: running…; Format: completed successfully")
+LUA
+}
+
+test_format_is_one_undo_step() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+for _, halfway in ipairs({ false, true }) do
+  t.reset()
+  t.open(halfway and "steps.txt" or "a.txt", { "one", "two" })
+  vim.api.nvim_buf_set_lines(0, 0, 1, false, { "ONE" })
+  if halfway then
+    vim.fn.writefile({}, t.fake .. ".halfway")
+  end
+  t.start()
+  if halfway then
+    -- Neovim 0.13 watches the file, and autocmds.lua runs :checktime when the cursor rests.
+    vim.wait(300, function()
+      return t.lines() ~= "ONE|two"
+    end, 10)
+    vim.cmd("checktime")
+    t.equal(t.lines(), "ONE|two")
+  end
+  t.finish()
+  t.equal(t.lines(), "ONE|two|formatted")
+  vim.cmd("silent undo")
+  t.equal(t.lines(), "ONE|two")
+  vim.cmd("silent undo")
+  t.equal(t.lines(), "one|two")
+end
 LUA
 }
 
@@ -94,6 +131,139 @@ t.finish()
 t.equal(t.lines(), "one|typed meanwhile")
 t.equal(vim.bo.modified, true)
 assert(t.said("not reloaded"), vim.inspect(t.messages))
+LUA
+}
+
+test_format_keeps_marks_windows_and_autoread() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+local lines = {}
+for i = 1, 200 do
+  lines[i] = "line " .. i
+end
+t.open("a.txt", lines)
+vim.bo.autoread = false
+vim.api.nvim_buf_set_mark(0, "m", 42, 1, {})
+vim.cmd("split")
+vim.api.nvim_win_set_cursor(0, { 150, 1 })
+local other = vim.api.nvim_get_current_win()
+vim.cmd("wincmd p")
+vim.api.nvim_win_set_cursor(0, { 60, 1 })
+vim.cmd("normal! $") -- j and k then stay at the end of the line
+t.start()
+t.finish()
+t.equal(vim.fn.getline("$"), "formatted")
+t.equal(vim.fn.line("."), 60)
+t.equal(vim.fn.winsaveview().curswant, vim.v.maxcol)
+t.equal(vim.fn.line(".", other), 150)
+t.equal(vim.api.nvim_buf_get_mark(0, "m")[1], 42)
+t.equal(vim.bo.autoread, false)
+LUA
+}
+
+test_format_can_run_again_after_a_reload_that_failed() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+t.open("a.txt", { "one" })
+vim.fn.writefile({}, t.fake .. ".halfway")
+local broken = vim.api.nvim_create_autocmd("BufReadPost", {
+  callback = function()
+    error("broken on purpose")
+  end,
+})
+t.start()
+vim.cmd("checktime")
+t.finish()
+assert(t.said("broken on purpose"), vim.inspect(t.messages))
+assert(not t.said("completed"), vim.inspect(t.messages))
+
+vim.api.nvim_del_autocmd(broken)
+vim.cmd("silent edit!") -- else Neovim refuses to write the half loaded file
+t.reset()
+t.start()
+t.finish()
+t.equal(t.messages[#t.messages], "Format: completed successfully")
+LUA
+}
+
+test_format_keeps_text_saved_while_it_runs() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+t.open("a.txt", { "one" })
+t.start()
+vim.api.nvim_buf_set_lines(0, 1, 1, false, { "saved meanwhile" })
+vim.cmd("silent write")
+t.finish()
+assert(t.said("not reloaded"), vim.inspect(t.messages))
+vim.cmd("checktime") -- must not bring the text of the formatter in either
+t.equal(t.lines(), "one|saved meanwhile")
+
+-- Without a change by the formatter there is nothing to warn about.
+t.open("b.txt", { "one" })
+t.reset()
+vim.fn.writefile({}, t.fake .. ".idle")
+t.start()
+vim.api.nvim_buf_set_lines(0, 1, 1, false, { "saved meanwhile" })
+vim.cmd("silent write")
+t.finish()
+t.equal(t.messages[#t.messages], "Format: completed successfully")
+t.equal(vim.bo.modified, false)
+LUA
+}
+
+test_format_runs_once_at_a_time() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+require("fixy").enable_auto() -- formats after every write, and :Format writes the file
+t.open("a.txt", { "one" })
+t.start()
+vim.cmd("Format")
+assert(t.said("already running"), vim.inspect(t.messages))
+t.finish()
+vim.wait(300, function()
+  return t.runs() > 1
+end, 10)
+t.equal(t.runs(), 1)
+t.equal(t.lines(), "one|formatted")
+
+t.reset()
+t.start()
+t.finish()
+t.equal(t.lines(), "one|formatted|formatted")
+LUA
+}
+
+test_format_reports_a_missing_formatter() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+t.open("a.txt", { "one" })
+local dotfiles = vim.g.dotfiles
+vim.g.dotfiles = "/nonexistent"
+vim.cmd("Format")
+assert(t.said("Format failed"), vim.inspect(t.messages))
+vim.g.dotfiles = dotfiles
+t.start()
+t.finish()
+t.equal(t.lines(), "one|formatted")
+t.equal(vim.bo.autoread, nil)
+LUA
+}
+
+test_format_survives_a_closed_buffer() {
+  nvim_sandbox_config <<'LUA'
+local t = dofile(vim.env.NVIM_SANDBOX .. "/format.lua")
+for _, command in ipairs({ "bdelete", "bwipeout" }) do
+  t.reset()
+  local buf = t.open(command .. ".txt", { "one" })
+  t.start()
+  vim.cmd("enew")
+  vim.cmd[command](buf)
+  t.finish()
+  t.equal(t.messages[#t.messages], "Format: completed successfully")
+  vim.cmd.edit(command .. ".txt")
+  t.equal(t.lines(), "one|formatted")
+  t.equal(vim.b._fixy_formatting, nil)
+end
 LUA
 }
 
@@ -123,6 +293,9 @@ vim.wait(300, t.started, 10)
 t.equal(t.started(), false)
 t.equal(t.lines(), "one|unsaved")
 assert(t.said("E45"), vim.inspect(t.messages))
+vim.bo.readonly = false
+t.start()
+t.finish()
 LUA
 }
 

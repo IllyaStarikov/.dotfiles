@@ -18,7 +18,8 @@ opt.undodir = undo_dir
 
 -- An undo file keeps every earlier version of the text, so a key that has been replaced would
 -- stay readable in it. Files that usually hold secrets get undo for the session only.
-vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile" }, {
+-- BufWritePre is for a buffer that gets such a name later, from :saveas or its first :write.
+vim.api.nvim_create_autocmd({ "BufReadPre", "BufNewFile", "BufWritePre" }, {
   group = vim.api.nvim_create_augroup("no_undo_file_for_secrets", { clear = true }),
   pattern = {
     ".env",

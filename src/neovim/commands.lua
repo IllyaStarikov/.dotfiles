@@ -278,33 +278,25 @@ end, { desc = "Change to project root directory" })
 -- MANUAL FORMATTING
 -- =============================================================================
 
--- Read a buffer's file again, keeping the view of every window that shows it.
-local function reload_buffer(bufnr)
-  local views = {}
-  for _, win in ipairs(fn.win_findbuf(bufnr)) do
-    views[win] = api.nvim_win_call(win, fn.winsaveview)
-  end
-  api.nvim_buf_call(bufnr, function()
-    vim.cmd("silent edit!")
-  end)
-  for win, view in pairs(views) do
-    api.nvim_win_call(win, function()
-      fn.winrestview(view)
-    end)
-  end
-end
-
 -- Unified format command using external script. The formatter runs asynchronously, so by the
--- time it finishes the user may have typed more or moved to another buffer: only the buffer
--- that was formatted is reloaded, and only if that loses nothing.
+-- time it finishes the user may have typed or saved more, or moved to another buffer: only the
+-- buffer that was formatted is reloaded, and only if that loses nothing.
 api.nvim_create_user_command("Format", function(opts)
   local bufnr = api.nvim_get_current_buf()
   if vim.bo[bufnr].buftype ~= "" or api.nvim_buf_get_name(bufnr) == "" then
     vim.notify("Format: this buffer has no file to format", vim.log.levels.WARN)
     return
   end
+  -- fixy.lua uses the same flag for its own formats, and autocmds.lua says nothing about a
+  -- reload while it is set. Set it before the write, which starts a format when :FixyAuto is on.
+  if vim.b[bufnr]._fixy_formatting then
+    vim.notify("Format: already running on this buffer", vim.log.levels.WARN)
+    return
+  end
+  vim.b[bufnr]._fixy_formatting = true
   local written, write_error = pcall(vim.cmd, "write")
   if not written then
+    vim.b[bufnr]._fixy_formatting = nil
     vim.notify("Format: not run, " .. tostring(write_error), vim.log.levels.ERROR)
     return
   end
@@ -335,28 +327,37 @@ api.nvim_create_user_command("Format", function(opts)
   end
   table.insert(cmd, current_file)
 
+  local show_file = require("utils").hold_reloads(bufnr)
+  local function finish(failure)
+    local shown, up_to_date = pcall(show_file) -- a failed run may have changed the file as well
+    if api.nvim_buf_is_valid(bufnr) then
+      vim.b[bufnr]._fixy_formatting = nil
+    end
+    if not shown then
+      failure = failure or up_to_date
+    elseif not up_to_date then
+      vim.notify("Format: buffer changed while formatting, not reloaded", vim.log.levels.WARN)
+    end
+    if failure then
+      vim.notify("Format failed: " .. failure, vim.log.levels.ERROR)
+    elseif up_to_date then
+      vim.notify("Format: completed successfully", vim.log.levels.INFO)
+    end
+  end
+
   vim.notify("Format: running…", vim.log.levels.INFO)
-  vim.system(cmd, { text = true }, function(result)
+  local started, start_error = pcall(vim.system, cmd, { text = true }, function(result)
     vim.schedule(function()
-      local loaded = api.nvim_buf_is_loaded(bufnr)
-      if result.code ~= 0 then
-        if loaded then
-          vim.cmd("checktime " .. bufnr) -- it may have rewritten the file before it failed
-        end
-        local msg = (result.stderr ~= "" and result.stderr)
-          or result.stdout
-          or "exit code " .. result.code
-        vim.notify("Format failed: " .. msg, vim.log.levels.ERROR)
-      elseif loaded and vim.bo[bufnr].modified then
-        vim.notify("Format: buffer changed while formatting, not reloaded", vim.log.levels.WARN)
-      else
-        if loaded then
-          reload_buffer(bufnr)
-        end
-        vim.notify("Format: completed successfully", vim.log.levels.INFO)
+      local output = result.stderr ~= "" and result.stderr or result.stdout
+      if output == "" then
+        output = "exit code " .. result.code
       end
+      finish(result.code ~= 0 and output or nil)
     end)
   end)
+  if not started then
+    finish(start_error)
+  end
 end, {
   nargs = "?",
   desc = "Format buffer with external script: trailing, tabs, quotes, formatters, all (default: all)",

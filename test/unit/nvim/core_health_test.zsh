@@ -18,14 +18,17 @@ print 'vim.g.colors_name = "tokyonight_moon"' \
 print '#!/bin/sh' >"$NVIM_SANDBOX/dotfiles/src/scripts/fixy"
 chmod +x "$NVIM_SANDBOX/dotfiles/src/scripts/fixy"
 
+# The only tool that the health check starts. The others just have to be on the PATH.
+stand_in "$NVIM_SANDBOX/DevToolsSecurity" <<<'echo "Developer mode is currently $DEVELOPER_MODE."'
+
 # report(options) runs the health check and returns its text. options.without lists tools that
 # are not installed; options.developer_mode is what macOS says about it, nil on other systems.
 cat >"$NVIM_SANDBOX/health.lua" <<'LUA'
 return function(options)
   local bin = vim.fn.tempname()
   vim.fn.mkdir(bin, "p")
-  local function tool(name, body)
-    vim.fn.writefile({ "#!/bin/sh", body or "exit 0" }, bin .. "/" .. name)
+  local function tool(name)
+    vim.fn.writefile({ "#!/bin/sh" }, bin .. "/" .. name)
     vim.fn.setfperm(bin .. "/" .. name, "rwxr-xr-x")
   end
   for _, name in ipairs({ "git", "rg", "fd", "make", "tree-sitter", "cc" }) do
@@ -34,8 +37,9 @@ return function(options)
     end
   end
   if options.developer_mode then
-    local answer = "Developer mode is currently " .. options.developer_mode .. "."
-    tool("DevToolsSecurity", "echo '" .. answer .. "'")
+    vim.env.DEVELOPER_MODE = options.developer_mode
+    local name = "/DevToolsSecurity"
+    assert(vim.uv.fs_symlink(vim.env.NVIM_SANDBOX .. name, bin .. name))
   end
   local has = vim.fn.has
   vim.fn.has = function(feature)
