@@ -111,7 +111,8 @@ with one list for each group of Homebrew packages and one for each Linux package
 it also installs Starship, lazygit, Alacritty, WezTerm, Rust and the tree-sitter CLI, and a current
 Neovim if the packaged one is too old. Fonts are installed on macOS only.
 
-`--core` installs less:
+`--core` skips the language tools, Neovim plugins, macOS settings and git hooks, and installs fewer
+packages:
 
 - macOS: `git`, `git-delta`, `neovim`, `tmux`, `starship`, `ripgrep` and `fd`
 - Linux: the same as a full install, without Alacritty, WezTerm and Rust
@@ -120,8 +121,8 @@ Neovim if the packaged one is too old. Fonts are installed on macOS only.
 
 `install.sh` asks `.dotfiles.private/bin/check-machine` which kind of machine this is. On a work
 machine it limits how long Homebrew may take to update and to install each package, and uses PyPy
-instead of compiling Python. Homebrew is still used there unless you add `--skip-brew`. Work configs come from
-`.dotfiles.private/bin/setup`, which you run yourself afterwards.
+instead of compiling Python. Homebrew is still used there unless you add `--skip-brew`. Work configs
+come from `.dotfiles.private/bin/setup`, which you run yourself afterwards.
 
 ## Safety Features
 
