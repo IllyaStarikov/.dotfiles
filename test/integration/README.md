@@ -20,8 +20,8 @@ theme switch across all programs, key bindings from several files.
   `symlinks.sh` changes nothing, and git finds its settings through the links
 - `setup_workflow_test.zsh` - Whole runs of `install.sh` for a new machine, and what a second run
   changes
-- `theme_cleanup_test.zsh` - A theme test that is stopped halfway leaves no tmux server and no
-  files behind
+- `theme_cleanup_test.zsh` - A test of the themes or of tmux that is stopped halfway leaves no
+  tmux server and no files behind
 - `theme_picker_test.zsh` - The theme picker in a private tmux server
 - `theme_switching_test.zsh` - What a switch writes for each program, and that a running tmux
   server follows
