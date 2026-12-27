@@ -145,7 +145,7 @@ a job that does, `REQUIRE_NVIM_PLUGINS=1` makes `nvim_plugins_synced` and
 `nvim_embed_setup` fail the file when they are missing, and `missing_plugin` the test.
 
 A helper that no test calls is dead code: `unit/framework/helpers_test.zsh` fails for it.
-Calls in a file that defines a function of the same name do not count.
+It also fails for a test file that defines a function of the same name.
 
 ### Replacing Commands
 

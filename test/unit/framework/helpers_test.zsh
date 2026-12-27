@@ -599,25 +599,19 @@ fi
 
 describe "Every helper is used"
 
-# Usage: is_called <function of test_helpers.zsh> <file>...
-# A call does not reach that function in a file which defines one of the same name.
-is_called() {
-  local name="$1"
-  local -a files=(${(f)"$(grep -LE "^[[:space:]]*$name\(\)" "${@:2}")"})
-  (( ${#files} )) \
-    && grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "${files[@]}"
-}
-
 # The other test files and helpers, without comments. This file calls each helper to test it.
 callers=("$TEST_DIR"/**/*.zsh(N.))
 callers=("${(@)callers:#*/(test_helpers|helpers_test).zsh}")
-mkdir "$WORK/callers"
-awk -v directory="$WORK/callers" 'FNR == 1 { close(file); file = directory "/" ++files }
-  !/^[[:space:]]*#/ { print >file }' "${callers[@]}"
-unused=()
+sed '/^[[:space:]]*#/d' "${callers[@]}" >"$WORK/callers"
+unused=() replaced=()
 for name in ${(ok)functions[(I)[a-z]*]}; do
   [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
-  is_called "$name" "$WORK"/callers/*(N) || unused+=("$name")
+  grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "$WORK/callers" \
+    || unused+=("$name")
+  # A copy in a test file runs instead of the helper, and the check above counts its calls.
+  for file in ${(f)"$(grep -lE "^[[:space:]]*(function )?$name *\(\)" "${callers[@]}")"}; do
+    replaced+=("$name in ${file#$TEST_DIR/}")
+  done
 done
 test_case "test_helpers.zsh has no function that no test calls"
 if (( ${#unused} )); then
@@ -627,29 +621,10 @@ else
   pass
 fi
 
-# A copy in a test file runs instead of the helper, and the check above counts its calls.
-replaced=()
-for name in ${(ok)functions[(I)[a-z]*]}; do
-  [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
-  for file in ${(f)"$(grep -lE "^(function )?$name *\(\)" "${callers[@]}")"}; do
-    replaced+=("$name in ${file#$TEST_DIR/}")
-  done
-done
 test_case "no test defines a function of test_helpers.zsh again"
 if (( ${#replaced} )); then
   (( BROKEN += 1 ))
   fail "use the helper: ${(j:, :)replaced}"
-else
-  pass
-fi
-
-print 'before="$(snapshot_dir "$HOME")"' >"$WORK/caller"
-{ print -l 'snapshot_dir() {' '  true' '}'; cat "$WORK/caller" } >"$WORK/own_copy"
-test_case "a file with its own copy of a helper is no caller of the shared one"
-if is_called snapshot_dir "$WORK/own_copy" \
-  || ! is_called snapshot_dir "$WORK/own_copy" "$WORK/caller"; then
-  (( BROKEN += 1 ))
-  fail "is_called is wrong about one of them"
 else
   pass
 fi
