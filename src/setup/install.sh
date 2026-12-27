@@ -27,8 +27,9 @@
 #   --help        - Display this help message
 #
 # PLATFORMS:
-#   macOS: Intel and Apple Silicon
-#   Linux: Ubuntu, Debian, Fedora, Arch
+#   macOS: Apple Silicon. Intel is not tested, and Homebrew makes no new binary packages for it
+#   Linux: apt (Ubuntu, Debian), dnf (Fedora) or pacman (Arch). Without one of these only
+#          --symlinks works
 #
 # EXAMPLES:
 #   ./install.sh                  # Full interactive setup
