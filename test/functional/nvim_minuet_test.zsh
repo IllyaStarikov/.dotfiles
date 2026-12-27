@@ -50,6 +50,19 @@ child.lua([[
   vim.uv.now = function()
     return now() + _G.skipped_ms
   end
+  -- How many times the config has asked whether the server is up and got its answer.
+  _G.probes = 0
+  local system = vim.system
+  vim.system = function(cmd, opts, on_exit)
+    return system(cmd, opts, function(result)
+      on_exit(result)
+      if vim.endswith(cmd[#cmd], "/api/version") then
+        vim.schedule(function()
+          _G.probes = _G.probes + 1
+        end)
+      end
+    end)
+  end
   -- How often the config has said that the server is down.
   function _G.notices()
     return #vim.tbl_filter(function(message)
@@ -63,6 +76,8 @@ child.lua([[
 
   require("plugins.minuet").setup()
 ]])
+-- The first start of a program can take seconds, and nothing is sent before the answer.
+child.wait_for("_G.probes > 0")
 child.keys("i")
 child.wait_for([[vim.fn.mode() == "i"]])
 
@@ -82,10 +97,21 @@ local function type_and_pause()
   os.exit(1)
 end
 
+-- Type when the last answer about the server is so old that the config asks again.
+local function type_after_a_while()
+  child.lua("_G.probes, _G.skipped_ms = 0, _G.skipped_ms + 60000")
+  type_and_pause()
+  child.wait_for("_G.probes > 0")
+end
+
 local function type_until(expr)
   for _ = 1, 20 do
     type_and_pause()
-    if child.lua("return " .. expr) then
+    -- A new request stops the one before it, which may not have been recorded yet.
+    local done = vim.wait(2000, function()
+      return child.lua("return " .. expr)
+    end, 10)
+    if done then
       return
     end
   end
@@ -99,7 +125,7 @@ LUA
 test_a_stopped_server_is_reported_once() {
   local out="$(run_with_server down <<'LUA'
 for _ = 1, 3 do
-  type_and_pause()
+  type_after_a_while()
 end
 child.report("messages", "#_G.messages", 1)
 child.report("notices", "notices()", 1)
@@ -122,7 +148,7 @@ test_a_server_started_or_stopped_later_is_noticed() {
   local out="$(run_with_server down <<'LUA'
 child.report("notices while down", "notices()", 1)
 vim.fn.writefile({}, os.getenv("SERVER_UP"))
-child.lua("_G.skipped_ms = 60000")
+type_after_a_while()
 type_until([[requests():find("ollama") ~= nil]])
 
 os.remove(os.getenv("SERVER_UP"))
