@@ -9,6 +9,7 @@ TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 setopt extended_glob
 
@@ -21,49 +22,14 @@ STYLE="$GUIDES/development/style_guide.md"
 SRC="$DOTFILES_DIR/src"
 TAB=$'\t'
 
-# ---- Reading a page ----
-
-# Print one section of a page, with its subsections. Usage: section <title> <file>
-section() {
-  awk -v wanted="$1" '
-    /^```/ { fenced = !fenced }
-    !fenced && /^#+ / {
-      level = index($0, " ") - 1
-      if (substr($0, level + 2) == wanted) { depth = level; next }
-      if (level <= depth) { depth = 0 }
-    }
-    depth
-  ' "$2"
-}
-
-# Print the lines of the fenced blocks in one language, from standard input.
-code_in() {
-  awk -v start='```'"$1" '/^```/ { inside = !inside; wanted = $0 == start; next } inside && wanted'
-}
-
-# Print the cells of each table row in standard input, without the title and the line below it,
-# with a tab between them and without the backticks.
-table_rows() {
-  awk '
-    !/^\|/ { row = 0; next }
-    ++row > 2 {
-      gsub(/^\| *| *\|$|`/, "")
-      gsub(/ *\| */, "\t")
-      print
-    }
-  '
-}
-
 # ---- Running the theme commands ----
 
-# macOS and GNOME are asked for the appearance with these, and say that it is dark. A kitty that
-# runs on this machine must not be found.
+# macOS and GNOME are asked for the appearance with these, and say that it is dark.
 STUBS="${TEST_TMP_DIR:A}/stubs"
 mkdir -p "$STUBS"
 print -r -- $'#!/bin/sh\necho Dark' >"$STUBS/defaults"
 print -r -- $'#!/bin/sh\necho "\'prefer-dark\'"' >"$STUBS/gsettings"
-print -r -- $'#!/bin/sh\nexit 1' >"$STUBS/pgrep"
-chmod +x "$STUBS"/{defaults,gsettings,pgrep}
+chmod +x "$STUBS"/{defaults,gsettings}
 
 # Move to a new, empty home directory with a copy of the files that the theme commands use: the
 # guide says to add a theme to them. Usage: new_theme_home [family]...  (default: every family)
@@ -188,7 +154,7 @@ test_listed_files_are_the_ones_that_a_switch_writes() {
   new_theme_home
   typed "theme storm"
   written="$(find "$XDG_CONFIG_HOME" -type f | sed "s|^$HOME|~|" | sort)"
-  listed="$(section "What a Switch Changes" "$THEMES" | table_rows | cut -f1 | sort)"
+  listed="$(section "$THEMES" "What a Switch Changes" | table_rows | cut -f1 | sort)"
   assert_equals "$listed" "$written"
 }
 
@@ -212,7 +178,7 @@ test_recipe_for_a_theme_works() {
   local recipe entry family variant config STATUS REPLY
   new_theme_home tokyonight
   # Its code blocks are indented, because they belong to the steps of a list.
-  recipe="$(section "Adding a Theme" "$THEMES" | sed 's/^   //')"
+  recipe="$(section "$THEMES" "Adding a Theme" | sed 's/^   //')"
   entry="$(code_in json <<<"$recipe")"
   assert_not_empty "$entry" "the recipe should have an entry for themes.json" || return 0
   family="$(jq -r 'keys[0]' <<<"{$entry}")"
@@ -238,7 +204,7 @@ test_recipe_for_an_application_works() {
   local recipe instruction script change changed theme STATUS REPLY
   new_theme_home tokyonight
   theme="$HOME/.dotfiles/src/theme"
-  recipe="$(section "Adding an Application" "$THEMES" | tr -s '[:space:]' ' ')"
+  recipe="$(section "$THEMES" "Adding an Application" | tr -s '[:space:]' ' ')"
   print -r -- 'background={{bg}}' >"$theme/templates/foot.ini"
   for instruction script change in \
     'list in `generate-theme.sh`' generate-theme.sh \
@@ -327,14 +293,14 @@ check_shared_settings() {
   local -a titles cells
   local -i column count=0
   while IFS=$TAB read -r name value; do actual[$name]="$value"; done
-  titles=("${(@ps:\t:)$(section "Shared Settings" "$TERMINALS" \
+  titles=("${(@ps:\t:)$(section "$TERMINALS" "Shared Settings" \
     | sed -nE '/^\| Setting /{ s/^\| *| *\|$//g; s/ *\| */'"$TAB"'/g; p; }')}")
   column=${titles[(Ie)$1]}
   if (( ! column )); then
     fail "the table has no column for $1"
     return
   fi
-  section "Shared Settings" "$TERMINALS" | table_rows | while IFS=$TAB read -rA cells; do
+  section "$TERMINALS" "Shared Settings" | table_rows | while IFS=$TAB read -rA cells; do
     count+=1
     name="$cells[column]"
     # WezTerm and Alacritty write 18 as 18.0.
@@ -430,7 +396,7 @@ check_keys() {
     elif [[ -n "${(M)bound:#$wanted*}" ]]; then
       fail "the page lacks a key for: $label"
     fi
-  done < <(section "Shared Shortcuts" "$TERMINALS" | table_rows)
+  done < <(section "$TERMINALS" "Shared Shortcuts" | table_rows)
   assert_greater_than $count 8 "the page should list shortcuts"
 }
 
@@ -452,7 +418,7 @@ test_color_check_uses_24_bit_color() {
   local code output locale=C.UTF-8
   # zsh prints the icons only in a UTF-8 locale.
   [[ "$OSTYPE" == darwin* ]] && locale=en_US.UTF-8
-  code="$(section Troubleshooting "$TERMINALS" | code_in bash)"
+  code="$(section "$TERMINALS" Troubleshooting | code_in bash)"
   output="$(env -i PATH=/usr/bin:/bin TERM=xterm-256color LC_ALL=$locale \
     "${commands[zsh]}" -fc "$code" 2>&1)" || fail "the commands fail: $output"
   local -a colors=(${(fu)"$(grep -oE '\[[34]8;2;[0-9]+;[0-9]+;[0-9]+m' <<<"$output")"})
@@ -467,7 +433,7 @@ test_formatters_are_those_that_fixy_runs() {
   local language text extension
   local -A extensions=(Python py JavaScript/TypeScript ts Shell sh Lua lua)
   local -i count=0
-  section "Automatic Formatting" "$INDENTATION" \
+  section "$INDENTATION" "Automatic Formatting" \
     | sed -nE 's/^- ([A-Za-z\/]+): (.*)$/\1'"$TAB"'\2/p' | while IFS=$TAB read -r language text; do
       count+=1
       extension="${extensions[$language]:-}"
@@ -486,7 +452,7 @@ test_style_guide_files_exist() {
     skip "the styleguide submodule is not checked out"
     return
   fi
-  local -a names=(${(f)"$(section "Available Style Guide Resources" "$INDENTATION" \
+  local -a names=(${(f)"$(section "$INDENTATION" "Available Style Guide Resources" \
     | sed -n 's/^- //p' | grep -oE '`[^`]+`' | tr -d '`')"})
   assert_greater_than $#names 10 "the page should list files"
   for name in $names; do
@@ -519,7 +485,7 @@ test_language_settings_are_those_of_neovim() {
       for file in ${=files[$language]}; do
         expected+=("$file: $title$limit${${(M)notes:#*spell check*}:+, spell check}")
       done
-    done < <(section "Languages with $title Indentation" "$STYLE" | table_rows)
+    done < <(section "$STYLE" "Languages with $title Indentation" | table_rows)
   done
   assert_greater_than $#expected 20 "the page should list languages" || return 0
 
@@ -572,7 +538,7 @@ test_formatters_on_the_tools_page_are_those_that_fixy_runs() {
   require_jq || return 0
   local languages formatters language
   local -i count=0
-  section "Universal Code Formatter (fixy)" "$TOOLS" | grep '^|' | sed 's/`//g' | table_rows \
+  section "$TOOLS" "Universal Code Formatter (fixy)" | grep '^|' | sed 's/`//g' | table_rows \
     | while IFS=$TAB read -r languages formatters; do
       for language in "${(@s:, :)languages}"; do
         count+=1
@@ -593,7 +559,7 @@ test_fixy_commands_run_as_typed() {
   mkdir -p "$project/src"
   touch "$project"/{file.py,main.lua,src/file.py}
   git init -q "$project"
-  section "Universal Code Formatter (fixy)" "$TOOLS" | code_in bash | grep '^fixy ' \
+  section "$TOOLS" "Universal Code Formatter (fixy)" | code_in bash | grep '^fixy ' \
     | while IFS= read -r line; do
       count+=1
       output="$(cd "$project" && fixy() { zsh "$SRC/scripts/fixy" --dry-run "$@"; } \
@@ -623,7 +589,7 @@ test_settings_files_reach_the_shells_that_the_page_says() {
     # The files of this repository are links here. mv replaces the link, and not what it leads to.
     print -r -- "$content"$'\n'"export FROM_TABLE=\"\$FROM_TABLE $number\"" >"$SANDBOX/changed"
     mv -f "$SANDBOX/changed" "$file"
-  done < <(section "Shell Settings" "$TOOLS" | table_rows)
+  done < <(section "$TOOLS" "Shell Settings" | table_rows)
   assert_greater_than $number 3 "the page should list files" || return 0
   local probe='print -r -- RESULT ${(on)=FROM_TABLE}'
   assert_contains "$(sandbox_zsh -ic "$probe")" "RESULT $files" "the prompt"

@@ -6,40 +6,12 @@ TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 setopt extended_glob
 
 PAGE="$DOTFILES_DIR/doc/guides/terminal/zinit-setup.md"
 TAB=$'\t'
-
-# ---- Reading the page ----
-
-# Print the section with a title.
-section() {
-  awk -v wanted="$1" '
-    /^```/ { fenced = !fenced }
-    !fenced && /^#+ / { found = $0 == "## " wanted; next }
-    found
-  ' "$PAGE"
-}
-
-# Print the lines of the code blocks in standard input.
-code_in() {
-  awk '/^```/ { inside = !inside; next } inside'
-}
-
-# Print the cells of each table row in standard input, without the title and the line below it,
-# with a tab between them and without the backticks.
-table_rows() {
-  awk '
-    !/^\|/ { row = 0; next }
-    ++row > 2 {
-      gsub(/^\| *| *\|$|`/, "")
-      gsub(/ *\| */, "\t")
-      print
-    }
-  '
-}
 
 # ---- Plugins ----
 
@@ -79,8 +51,9 @@ loaded_plugins() {
 test_page_loads_the_plugins_of_zshrc() {
   local listed
   assert_not_empty "$ZSHRC_CALLS" "zshrc should load plugins" || return 0
-  assert_equals "$(zinit_calls "$(section Plugins | code_in)")" "$ZSHRC_CALLS" "the code"
-  listed="$(section Plugins | table_rows | cut -f1,3)"
+  assert_equals "$(zinit_calls "$(section "$PAGE" Plugins | code_in bash)")" "$ZSHRC_CALLS" \
+    "the code"
+  listed="$(section "$PAGE" Plugins | table_rows | cut -f1,3)"
   assert_equals "${(L)listed}" "$(loaded_plugins <<<"$ZSHRC_CALLS")" "the table"
 }
 
@@ -91,13 +64,13 @@ typeset -a ZSHRC_PLUGINS=(${(f)"$(loaded_plugins <<<"$ZSHRC_CALLS" | cut -f1)"})
 
 # The commands on the page: alone in a line of code, or in the first column of the table
 typeset -a COMMANDS=(${(f)"$(
-  { section Commands | code_in; section Commands | table_rows | cut -f1; } \
+  { section "$PAGE" Commands | code_in bash; section "$PAGE" Commands | table_rows | cut -f1; } \
     | grep '^zinit ' | sed 's/ *#.*//'
 )"})
 
 # The code that adds plugins, up to the command that removes one, and the plugins in it. A plugin
 # from GitHub is user/plugin. The others are directories.
-RECIPE="$(section "Adding a Plugin" | code_in)"
+RECIPE="$(section "$PAGE" "Adding a Plugin" | code_in bash)"
 REMOVE="$(grep '^zinit delete ' <<<"$RECIPE" | sed 's/ *#.*//')"
 RECIPE="$(sed '/^zinit delete /,$d' <<<"$RECIPE")"
 typeset -a ADDED=(${(f)"$(zinit_calls "$RECIPE" | loaded_plugins | cut -f1)"})
@@ -177,7 +150,7 @@ in_order() {
 # Throw away an installation like the page says, and use the commands with the new one.
 test_commands_run_in_a_new_installation() {
   local reset report
-  reset="$(section Troubleshooting | code_in)"
+  reset="$(section "$PAGE" Troubleshooting | code_in bash)"
   assert_contains "$reset" "exec zsh" "the page should say how to install Zinit again" || return 0
   assert_greater_than $#COMMANDS 7 "the page should list commands"
   use_zinit_home || return 0
