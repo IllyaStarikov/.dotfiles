@@ -242,17 +242,6 @@ test_starship_installer_runs_only_with_the_right_digest() {
   done
 }
 
-test_starship_can_be_left_out() {
-  new_sandbox
-  fake_brew
-  echo '{"brew": {"core": ["git"]}}' >"$SB_REPO/config/packages.json"
-  run_install_code macos full \
-    'SKIP_STARSHIP=1; install_macos_packages; print -r -- "failed=[$FAILED_ITEMS]"'
-  assert_equals "$RC" 0 "$OUT_END"
-  assert_contains "$OUT" "failed=[]"
-  assert_empty "$(calls | grep '^curl ')" "downloads"
-}
-
 test_failed_brew_update_still_links_the_dotfiles() {
   new_sandbox
   fake xcode-select

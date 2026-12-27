@@ -305,19 +305,6 @@ test_starship_comes_from_its_verified_release() {
   done
 }
 
-# The image for the end-to-end tests does without it.
-test_starship_can_be_left_out() {
-  new_sandbox
-  fake_linux_tools
-  fake_nvim 0.13.0
-  rm "$SANDBOX/bin/starship"
-  run_install_code apt core \
-    'SKIP_STARSHIP=1; install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
-  assert_equals "$RC" 0 "$OUT_END"
-  assert_contains "$OUT" "failed=[]"
-  assert_empty "$(calls | grep '^curl ')" "downloads"
-}
-
 test_other_distributions_package_lazygit() {
   local manager install
   for manager install in dnf 'dnf install -y' pacman 'pacman -S --noconfirm'; do

@@ -98,7 +98,8 @@ On macOS the tests run with the programs of the system. The GNU versions from Ho
 options that these do not know, so they stay out of `PATH`.
 
 `install-test-tools` installs eza, markdownlint and starship on macOS only. The checks that need one
-of them are skipped on Linux.
+of them are skipped in the Linux jobs of `test.yml`. The images of `e2e.yml` have starship, which
+`install.sh` installs there, so its checks run in them.
 
 `e2e.yml` runs `--stress --e2e` every night, and the tests of fixy, kitty and WezTerm with the
 formatters and the terminals installed. `performance/performance_test.zsh` runs nowhere: its limits

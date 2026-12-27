@@ -244,7 +244,8 @@ test_ubuntu_jobs_have_the_packages_of_cortex() {
   done
 }
 
-# No Linux job has these programs, so the checks that need one would be skipped everywhere.
+# No Linux job of test.yml has these programs, so the checks that need one would be skipped in all
+# jobs of that workflow. The images of e2e.yml have starship, but none of the others.
 test_macos_jobs_have_the_programs_that_the_checks_need() {
   local entry formula file
   local -a reply installed

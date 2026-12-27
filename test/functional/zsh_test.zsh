@@ -16,6 +16,8 @@ describe "Zsh configuration functional tests"
 # One shell answers all the state checks. Each line is "RESULT <name> <value>".
 new_sandbox state
 make_stub "$STUBS/nvim" ''
+# On Linux, install.sh puts it into ~/.local/bin, which is not in the PATH of the sandbox.
+(( ! ${+commands[starship]} )) || ln -s "${commands[starship]}" "$STUBS/"
 sandbox_zsh -ic '
   for name in HISTFILE HISTSIZE SAVEHIST EDITOR VISUAL LANG KEYTIMEOUT RIPGREP_CONFIG_PATH \
     DOTFILES PATH; do

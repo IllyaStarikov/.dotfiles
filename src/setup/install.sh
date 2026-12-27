@@ -535,10 +535,7 @@ install_macos_packages() {
   success "Package installation complete"
 
   # Ensure Starship is installed (critical for prompt)
-  # Skip if SKIP_STARSHIP is set (e.g., in Docker containers)
-  if [[ -n "${SKIP_STARSHIP:-}" ]]; then
-    info "Skipping Starship installation (SKIP_STARSHIP is set)"
-  elif ! command -v starship &>/dev/null; then
+  if ! command -v starship &>/dev/null; then
     info "Installing Starship via official installer..."
     lib_load installer
     if installer_run starship sh -- -y \
@@ -821,7 +818,7 @@ install_linux_packages() {
   ensure_linux_gitleaks
 
   # Install Starship
-  if [[ -z "${SKIP_STARSHIP:-}" ]] && ! command -v starship &>/dev/null; then
+  if ! command -v starship &>/dev/null; then
     install_linux_binary starship --version \
       || report_failure starship "could not install its release"
   fi
