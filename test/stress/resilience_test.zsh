@@ -16,15 +16,14 @@ readonly SWITCHER="$DOTFILES_DIR/src/theme/switch-theme.sh"
 readonly STATE="$XDG_CONFIG_HOME/theme/current-theme.sh"
 readonly HANGING="$TEST_TMP_DIR/hanging" # PID of the tmux that keeps a switch from ending
 
-# No kitty is running, and neither is tmux, unless HANG is set: then a switch gets as far
-# as telling tmux about the new theme, and no further.
+# No tmux is running, unless HANG is set: then a switch gets as far as telling tmux about the
+# new theme, and no further.
 mkdir -p "$TEST_TMP_DIR/stubs"
-print -r -- $'#!/bin/sh\nexit 1' >"$TEST_TMP_DIR/stubs/pgrep"
 print -r -- "#!/bin/sh
 [ -n \"\$HANG\" ] || exit 1
 echo \$\$ >${(q)HANGING}.new && mv ${(q)HANGING}.new ${(q)HANGING}
 exec sleep 60" >"$TEST_TMP_DIR/stubs/tmux"
-chmod +x "$TEST_TMP_DIR/stubs"/*
+chmod +x "$TEST_TMP_DIR/stubs/tmux"
 path=("$TEST_TMP_DIR/stubs" $path)
 
 # Switch to a theme and check that every application has it.

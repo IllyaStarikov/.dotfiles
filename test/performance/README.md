@@ -24,8 +24,8 @@ belong to: `unit/config/zsh_startup_test.zsh` for the shell and
 | Neovim: start with a Lua file | 300 ms | 120 ms |
 | Neovim: load six plugins that wait for their first use | 250 ms | 65 ms |
 | Neovim: most memory used with a Lua file open | 100 MB | 25 MB |
-| Zsh: start of an interactive shell with warm caches | 200 ms | 85 ms |
-| Theme switch, all applications | 750 ms | 250 ms |
+| Zsh: start of an interactive shell on a terminal, with warm caches | 200 ms | 95 ms |
+| Theme switch, without the reload of running applications | 750 ms | 150 ms |
 | tmux status line: all segments, nothing cached | 250 ms | 65 ms |
 | `fixy`, `scratchpad`, `tmux-utils` and `update.sh`: `--help` | 200 ms | 10-35 ms |
 

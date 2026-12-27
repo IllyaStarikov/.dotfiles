@@ -131,18 +131,33 @@ run_script() {
   zsh "$DOTFILES_DIR/src/$1" "${@:2}"
 }
 
+# Start an interactive shell on a terminal. Without one it has no line editor, and leaves
+# out what needs it, such as fzf. Fails unless zshrc was read and the widget is there.
+# Usage: start_zsh <widget>
+start_zsh() {
+  local output
+  # Nothing but zshrc sets this variable in the sandbox.
+  output="$(sandbox_terminal_zsh -ic \
+    'print -r -- "RESULT ${FZF_DEFAULT_OPTS:+read} $+widgets[$1]"' zsh "$1")"
+  [[ "$output" == *"RESULT read 1"* ]] && return
+  print -r -- "zshrc was not read, or it did not make the widget $1: $output"
+  sandbox_errors
+  return 1
+}
+
 test_zsh_starts() {
   new_sandbox startup
   # The runner puts the installed zinit plugins there. They are part of a start.
   local -a SANDBOX_ENV=(${XDG_DATA_HOME:+XDG_DATA_HOME="$XDG_DATA_HOME"})
-  # Nothing but zshrc sets this variable in the sandbox.
-  assert_median_below 200 ms elapsed sandbox_zsh -ic '[[ -n "$FZF_DEFAULT_OPTS" ]]'
+  local widget=self-insert
+  # An fzf older than 0.48 cannot print the code that makes its widgets.
+  sandbox_env fzf --zsh >/dev/null 2>&1 && widget=fzf-file-widget
+  assert_median_below 200 ms elapsed start_zsh "$widget"
 }
 
 # Switch from one theme to another, in a home directory of its own.
 switch_theme() {
   sandbox_theme
-  path=("$TEST_TMP_DIR/no-kitty" $path)
   local state="$XDG_CONFIG_HOME/theme/current-theme.sh" theme=tokyonight_moon
   [[ -f "$state" && "$(<"$state")" == *"$theme"* ]] && theme=tokyonight_day
 
@@ -153,9 +168,6 @@ switch_theme() {
 }
 
 test_theme_switches() {
-  # The switcher reloads every running kitty that pgrep finds.
-  mkdir -p "$TEST_TMP_DIR/no-kitty"
-  ln -sf "$(whence -p false)" "$TEST_TMP_DIR/no-kitty/pgrep"
   assert_median_below 750 ms elapsed switch_theme
 }
 
