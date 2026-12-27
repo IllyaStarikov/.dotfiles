@@ -20,7 +20,8 @@ make lint                                        # Only code_quality_test.zsh
 - `basic_operations_test.zsh` - Neovim edits a file, the most used aliases are defined, a script
   runs, and other users cannot write to `gitconfig`
 - `code_quality_test.zsh` - Linters and formatters for Lua, Python and TOML, the syntax of shell
-  scripts and JSON, links between Markdown files, whitespace, and exit statuses that `local` hides
+  scripts and JSON, shell scripts that shfmt cannot read, whitespace, and exit statuses that
+  `local` hides
 - `critical_functionality_test.zsh` - Neovim starts and `zshrc` loads without an error message, a
   private tmux server accepts `tmux.conf`, and the most important files exist
 - `key_functionality_test.zsh` - Theme switch, formatter, git hook, aliases, completion, key

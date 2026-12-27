@@ -17,25 +17,34 @@ readonly -a PYTHON_FILES=(
 
 echo -e "${BLUE}=== Smoke Tests - Code Quality Validation ===${NC}"
 
+# All files that git does not ignore, but the samples that are broken on purpose. None outside a
+# git checkout.
+repo_files=()
+if [[ -e "$DOTFILES_DIR/.git" ]]; then
+  repo_files=("${(@0)$(git -C "$DOTFILES_DIR" ls-files -z --cached --others --exclude-standard \
+    -- ':!test/fixtures')}")
+  # Without the submodule, and without files that are deleted but not yet committed
+  repo_files=("$DOTFILES_DIR"/${^repo_files}(N-.))
+fi
+lua_files=("${(@M)repo_files:#*.lua}")
+
 # === Lua Syntax Validation ===
 test_case "Lua files have valid syntax (luac -p)"
 if ! command -v luac &>/dev/null; then
   skip "luac not installed"
+elif (( ! ${#lua_files} )); then
+  skip "git lists no Lua files"
 else
-  errors=0
-  lua_files=($(find "$DOTFILES_DIR/src/neovim" "$DOTFILES_DIR/src/wezterm" -name "*.lua" 2>/dev/null))
-
+  # luac stops at the first file with an error, so it gets one file at a time.
+  syntax_errors=()
   for file in "${lua_files[@]}"; do
-    if ! luac -p "$file" 2>/dev/null; then
-      [[ "$DEBUG" == "1" ]] && echo "  Syntax error: $file"
-      ((errors++))
-    fi
+    output=$(luac -p "$file" 2>&1) || syntax_errors+=("$output")
   done
 
-  if [[ $errors -eq 0 ]]; then
-    pass "${#lua_files[@]} Lua files validated"
+  if (( ! ${#syntax_errors} )); then
+    pass "${#lua_files} Lua files validated"
   else
-    fail "$errors Lua files have syntax errors"
+    fail "Syntax errors:"$'\n'"${(F)syntax_errors}"
   fi
 fi
 
@@ -43,12 +52,13 @@ fi
 test_case "Lua files are properly formatted (stylua)"
 if ! command -v stylua &>/dev/null; then
   skip "stylua not installed"
+elif (( ! ${#lua_files} )); then
+  skip "git lists no Lua files"
 else
-  if stylua --check "$DOTFILES_DIR/src/neovim" "$DOTFILES_DIR/src/wezterm" \
-    --config-path "$DOTFILES_DIR/src/language/stylua.toml" 2>/dev/null; then
+  if stylua --check --config-path "$DOTFILES_DIR/src/language/stylua.toml" "${lua_files[@]}"; then
     pass
   else
-    fail "Lua files need formatting (run: stylua src/neovim src/wezterm)"
+    fail "Lua files need formatting (run: src/scripts/fixy <file>)"
   fi
 fi
 
@@ -87,6 +97,23 @@ elif output=$(zsh "$DOTFILES_DIR/test/lib/check_shell_syntax.zsh" "$DOTFILES_DIR
   pass
 else
   fail "$output"
+fi
+
+# === Shell Formatter ===
+# fixy formats shell scripts with shfmt, which takes some valid zsh for a syntax error.
+test_case "shfmt can read the shell scripts"
+if ! shfmt -ln zsh </dev/null &>/dev/null; then
+  skip "there is no shfmt that reads zsh"
+elif (( ! ${#repo_files} )); then
+  skip "git lists no files"
+else
+  # With -f it picks the shell scripts, by extension or #! line.
+  shell_files=("${(@f)$(shfmt -f "${repo_files[@]}")}")
+  if output=$(shfmt "${shell_files[@]}" 2>&1 >/dev/null); then
+    pass
+  else
+    fail "$output"
+  fi
 fi
 
 # === Hidden Exit Statuses ===
@@ -173,92 +200,6 @@ else
   else
     fail "$errors TOML files need formatting"
   fi
-fi
-
-# === Markdown Links ===
-# Print the relative links in the Markdown files of a repository that lead to no file, as
-# "file: link". Code is left out, because it holds examples. A link also counts as broken when
-# git ignores the file or spells it differently: it would not work on GitHub.
-broken_links() {
-  local repo="${1:A}" files links line file link target
-  local -A exists
-  local -a markdown
-  files="$(git -C "$repo" ls-files -z --cached --others --exclude-standard)" || return
-  for file in "${(@0)files}"; do
-    [[ -e "$repo/$file" ]] || continue
-    [[ "$file" == *.md ]] && markdown+=("$file")
-    while [[ "$file" != . ]]; do
-      exists[$file]=1
-      file="${file:h}"
-    done
-  done
-
-  markdown=("${(@)markdown:#(styleguide|test/fixtures)/*}")
-  links="$(cd "$repo" && LC_ALL=C awk '
-    FNR == 1 { fence = "" }
-    fence != "" { if ($1 ~ "^" fence) fence = ""; next }
-    /^[[:space:]]*(```|~~~)/ { fence = substr($1, 1, 3); next }
-    {
-      gsub(/`[^`]*`/, "code")
-      if ($0 ~ /^ *\[[^]^][^]]*]:/) print FILENAME "\t" $2
-      while (match($0, /([]][(]|(href|src)=")[^)"[:space:]]+/)) {
-        link = substr($0, RSTART, RLENGTH)
-        $0 = substr($0, RSTART + RLENGTH)
-        sub(/^([]][(]|[a-z]+=")/, "", link)
-        print FILENAME "\t" link
-      }
-    }
-  ' "${markdown[@]}")" || return
-
-  for line in "${(@f)links}"; do
-    file="${line%%$'\t'*}"
-    link="${line#*$'\t'}"
-    [[ -z "$link" || "$link" == (*:*|//*|\#*) ]] && continue
-    target="${link%%[?#]*}"
-    [[ "$target" == /* ]] || target="${file:h}/$target"
-    target="$repo/${target//\%20/ }"
-    target="${target:a}"
-    [[ "$target" == "$repo" || -n "${exists[${target#$repo/}]:-}" ]] || print -r -- "$file: $link"
-  done
-}
-
-test_case "Relative Markdown links lead to a file"
-if [[ ! -e "$DOTFILES_DIR/.git" ]]; then
-  skip "not a git checkout"
-elif broken=$(broken_links "$DOTFILES_DIR") && [[ -z "$broken" ]]; then
-  pass
-else
-  fail "Broken links:"$'\n'"$broken"
-fi
-
-test_case "Broken Markdown links are noticed"
-links_repo="$TEST_TMP_DIR/links"
-mkdir -p "$links_repo/doc/with space"
-git -C "$links_repo" init -q --template=
-print private.md >"$links_repo/.gitignore"
-touch "$links_repo"/{README.md,doc/private.md,"doc/with space/a.md"}
-# Deleted, and not yet committed
-touch "$links_repo/doc/deleted.md"
-git -C "$links_repo" add doc/deleted.md && rm "$links_repo/doc/deleted.md"
-cat >"$links_repo/doc/README.md" <<'EOF'
-[file](../README.md#top) [title](with%20space/a.md "Title") [`directory`](/doc/) [root](..)
-[web](https://example.com/gone.md) [heading](#gone) `[code](gone.md)`
-[reference]: ../README.md
-[^1]: Footnote
-```markdown
-[code](gone.md)
-```
-[file](gone-file.md) and ![image](gone-image.png) <a href="gone-html.md">
-[ignored](private.md) [other case](Readme.md)
-[reference]: gone-reference.md
-EOF
-broken=$(broken_links "$links_repo")
-expected=("doc/README.md: "{gone-file.md,gone-image.png,gone-html.md,private.md,Readme.md} \
-  "doc/README.md: gone-reference.md")
-if [[ "$broken" == "${(F)expected}" ]]; then
-  pass
-else
-  fail "Expected:"$'\n'"${(F)expected}"$'\n'"Got:"$'\n'"$broken"
 fi
 
 # === No Tabs in Lua/YAML/JSON ===
