@@ -4,9 +4,17 @@
 
 local ls = require("luasnip")
 local s = ls.snippet
+local sn = ls.snippet_node
 local t = ls.text_node
 local i = ls.insert_node
+local f = ls.function_node
+local d = ls.dynamic_node
 local c = ls.choice_node
+
+-- Escape text for a static shields.io badge, where "-" separates the fields and "_" is a space.
+local function badge_text(args)
+  return (args[1][1]:gsub("[-_]", "%0%0"):gsub(" ", "_"))
+end
 
 return {
   -- Headers
@@ -135,12 +143,18 @@ return {
     i(0),
   }),
 
-  -- Badge
+  -- Shields.io badge
   s("badge", {
-    t("!["),
-    i(1, "Badge Name"),
-    t("]("),
-    i(2, "badge_url"),
+    t("[!["),
+    i(1, "label"),
+    t("](https://img.shields.io/badge/"),
+    f(badge_text, { 1 }),
+    t("-"),
+    i(2, "message"),
+    t("-"),
+    i(3, "blue"),
+    t(")]("),
+    i(4, "link"),
     t(")"),
     i(0),
   }),
@@ -242,7 +256,9 @@ return {
     i(1, "Title"),
     t({ "", "" }),
     t("date: "),
-    i(2, "2024-01-01"),
+    d(2, function()
+      return sn(nil, { i(1, os.date("%Y-%m-%d")) })
+    end),
     t({ "", "" }),
     t("tags: ["),
     i(3, "tag1, tag2"),

@@ -11,7 +11,8 @@ local c = ls.choice_node
 
 -- Helper function to get filename without extension
 local function get_filename()
-  return vim.fn.expand("%:t:r") or "untitled"
+  local filename = vim.fn.expand("%:t:r")
+  return filename ~= "" and filename or "untitled"
 end
 
 return {
@@ -428,18 +429,6 @@ return {
     i(0),
   }),
 
-  -- Array with multiple independent targets
-  s("arr", {
-    t({ "array<" }),
-    i(1, "target"),
-    t({ ", " }),
-    i(2, "target"),
-    t({ "> " }),
-    i(3, "target"),
-    t({ ";" }),
-    i(0),
-  }),
-
   -- Generic template instantiation
   s("tmpl", {
     i(1, "Template"),
@@ -496,7 +485,7 @@ return {
         t(", "),
         i(3, "float"),
         t(", "),
-        i(4, "string"),
+        i(4, "std::string"),
         t(">"),
       },
     }),

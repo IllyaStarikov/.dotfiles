@@ -9,6 +9,11 @@ local i = ls.insert_node
 local c = ls.choice_node
 local f = ls.function_node
 
+-- The bracket that closes "[[ " or "[ ".
+local function closing_bracket(args)
+  return args[1][1] == "[[ " and " ]]" or " ]"
+end
+
 return {
   -- Shebang
   s("shebang", {
@@ -34,11 +39,11 @@ return {
     t("if "),
     c(1, { t("[[ "), t("[ ") }),
     i(2, "condition"),
-    c(3, { t(" ]]"), t(" ]") }),
+    f(closing_bracket, { 1 }),
     t("; then"),
     t({ "", "" }),
     t({ "  " }),
-    i(4),
+    i(3),
     t({ "", "" }),
     t({ "fi" }),
     i(0),
@@ -66,7 +71,7 @@ return {
     t("for "),
     i(1, "i"),
     t(" in "),
-    i(2, "$@"),
+    i(2, '"$@"'),
     t("; do"),
     t({ "", "" }),
     t({ "  " }),
@@ -81,11 +86,11 @@ return {
     t("while "),
     c(1, { t("[[ "), t("[ ") }),
     i(2, "condition"),
-    c(3, { t(" ]]"), t(" ]") }),
+    f(closing_bracket, { 1 }),
     t("; do"),
     t({ "", "" }),
     t({ "  " }),
-    i(4),
+    i(3),
     t({ "", "" }),
     t({ "done" }),
     i(0),
@@ -165,8 +170,8 @@ return {
 
   -- Getopts
   s("getopts", {
-    t({ 'while getopts "h', "" }),
-    i(1, ":"),
+    t('while getopts "'),
+    i(1, "h"),
     t('" opt; do'),
     t({ "", "" }),
     t({ "  case $opt in", "" }),
@@ -185,9 +190,10 @@ return {
 
   -- Read user input
   s("read", {
-    t('read -p "'),
+    -- Not `read -p`: in zsh that reads from a coprocess.
+    t("printf '%s' \""),
     i(1, "Enter value: "),
-    t('" '),
+    t({ '"', "read -r " }),
     i(2, "variable"),
     i(0),
   }),

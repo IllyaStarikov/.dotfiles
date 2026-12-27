@@ -4,20 +4,26 @@
 
 local ls = require("luasnip")
 local s = ls.snippet
+local sn = ls.snippet_node
 local t = ls.text_node
 local i = ls.insert_node
 local f = ls.function_node
+local d = ls.dynamic_node
 local c = ls.choice_node
 
 -- Helper functions
 local function get_class_name()
-  local filename = vim.fn.expand("%:t:r") or "Class"
-  return filename
+  local filename = vim.fn.expand("%:t:r")
+  if filename == "" then
+    filename = "Class"
+  end
+  local name = filename
     :gsub("^%l", string.upper)
     :gsub("_(%l)", function(match)
       return match:upper()
     end)
     :gsub("_", "")
+  return name
 end
 
 return {
@@ -73,12 +79,14 @@ return {
   -- Class
   s("class", {
     t({ "class " }),
-    i(1, f(get_class_name, {})),
+    d(1, function()
+      return sn(nil, { i(1, get_class_name()) })
+    end),
     t({ ":", "" }),
     t({ '    """' }),
     i(2, "Brief description"),
     t({ '."""', "" }),
-    t({ "    ", "" }),
+    t({ "", "" }),
     t({ "    def __init__(self" }),
     i(3),
     t({ "):", "" }),
@@ -304,18 +312,20 @@ return {
       t("dict"),
       t("tuple"),
       t("set"),
-      t("Optional[str]"),
-      t("List[str]"),
-      t("Dict[str, Any]"),
+      t("list[str]"),
+      t("dict[str, int]"),
+      t("tuple[int, ...]"),
     }),
     i(0),
   }),
 
   -- Decorator
   s("deco", {
+    t({ "import functools", "", "" }),
     t({ "def " }),
     i(1, "decorator"),
     t({ "(func):", "" }),
+    t({ "    @functools.wraps(func)", "" }),
     t({ "    def wrapper(*args, **kwargs):", "" }),
     t({ "        " }),
     i(2, "# Before"),
@@ -459,16 +469,17 @@ return {
     t({ "import csv", "", "" }),
     t({ "with open('" }),
     i(1, "file.csv"),
-    t({ "', '" }),
-    c(2, { t("r"), t("w") }),
-    t({ "') as f:", "" }),
-    t({ "    " }),
-    c(3, {
-      t({ "reader = csv.DictReader(f)", "" }),
-      t({ "writer = csv.DictWriter(f, fieldnames=['field1', 'field2'])", "" }),
+    t({ "', " }),
+    -- One choice for both lines, so that the mode always suits the reader or writer.
+    c(2, {
+      t({ "'r', newline='') as f:", "    reader = csv.DictReader(f)" }),
+      t({
+        "'w', newline='') as f:",
+        "    writer = csv.DictWriter(f, fieldnames=['field1', 'field2'])",
+      }),
     }),
-    t({ "    " }),
-    i(4, "pass"),
+    t({ "", "    " }),
+    i(3, "pass"),
     i(0),
   }),
 }

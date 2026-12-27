@@ -3,11 +3,28 @@
 --
 
 local ls = require("luasnip")
-local s = ls.snippet
 local t = ls.text_node
 local i = ls.insert_node
 local c = ls.choice_node
 local f = ls.function_node
+
+-- Every body here starts with a command, so when the trigger was typed as one (`\eq`) the
+-- expansion replaces that backslash too. An even number of backslashes is a line break
+-- (`\\`) followed by a plain trigger, and stays.
+local function s(trig, nodes)
+  return ls.snippet({
+    trig = trig,
+    resolveExpandParams = function(_, line_to_cursor, match)
+      local start = #line_to_cursor - #match
+      local backslashes = line_to_cursor:sub(1, start):match("\\*$")
+      if #backslashes % 2 == 0 then
+        return {}
+      end
+      local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+      return { clear_region = { from = { row, start - 1 }, to = { row, #line_to_cursor } } }
+    end,
+  }, nodes)
+end
 
 return {
   -- Basic document

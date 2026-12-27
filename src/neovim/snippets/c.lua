@@ -315,8 +315,6 @@ return {
 
   -- Assert
   s("assert", {
-    t("#include <assert.h>"),
-    t({ "", "" }),
     t("assert("),
     i(1, "condition"),
     t(");"),

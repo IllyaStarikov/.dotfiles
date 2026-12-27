@@ -8,19 +8,24 @@ local sn = ls.snippet_node
 local t = ls.text_node
 local i = ls.insert_node
 local f = ls.function_node
+local d = ls.dynamic_node
 local c = ls.choice_node
 
 -- Helper function
 local function get_classname()
-  local filename = vim.fn.expand("%:t:r") or "Main"
-  return filename:gsub("^%l", string.upper)
+  local filename = vim.fn.expand("%:t:r")
+  if filename == "" then
+    filename = "Main"
+  end
+  -- The parentheses drop gsub's second result.
+  return (filename:gsub("^%l", string.upper))
 end
 
 return {
   -- Main method
   s("main", {
     t({ "public static void main(String[] args) {", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(1, 'System.out.println("Hello, World!");'),
     t({ "", "" }),
     t({ "}" }),
@@ -30,10 +35,12 @@ return {
   -- Class
   s("class", {
     t("public class "),
-    i(1, f(get_classname, {})),
+    d(1, function()
+      return sn(nil, { i(1, get_classname()) })
+    end),
     t(" {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -46,7 +53,7 @@ return {
     i(1, "Name"),
     t(" {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -64,7 +71,7 @@ return {
     i(4),
     t(") {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(5),
     t({ "", "" }),
     t({ "}" }),
@@ -79,7 +86,7 @@ return {
     i(1),
     t(") {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -111,7 +118,7 @@ return {
     }),
     t(") {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     -- Top-level jump indices must be consecutive (the choice above is 1);
     -- a gap (this used to be i(4)) crashes LuaSnip's insert-node wiring.
     i(2),
@@ -126,7 +133,7 @@ return {
     i(1, "condition"),
     t(") {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -139,7 +146,7 @@ return {
     i(1, "condition"),
     t(") {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -149,14 +156,14 @@ return {
   -- Try-catch
   s("try", {
     t({ "try {", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(1),
     t({ "", "" }),
     t("} catch ("),
     i(2, "Exception"),
     t(" e) {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(3, "e.printStackTrace();"),
     t({ "", "" }),
     t({ "}" }),
@@ -169,15 +176,15 @@ return {
     i(1, "variable"),
     t(") {"),
     t({ "", "" }),
-    t({ "    case " }),
+    t({ "  case " }),
     i(2, "value"),
     t({ ":", "" }),
-    t({ "        " }),
+    t({ "    " }),
     i(3),
     t({ "", "" }),
-    t({ "        break;", "" }),
-    t({ "    default:", "" }),
-    t({ "        " }),
+    t({ "    break;", "" }),
+    t({ "  default:", "" }),
+    t({ "    " }),
     i(4),
     t({ "", "" }),
     t({ "}" }),
@@ -190,11 +197,11 @@ return {
     i(1, "Name"),
     t(" {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2, "VALUE1"),
     t(","),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(3, "VALUE2"),
     t({ "", "" }),
     t({ "}" }),
@@ -259,7 +266,7 @@ return {
     i(2, "Name"),
     t("() {"),
     t({ "", "" }),
-    t({ "    return this." }),
+    t({ "  return this." }),
     i(3, "name"),
     t({ ";", "" }),
     t({ "}" }),
@@ -276,7 +283,7 @@ return {
     i(3, "name"),
     t(") {"),
     t({ "", "" }),
-    t({ "    this." }),
+    t({ "  this." }),
     f(function(args)
       return args[1][1]
     end, { 3 }),
@@ -296,7 +303,7 @@ return {
     i(1, "MethodName"),
     t("() {"),
     t({ "", "" }),
-    t({ "    " }),
+    t({ "  " }),
     i(2),
     t({ "", "" }),
     t({ "}" }),
@@ -307,17 +314,17 @@ return {
   s("equals", {
     t({ "@Override", "" }),
     t({ "public boolean equals(Object obj) {", "" }),
-    t({ "    if (this == obj) return true;", "" }),
+    t({ "  if (this == obj) return true;", "" }),
     t({
-      "    if (obj == null || getClass() != obj.getClass()) return false;",
+      "  if (obj == null || getClass() != obj.getClass()) return false;",
       "",
     }),
-    t({ "    " }),
+    t({ "  " }),
     f(get_classname, {}),
     t(" other = ("),
     f(get_classname, {}),
     t({ ") obj;", "" }),
-    t({ "    return " }),
+    t({ "  return " }),
     i(1, "Objects.equals(this.field, other.field)"),
     t({ ";", "" }),
     t({ "}" }),
@@ -328,7 +335,7 @@ return {
   s("tostring", {
     t({ "@Override", "" }),
     t({ "public String toString() {", "" }),
-    t({ '    return "' }),
+    t({ '  return "' }),
     f(get_classname, {}),
     t('{" +'),
     t({ "", "" }),
@@ -348,7 +355,7 @@ return {
     t(") -> "),
     c(2, {
       i(1, "expression"),
-      { t("{"), t({ "", "    " }), i(1), t({ "", "}" }) },
+      { t("{"), t({ "", "  " }), i(1), t({ "", "}" }) },
     }),
   }),
 

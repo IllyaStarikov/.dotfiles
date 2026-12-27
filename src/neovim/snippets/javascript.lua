@@ -4,30 +4,34 @@
 
 local ls = require("luasnip")
 local s = ls.snippet
+local sn = ls.snippet_node
 local t = ls.text_node
 local i = ls.insert_node
 local f = ls.function_node
+local d = ls.dynamic_node
 local c = ls.choice_node
 
 -- Helper function
 local function get_component_name()
-  local filename = vim.fn.expand("%:t:r") or "Component"
-  return filename:gsub("^%l", string.upper)
+  local filename = vim.fn.expand("%:t:r")
+  if filename == "" then
+    filename = "Component"
+  end
+  -- The parentheses drop gsub's second result.
+  return (filename:gsub("^%l", string.upper))
 end
 
 return {
   -- Function
   s("fn", {
-    c(1, { t("function"), t("const"), t("let") }),
-    t(" "),
+    c(1, { t("function "), t("async function ") }),
     i(2, "name"),
-    t(" = "),
-    c(3, { t("("), t("async (") }),
-    i(4),
-    t(") => {"),
+    t("("),
+    i(3),
+    t(") {"),
     t({ "", "" }),
     t({ "  " }),
-    i(5),
+    i(4),
     t({ "", "" }),
     t({ "}" }),
     i(0),
@@ -37,10 +41,11 @@ return {
   s("af", {
     t("const "),
     i(1, "name"),
-    t(" = ("),
-    i(2),
+    t(" = "),
+    c(2, { t("("), t("async (") }),
+    i(3),
     t(") => "),
-    c(3, {
+    c(4, {
       t("{}"),
       { t("{"), t({ "", "  " }), i(1), t({ "", "}" }) },
     }),
@@ -49,8 +54,10 @@ return {
 
   -- Async function
   s("async", {
-    t("async "),
-    c(1, { t("function"), t("() =>") }),
+    c(1, {
+      sn(nil, { t("async function "), i(1, "name"), t("("), i(2), t(")") }),
+      t("async () =>"),
+    }),
     t(" {"),
     t({ "", "" }),
     t({ "  " }),
@@ -63,7 +70,9 @@ return {
   -- React functional component
   s("rfc", {
     t("const "),
-    i(1, f(get_component_name, {})),
+    d(1, function()
+      return sn(nil, { i(1, get_component_name()) })
+    end),
     t(" = ("),
     i(2),
     t(") => {"),
@@ -82,7 +91,9 @@ return {
   -- React component with export
   s("rfce", {
     t("const "),
-    i(1, f(get_component_name, {})),
+    d(1, function()
+      return sn(nil, { i(1, get_component_name()) })
+    end),
     t(" = ("),
     i(2),
     t(") => {"),
