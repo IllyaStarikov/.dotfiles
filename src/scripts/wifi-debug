@@ -36,8 +36,10 @@ import contextlib
 import datetime as dt
 import errno
 import gzip
+import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -66,6 +68,8 @@ TC_PRIORITY = 900  # What Apple's ping uses; it can skip past a stuck normal que
 
 PING_EVERY = 0.2
 LOST_AFTER = 3.0
+LAST_ANSWERS = 1.0  # At the end of a run, how long the last pings get to come back
+OUTAGE_SECONDS = 2.0  # Silence this long is noticed, however good the average is
 
 # One JSON line per second from CoreWLAN. Names are hidden from scripts by macOS.
 RADIO_JS = """
@@ -85,9 +89,14 @@ WIDTHS = {1: 20, 2: 40, 3: 80, 4: 160}
 BANDS = {1: "2.4 GHz", 2: "5 GHz", 3: "6 GHz"}
 STANDARDS = {1: "802.11a", 2: "802.11b", 3: "802.11g", 4: "Wi-Fi 4", 5: "Wi-Fi 5"}
 STANDARDS.update({6: "Wi-Fi 6", 7: "Wi-Fi 7"})
+# The numbers are CWSecurity in the macOS SDK's CoreWLANTypes.h.
 SECURITY = {0: "no password", 1: "WEP", 2: "WPA", 3: "WPA/WPA2", 4: "WPA2", 11: "WPA3"}
-SECURITY.update({9: "WPA2 Enterprise", 12: "WPA3 Enterprise", 13: "WPA2/WPA3"})
+SECURITY.update({5: "Personal", 6: "dynamic WEP", 13: "WPA2/WPA3"})
+SECURITY.update({7: "WPA Enterprise", 8: "WPA/WPA2 Enterprise", 9: "WPA2 Enterprise"})
+SECURITY.update({10: "Enterprise", 12: "WPA3 Enterprise"})
+SECURITY.update({14: "no password but encrypted (OWE)", 15: "no password, OWE optional"})
 HISTORY_HOURS = 12
+LOG_PIECE = 2 * 3600  # One long log query is slow, so read this much at a time, side by side
 
 LOG_PREDICATE = (
     'process == "airportd" OR subsystem == "com.apple.IPConfiguration" OR '
@@ -98,6 +107,7 @@ LOG_PREDICATE = (
     '(process == "mDNSResponder" AND messageType >= 16)'
 )
 HISTORY_PREDICATE = (
+    '(process == "symptomsd" AND eventMessage BEGINSWITH "L2 Metrics on") OR '
     '(process == "airportd" AND eventMessage CONTAINS "LQM: rssi") OR '
     '(process == "nesessionmanager" AND eventMessage CONTAINS "status changed to") OR '
     '(process == "configd" AND (eventMessage CONTAINS "network changed" OR '
@@ -168,8 +178,11 @@ def say(text="", color=""):
     print(text, flush=True)
 
 
-def run(cmd, timeout=15):
-    """Run a command and return (exit code, combined output). Never raises."""
+def run(cmd, timeout=15, detached=False):
+    """Run a command and return (exit code, combined output). Never raises.
+
+    Ctrl-C in the terminal also stops the command, unless it is detached.
+    """
     argv = cmd.split() if isinstance(cmd, str) else cmd
     try:
         p = subprocess.run(
@@ -178,6 +191,7 @@ def run(cmd, timeout=15):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=timeout,
+            start_new_session=detached,
         )
         return p.returncode, p.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired as e:
@@ -209,6 +223,8 @@ def is_private(ip):
 def error_name(exc):
     if isinstance(exc, (socket.timeout, TimeoutError)):
         return "no answer"
+    if isinstance(exc, socket.gaierror):  # Its errno is a resolver code, not a system error
+        return "no such computer name" if exc.errno == socket.EAI_NONAME else str(exc.strerror)
     return os.strerror(exc.errno) if getattr(exc, "errno", None) else str(exc) or "error"
 
 
@@ -225,7 +241,12 @@ def wifi_interface():
 
 def net_state(iface):
     """Describe the Wi-Fi connection as this Mac sees it right now."""
-    out = run(["/sbin/ifconfig", iface], 5)[1]
+
+    def ask(*argv):
+        # Detached, because a probe that Ctrl-C cuts short looks like a lost connection.
+        return run(argv, 5, detached=True)
+
+    out = ask("/sbin/ifconfig", iface)[1]
     ipv4 = re.search(r"inet ([\d.]+) netmask 0x([0-9a-f]{8})", out)
     mac = re.search(r"ether ([0-9a-f:]+)", out)
     v6 = [a for a in re.findall(r"inet6 ([0-9a-f:]+)", out) if a[0] in "23"]
@@ -241,14 +262,12 @@ def net_state(iface):
     }
     if ipv4:
         for key, option in (("router", "router"), ("dhcp_server", "server_identifier")):
-            code, value = run(["/usr/sbin/ipconfig", "getoption", iface, option], 5)
+            code, value = ask("/usr/sbin/ipconfig", "getoption", iface, option)
             state[key] = value.strip() if code == 0 else ""
     if state["router"]:
-        m = re.search(
-            r" at ([0-9a-f:]{11,17}) ", run(["/usr/sbin/arp", "-n", state["router"]], 5)[1]
-        )
+        m = re.search(r" at ([0-9a-f:]{11,17}) ", ask("/usr/sbin/arp", "-n", state["router"])[1])
         state["router_mac"] = m.group(1) if m else ""
-    m = re.search(r"interface: (\w+)", run("/sbin/route -n get 1.1.1.1", 5)[1])
+    m = re.search(r"interface: (\w+)", ask("/sbin/route", "-n", "get", "1.1.1.1")[1])
     state["internet_via"] = m.group(1) if m else ""
     return state
 
@@ -310,8 +329,13 @@ class Session:
             f.write("\t".join(str(x) for x in fields) + "\n")
 
     def start(self):
-        """Keep the Mac awake and start the background recorders."""
-        self.procs.append(subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]))
+        """Keep the Mac awake and start the background recorders.
+
+        The recorders get a session of their own: Ctrl-C during --minutes only ends the wait,
+        and they are still needed for the checks after it. close() stops them.
+        """
+        awake = ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
+        self.procs.append(subprocess.Popen(awake, start_new_session=True))
         for target in (self._watch_state, self._watch_radio):
             t = threading.Thread(target=target, daemon=True)
             t.start()
@@ -352,6 +376,7 @@ class Session:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            start_new_session=True,
         )
         self.procs.append(p)
         assert p.stdout is not None
@@ -439,7 +464,7 @@ class Pinger(threading.Thread):
             self.on_result(sent, name, value)
 
     def _open(self):
-        return {tc: icmp_socket(tc) for _, tc in self.targets.values()}
+        return {tc: icmp_socket(tc) for tc in {tc for _, tc in self.targets.values()}}
 
     def run(self):
         socks, pending, seq = self._open(), {}, 0
@@ -448,9 +473,10 @@ class Pinger(threading.Thread):
         while True:
             now = time.monotonic()
             if self.done.is_set() and stopping is None:
-                stopping = now + 1.0
-            if stopping and (now >= stopping or not pending):
+                stopping = now + LAST_ANSWERS
+            if stopping and not pending:
                 break
+            last_look = stopping is not None and now >= stopping
             if not stopping and now >= due:
                 due = now + self.every if now - due > 1 else due + self.every
                 seq = (seq + 1) & 0xFFFF
@@ -471,7 +497,9 @@ class Pinger(threading.Thread):
                             rtt = round((last_reply - sent) * 1000, 2)
                             self._record(wall, self.names[key[0]], rtt)
             now = time.monotonic()
-            for key in [k for k, (sent, _) in pending.items() if now - sent > LOST_AFTER]:
+            # Nothing is sent while stopping, so by the last look every ping has had its chance.
+            waited = 0.0 if last_look else LOST_AFTER
+            for key in [k for k, (sent, _) in pending.items() if now - sent > waited]:
                 self._record(pending.pop(key)[1], self.names[key[0]], None)
             if now - last_reply > LOST_AFTER + 1:
                 # A socket opened before a VPN or route change can stay dead forever.
@@ -494,20 +522,23 @@ def ping_stats(results, name, start, end):
         return None
     good = [v for _, v in rows if isinstance(v, float)]
     errors = sorted({v for _, v in rows if isinstance(v, str)})
-    longest, since = 0.0, None
+    gaps, since = [], None  # [start, seconds] of every stretch without an answer
     for t, v in rows:
         if isinstance(v, float):
             since = None
-        else:
-            since = since or t
-            longest = max(longest, t - since + PING_EVERY)
+            continue
+        if since is None:
+            since = t
+            gaps.append([t, 0.0])
+        gaps[-1][1] = round(t - since + PING_EVERY, 1)
     return {
         "sent": len(rows),
         "loss": round(100 * (1 - len(good) / len(rows)), 1),
         "p50": percentile(good, 0.5),
         "p95": percentile(good, 0.95),
         "max": percentile(good, 1.0),
-        "longest_outage_s": round(longest, 1),
+        "longest_outage_s": max((seconds for _, seconds in gaps), default=0.0),
+        "outages": [gap for gap in gaps if gap[1] >= OUTAGE_SECONDS],
         "errors": errors,
     }
 
@@ -591,17 +622,19 @@ def dns_query(server, name, timeout=2.0, port=53):
     labels = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
     query = txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + labels + b"\x00\x00\x01\x00\x01"
     start = time.monotonic()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(timeout)
-        try:
-            s.connect((server, port))
+    try:
+        # Tells IPv4 from IPv6, and turns the %en0 of a link-local address into its number.
+        family, _, _, _, address = socket.getaddrinfo(server, port, type=socket.SOCK_DGRAM)[0]
+        with socket.socket(family, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout)
+            s.connect(address)
             s.send(query)
             while True:
                 data = s.recv(2048)
                 if len(data) >= 12 and data[:2] == txid:
                     break
-        except OSError as e:
-            return {"ok": False, "error": error_name(e)}
+    except OSError as e:
+        return {"ok": False, "error": error_name(e)}
     rcode = data[3] & 0x0F
     # 3 means "no such name", which is still a working server.
     ms = round((time.monotonic() - start) * 1000, 1)
@@ -637,7 +670,7 @@ def check_dns(servers):
 
 
 def system_nameservers():
-    found = re.findall(r"nameserver\[\d+\] : ([\d.]+)\s", run("/usr/sbin/scutil --dns", 5)[1])
+    found = re.findall(r"nameserver\[\d+\] : (\S+)", run("/usr/sbin/scutil --dns", 5)[1])
     return list(dict.fromkeys(found))
 
 
@@ -686,15 +719,17 @@ def check_tcp(ip, port, timeout=4.0):
 
 def check_web(scheme, family=""):
     keys = ("http_code", "time_namelookup", "time_connect", "time_appconnect", "time_total")
-    fmt = "\n" + " ".join("%{" + k + "}" for k in keys) + " %{errormsg}"
+    # The error message holds spaces, so it has to come last.
+    fmt = "\n" + " ".join("%{" + k + "}" for k in keys) + " %{redirect_url} %{errormsg}"
     argv = ["/usr/bin/curl", "-sS", "-m", "8", "-w", fmt, f"{scheme}://{WEB_CHECK}"]
     out = run(argv + ([family] if family else []), 12)[1]
     body, _, tail = out.rstrip().rpartition("\n")
-    fields = tail.split(" ", len(keys))
+    fields = tail.split(" ", len(keys) + 1)
     result = {"ok": "Success" in body, "raw": tail[:200]}
     if len(fields) >= len(keys) and fields[0].isdigit():
         result.update(dict(zip(keys, (float(x) for x in fields[: len(keys)]))))
-        result["error"] = fields[len(keys)].strip() if len(fields) > len(keys) else ""
+        redirect, error = (fields[len(keys) :] + ["", ""])[:2]
+        result.update(redirect=redirect, error=error.strip())
     return result
 
 
@@ -790,12 +825,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class RouterInfo:
     """Read-only questions to the router's UPnP service; needs no login."""
 
+    # No answer, a malformed address, and an answer that is not HTTP.
+    BAD_REPLY = (OSError, ValueError, http.client.HTTPException)
+
     def __init__(self, router, url):
         self.services = {}
-        if urllib.parse.urlsplit(url).hostname != router:
-            return  # Only ever talk to the router itself
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(*self.BAD_REPLY):
+            if urllib.parse.urlsplit(url).hostname != router:
+                return  # Only ever talk to the router itself
             with self.opener.open(url, timeout=3) as r:
                 xml = r.read(300_000).decode("utf-8", "replace")
             for block in re.findall(r"<service>(.*?)</service>", xml, re.S):
@@ -822,7 +860,7 @@ class RouterInfo:
                 "SOAPAction": f'"{kind}#{action}"',
             }
             request = urllib.request.Request(url, body.encode(), headers)
-            with contextlib.suppress(OSError, ValueError):
+            with contextlib.suppress(*self.BAD_REPLY):
                 with self.opener.open(request, timeout=3) as r:
                     text = r.read(50_000).decode("utf-8", "replace")
                 values = re.findall(r"<(New\w+)[^>]*>([^<]*)</", text)
@@ -830,10 +868,16 @@ class RouterInfo:
         return {}
 
     def status(self):
-        info = {}
+        """What the router says about its internet link."""
+        answers = []
         for service in ("WANIPConnection", "WANPPPConnection"):
-            info.update(self.ask(service, "GetStatusInfo"))
-            info.update(self.ask(service, "GetExternalIPAddress"))
+            answer = self.ask(service, "GetStatusInfo")
+            answer.update(self.ask(service, "GetExternalIPAddress"))
+            if answer:
+                answers.append(answer)
+        # Many routers list both services and use one, so never mix their answers.
+        up = [a for a in answers if a.get("NewConnectionStatus") == "Connected"]
+        info = dict((up or answers or [{}])[0])
         info.update(self.ask("WANCommonInterfaceConfig", "GetCommonLinkProperties"))
         return info
 
@@ -911,12 +955,22 @@ def private_hops(trace):
 # ============================================================================
 
 
-def serve(port):
-    """Sink and source bytes for --peer. Only answers devices on the local network."""
+def serve(port, host=""):
+    """Sink and source bytes for --peer. Only answers devices on the local network.
+
+    Runs until Ctrl-C. Returns 1 when it cannot listen on the port.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("", port))
-        listener.listen(4)
+        try:
+            listener.bind((host, port))
+            listener.listen(4)
+        except OSError as e:
+            text = f"Cannot listen on port {port}: {error_name(e)}"
+            if e.errno == errno.EADDRINUSE:
+                text = f"Port {port} is busy; is wifi-debug serve already running?"
+            print(text, file=sys.stderr)
+            return 1
         say(f"Ready on port {port}. On the other computer: wifi-debug --peer <this computer's IP>")
         say("Press Ctrl-C to stop.")
         while True:
@@ -938,6 +992,8 @@ def serve(port):
                     end = time.monotonic() + PEER_SECONDS
                     while time.monotonic() < end:
                         conn.sendall(chunk)
+                else:
+                    continue  # Connected without asking for a test
                 say(f"{clock()} tested {'upload' if mode == b'U' else 'download'} with {ip}")
 
 
@@ -978,6 +1034,22 @@ def peer_speed(host, port=PEER_PORT, seconds=PEER_SECONDS):
 # ============================================================================
 # One pass over whatever network the Mac is on
 # ============================================================================
+
+
+def internet_speed():
+    """Mbps up and down through Apple's servers, or what went wrong."""
+    out = run("/usr/bin/networkQuality -c -s", 60)[1]
+    try:
+        q = json.loads(out)
+    except ValueError:
+        q = {}
+    # The exit code is 0 even when the test failed, so only the answer itself counts.
+    if "error_code" in q or not {"ul_throughput", "dl_throughput"} <= set(q):
+        return {"error": f"networkQuality failed ({q.get('error_code', 'no answer')})"}
+    return {
+        "up_mbps": round(q["ul_throughput"] / 1e6, 1),
+        "down_mbps": round(q["dl_throughput"] / 1e6, 1),
+    }
 
 
 def radio_summary(session, start, end):
@@ -1031,7 +1103,8 @@ def measure(session, opts, quiet):
     if router:
         targets["router"] = (router, TC_NORMAL)
         targets["router-priority"] = (router, TC_PRIORITY)
-    if not is_hotspot(state, session.iface):
+    # The modem is past the router, and its answer only matters next to the internet's.
+    if internet and not is_hotspot(state, session.iface):
         targets["modem"] = (MODEM_IP, TC_NORMAL)
     if internet:
         targets.update({name: (ip, TC_NORMAL) for name, ip in INTERNET.items()})
@@ -1059,13 +1132,14 @@ def measure(session, opts, quiet):
             checks["ipv6"] = pool.submit(check_ipv6, state)
             for ip in INTERNET.values():
                 checks[f"tcp {ip}:443"] = pool.submit(check_tcp, ip, 443)
+            if router:
+                checks["tcp modem:80"] = pool.submit(check_tcp, MODEM_IP, 80)
             checks["dns"] = pool.submit(check_dns, servers)
         if router:
             checks["natpmp"] = pool.submit(check_natpmp, router)
             checks["gateways"] = pool.submit(find_gateways, state["ip"], router)
             for port in (53, 80, 443):
                 checks[f"tcp router:{port}"] = pool.submit(check_tcp, router, port)
-            checks["tcp modem:80"] = pool.submit(check_tcp, MODEM_IP, 80)
 
         info, traffic = None, None
         if router:
@@ -1102,15 +1176,10 @@ def measure(session, opts, quiet):
             if opts.peer:
                 say(f"Upload and download to {opts.peer}...")
                 result["peer_speed"] = peer_speed(opts.peer)
-            if opts.internet_speed:
-                say("Internet speed through Apple's servers...")
-                code, out = run("/usr/bin/networkQuality -c -s", 60)
-                with contextlib.suppress(ValueError):
-                    q = json.loads(out)
-                    result["internet_speed"] = {
-                        "up_mbps": round(q.get("ul_throughput", 0) / 1e6, 1),
-                        "down_mbps": round(q.get("dl_throughput", 0) / 1e6, 1),
-                    }
+        if opts.internet_speed:
+            say("Internet speed through Apple's servers...")
+            result["internet_speed"] = internet_speed()
+        if router:
             time.sleep(3)
             if not is_hotspot(state, session.iface):
                 result["neighbors"] = check_neighbors(state)
@@ -1155,24 +1224,53 @@ def scan_nearby(session, result):
 
 
 def log_show(start, end, predicate, timeout):
+    """One log query: (text, True when it was read to the end)."""
     stamp = [dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S") for t in (start, end)]
     argv = ["/usr/bin/log", "show", "--info", "--style", "compact", "--start", stamp[0]]
-    return run(argv + ["--end", stamp[1], "--predicate", predicate], timeout)[1]
+    code, text = run(argv + ["--end", stamp[1], "--predicate", predicate], timeout)
+    return text, code == 0
 
 
-def parse_lqm(text):
-    """Pull the 5-second link reports out of the log: what the Wi-Fi chip itself counted."""
-    rows = []
+def read_log(start, end, predicate, timeout=120):
+    """Like log_show() for any length of time, oldest entries first."""
+    count = max(1, math.ceil((end - start) / LOG_PIECE))
+    starts = [start + i * LOG_PIECE for i in range(count)]
+    with futures.ThreadPoolExecutor(count) as pool:
+        pieces = list(
+            pool.map(lambda t: log_show(t, min(t + LOG_PIECE, end), predicate, timeout), starts)
+        )
+    return "\n".join(text for text, _ in pieces), all(complete for _, complete in pieces)
+
+
+L2_METRICS = re.compile(
+    r"L2 Metrics on (?P<iface>\w+): rssi: (?P<rssi>-?\d+) .*?snr: (?P<snr>-?\d+) .*?"
+    r"\]/(?P<cca>\d+) \(txFrames/txReTx/txFail\): "
+    r"(?P<txFrames>\d+)/(?P<txRetrans>\d+)/(?P<txFail>\d+) .*?txRate: (?P<txRate>[\d.]+)"
+)
+LQM_FIELDS = ("rssi", "snr", "cca", "txRate", "txFrames", "txFail", "txRetrans", "channel")
+
+
+def parse_lqm(text, iface):
+    """Pull the 5-second link reports out of the log: what the Wi-Fi chip itself counted.
+
+    symptomsd always logs them. airportd logs the same counts, plus the channel, only while
+    extra Wi-Fi logging is on, so its lines are used only when there are no others.
+    """
+    current, extra = [], []
     for line in text.splitlines():
-        if "LQM: rssi" not in line:
-            continue
-        row = {"time": line[:19]}
-        for key in ("rssi", "snr", "cca", "txRate", "txFrames", "txFail", "txRetrans", "channel"):
-            m = re.search(rf"(?<![A-Za-z_]){key}\s*=\s*(-?[\d.]+)", line)
-            row[key] = float(m.group(1)) if m else 0.0
-        if row["rssi"] < 0:
-            rows.append(row)
-    return rows
+        m = L2_METRICS.search(line)
+        if m:
+            row = {k: float(v) for k, v in m.groupdict().items() if k != "iface"}
+            if m["iface"] == iface and row["rssi"] < 0:
+                current.append({"time": line[:19], **row})
+        elif "LQM: rssi" in line:
+            row = {"time": line[:19]}
+            for key in LQM_FIELDS:
+                m = re.search(rf"(?<![A-Za-z_]){key}\s*=\s*(-?[\d.]+)", line)
+                row[key] = float(m.group(1)) if m else 0.0
+            if row["rssi"] < 0:
+                extra.append(row)
+    return current or extra
 
 
 def lqm_summary(rows):
@@ -1186,7 +1284,7 @@ def lqm_summary(rows):
         "failed_pct": round(100 * sum(r["txFail"] for r in rows) / frames, 1),
         "retried_pct": round(100 * sum(r["txRetrans"] for r in rows) / frames, 1),
         "channel_busy_pct": statistics.median(r["cca"] for r in rows),
-        "channels": sorted({int(r["channel"]) for r in rows}),
+        "channels": sorted({int(r["channel"]) for r in rows if r.get("channel")}),
     }
 
 
@@ -1201,13 +1299,10 @@ def send_delays(text):
 
 def save_history(session):
     """Recent link quality by ten minutes, plus every join and address change."""
-    # One long query is slow, so read it in 2-hour pieces at once.
-    starts = [session.started - hours * 3600 for hours in range(HISTORY_HOURS, 0, -2)]
-    with futures.ThreadPoolExecutor(len(starts)) as pool:
-        pieces = pool.map(lambda t: log_show(t, t + 7200, HISTORY_PREDICATE, 90), starts)
-        text = "\n".join(pieces)
+    start = session.started - HISTORY_HOURS * 3600
+    text, complete = read_log(start, session.started, HISTORY_PREDICATE)
     blocks = {}
-    for row in parse_lqm(text):
+    for row in parse_lqm(text, session.iface):
         blocks.setdefault(row["time"][:15] + "0", []).append(row)
     lines = ["time\trssi\tsend_rate\tfailed_pct\tretried_pct\tchannel_busy_pct\tchannels"]
     for start, rows in blocks.items():
@@ -1215,20 +1310,28 @@ def save_history(session):
         keys = ("rssi", "send_rate", "failed_pct", "retried_pct", "channel_busy_pct", "channels")
         lines.append("\t".join([start] + [str(s[k]) for k in keys]))
     lines += ["", "# Joins, drops and addresses"]
-    lines += [x[:200] for x in text.splitlines() if "LQM: rssi" not in x and x[:2] == "20"]
+    reports = ("L2 Metrics on", "LQM: rssi")
+    lines += [
+        x[:200]
+        for x in text.splitlines()
+        if x[:2] == "20" and not any(report in x for report in reports)
+    ]
+    if not complete:
+        lines.append("# Part of the log could not be read, so entries may be missing")
     session.write("history.tsv", "\n".join(lines) + "\n")
 
 
 def harvest_logs(session, result):
     """Save the log for this run and add the chip's own counts to the result."""
-    text = log_show(session.started - 60, time.time(), LOG_PREDICATE, 60)
+    text, complete = read_log(session.started - 60, time.time(), LOG_PREDICATE)
+    result["log_incomplete"] = not complete
     with gzip.open(session.path("system-log.txt.gz"), "wt", encoding="utf-8") as f:
         f.write(text)
     events = [x[:260] for x in text.splitlines() if KEY_EVENTS.search(x)]
     session.write("events.txt", "\n".join(events) + "\n")
     lo, hi = (dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S") for t in result["window"])
     during = "\n".join(x for x in text.splitlines() if lo <= x[:19] <= hi)
-    result["link_report"] = lqm_summary(parse_lqm(during))
+    result["link_report"] = lqm_summary(parse_lqm(during, session.iface))
     result["stalls_logged"] = sum("Datapath timeout" in e for e in events if lo <= e[:19] <= hi)
     result["send_delays"] = send_delays(during)
     # Apps asking a VPN to start while it is still trying to reconnect.
@@ -1254,7 +1357,54 @@ def describe(stats):
         return "not tested"
     if stats["p50"] is None:
         return f"100% lost ({', '.join(stats['errors']) or 'no answer'})"
-    return f"{stats['loss']}% lost, typically {stats['p50']} ms, worst 5% over {stats['p95']} ms"
+    text = f"{stats['loss']}% lost, typically {stats['p50']} ms, worst 5% over {stats['p95']} ms"
+    if stats.get("outages"):
+        start, seconds = max(stats["outages"], key=lambda gap: gap[1])
+        text += f"; longest gap {seconds:.0f} s at {clock(start)}"
+    return text
+
+
+def line_outage(pings):
+    """The longest time both internet targets were silent while the router answered.
+
+    Returns (start, seconds) or None. One silent target is that server's own trouble, and a
+    gap the router shares is the Wi-Fi's.
+    """
+    gaps = [(pings[n]["idle"] or {}).get("outages", []) for n in INTERNET]
+    router = (pings["router"]["idle"] or {}).get("outages", [])
+    shared = []
+    for one, length in gaps[0]:
+        for other, other_length in gaps[1]:
+            start, end = max(one, other), min(one + length, other + other_length)
+            if round(end - start, 1) < OUTAGE_SECONDS:
+                continue
+            if not any(at < end and start < at + took for at, took in router):
+                shared.append((start, end - start))
+    return max(shared, key=lambda gap: gap[1], default=None)
+
+
+def captive_portal(m):
+    """What to say when something else answers for Apple's test page, or "" when nothing does.
+
+    That page is how macOS itself finds out that a network wants a login first.
+    """
+    web = m.get("web") or {}
+    code = int(web.get("http_code", 0))
+    if web.get("ok", True) or not (code in (200, 511) or 300 <= code < 400):
+        return ""
+    host = ""
+    with contextlib.suppress(ValueError):
+        host = urllib.parse.urlsplit(web.get("redirect", "")).hostname or ""
+    text = "Something on this Wi-Fi answers in place of Apple's test page"
+    text += f" ({printable(host)})" if host else ""
+    if any(d.get("made_up_answer") for d in m.get("dns", {}).values()):
+        return (
+            f"{text}. The router also makes up addresses, so it may be the router's own "
+            "'no internet' page. Open http://captive.apple.com in a browser to see it."
+        )
+    return (
+        f"{text}, most likely a login page. Open http://captive.apple.com in a browser and sign in."
+    )
 
 
 def internet_is_bad(m):
@@ -1284,6 +1434,19 @@ def line_works(m):
     if reached:
         return True
     return None if router_dns and router_dns["fresh_ok"] else False
+
+
+def outside_address(m):
+    """The router's own internet address: "" when it says it has none, None when unknown."""
+    said = []
+    upnp, natpmp = m.get("router_says") or {}, m.get("natpmp") or {}
+    if "NewExternalIPAddress" in upnp:
+        said.append(upnp["NewExternalIPAddress"].strip())
+    if natpmp.get("ok"):  # An error reply fills the address field with anything
+        said.append(natpmp["external_ip"])
+    if not said:
+        return None
+    return next((ip for ip in said if ip not in ("", "0.0.0.0")), "")
 
 
 def analyze(m):
@@ -1330,6 +1493,9 @@ def analyze(m):
         )
         bad = link["failed_pct"] > 10
         add(PROBLEM if bad else GOOD, "Radio delivery", text + ".")
+    elif "link_report" in m:
+        text = "macOS logged no link reports for this run, so lost frames could not be counted."
+        add(WARNING, "Radio delivery", text)
     if m.get("stalls_logged"):
         text = f"macOS logged {m['stalls_logged']} Wi-Fi stalls (Datapath timeout)."
         add(WARNING, "Radio delivery", text)
@@ -1340,6 +1506,10 @@ def analyze(m):
         )
         add(WARNING if delays["max_ms"] > 500 else GOOD, "Radio delivery", text)
 
+    if m.get("log_incomplete"):
+        text = "Part of the log for this run could not be read. Stalls and drops may be missing."
+        add(WARNING, "macOS's own log", text)
+
     # 3. Mac to router
     idle = pings["router"]["idle"]
     priority = pings["router-priority"]["idle"]
@@ -1348,7 +1518,8 @@ def analyze(m):
         text = f"Normal traffic: {describe(idle)}. Priority traffic is fine, so one queue is stuck."
         add(PROBLEM, "Mac to router", text)
     else:
-        add(PROBLEM if router_bad else GOOD, "Mac to router", describe(idle) + ".")
+        broken = router_bad or bool(idle and idle.get("outages"))
+        add(PROBLEM if broken else GOOD, "Mac to router", describe(idle) + ".")
     speed = m.get("router_speed")
     if speed:
         busy = pings["router"]["busy"]
@@ -1369,14 +1540,19 @@ def analyze(m):
 
     # 4. Router to the internet
     says = m.get("router_says") or {}
-    if says:
-        status = says.get("NewConnectionStatus", "unknown")
-        hours = int(says.get("NewUptime") or 0) / 3600
-        text = f"The router says its internet link is {status}, up {hours:.1f} hours."
-        add(GOOD if status == "Connected" else PROBLEM, "Router's own view", text)
-    outside = says.get("NewExternalIPAddress") or m.get("natpmp", {}).get("external_ip", "")
+    status = says.get("NewConnectionStatus")
+    if status:
+        text = f"The router says its internet link is {status}"
+        uptime = says.get("NewUptime", "").strip()
+        if re.fullmatch(r"[0-9]{1,12}", uptime):
+            text += f", up {int(uptime) / 3600:.1f} hours"
+        # Some routers get this wrong, so what was measured counts for more.
+        contradicted = "1.1.1.1" in pings and network_works(m)
+        level = GOOD if status == "Connected" else WARNING if contradicted else PROBLEM
+        add(level, "Router's own view", text + ".")
+    outside = outside_address(m)
     inside = private_hops(m.get("trace_around_vpn") or [])
-    if outside and outside != "0.0.0.0" and is_private(outside):
+    if outside and is_private(outside):
         text = (
             f"The router's internet address is private ({outside}), so it is behind another router."
         )
@@ -1401,7 +1577,10 @@ def analyze(m):
         path = f"through {vpn}" if vpn else "no VPN"
         text = "; ".join(f"{n}: {describe(pings[n]['idle'])}" for n in INTERNET) + f" ({path})."
         bad = internet_is_bad(m)
-        add(PROBLEM if bad else GOOD, "Router to internet", text)
+        gap = None if bad else line_outage(pings)
+        if gap:
+            text += f" Both heard nothing for {gap[1]:.0f} s at {clock(gap[0])}."
+        add(PROBLEM if bad or gap else GOOD, "Router to internet", text)
         modem = pings.get("modem", {}).get("idle")
         if bad and not router_bad and not vpn and modem:
             if modem["p50"] is None:
@@ -1426,6 +1605,12 @@ def analyze(m):
         level = {True: GOOD, None: WARNING, False: PROBLEM}[works]
         add(level, "Line without the VPN", text)
 
+    if "internet_speed" in m:
+        speed = m["internet_speed"]
+        text = speed.get("error") or f"{speed['down_mbps']} Mbps down, {speed['up_mbps']} Mbps up"
+        text += f" through {vpn}." if vpn else "."
+        add(WARNING if speed.get("error") else GOOD, "Internet speed", text)
+
     # 5. Names, web, packet size, IPv6
     for server, d in m.get("dns", {}).items():
         label = "the router" if server == state["router"] else server
@@ -1444,8 +1629,12 @@ def analyze(m):
         web, secure = m["web"], m["web_secure"]
         if web["ok"] and secure["ok"]:
             add(GOOD, "Web pages", f"Loads in {web.get('time_total', 0):.2f} s.")
+        elif captive_portal(m):
+            add(PROBLEM, "Web pages", captive_portal(m))
         else:
-            detail = web.get("error") or secure.get("error") or web["raw"] or "wrong page"
+            failed = secure if web["ok"] else web
+            code = int(failed.get("http_code", 0))
+            detail = failed.get("error") or (f"HTTP {code}" if code else "wrong page")
             add(PROBLEM, "Web pages", f"Apple's test page failed: {detail}")
     mtu = m.get("mtu")
     if mtu is not None and not internet_is_bad(m):
@@ -1470,6 +1659,9 @@ def conclude(m):
     """One or two sentences on where it breaks."""
     vpn = m["vpn"]
     reached_router = has_address(m["state"]) and not hop_is_bad(m["pings"]["router"]["idle"])
+    # A login page also blocks pings and VPNs, so it explains whatever fails after it.
+    if reached_router and captive_portal(m):
+        return captive_portal(m)
     if vpn and reached_router and not network_works(m):
         if line_works(m):
             return (
@@ -1526,14 +1718,18 @@ def connection_details(m):
     if "public_ip" in m:
         via = " (through the VPN)" if m["vpn"] and m["public_ip"] else ""
         rows.append(("Public IP", (m["public_ip"] or "unknown") + via))
-    says = m.get("router_says") or {}
-    outside = says.get("NewExternalIPAddress") or m.get("natpmp", {}).get("external_ip")
-    if outside:
-        rows.append(("Router's IP", f"{outside} on the internet side"))
+    outside = outside_address(m)
+    if outside is not None:
+        text = f"{outside} on the internet side" if outside else ""
+        rows.append(("Router's IP", text or "none (the router has no internet address)"))
     return rows
 
 
 def write_report(session, result):
+    def save_results():
+        session.write("results.json", json.dumps(result, indent=1, default=str) + "\n")
+
+    save_results()  # First as measured, so a fault in the report cannot lose a long run
     result["conclusion"] = conclude(result)
     result["details"] = connection_details(result)
     result["findings"] = analyze(result)
@@ -1555,7 +1751,7 @@ def write_report(session, result):
         "Thresholds are rough guides. Check results.json, pings.tsv and events.txt.",
     ]
     session.write("summary.md", "\n".join(lines) + "\n")
-    session.write("results.json", json.dumps(result, indent=1, default=str) + "\n")
+    save_results()
 
 
 def print_report(session, result):
@@ -1609,7 +1805,7 @@ def main(argv=None):
     opts = parse_args(argv)
     if opts.command == "serve":
         with contextlib.suppress(KeyboardInterrupt):
-            serve(PEER_PORT)
+            return serve(PEER_PORT)
         return 0
     if sys.platform != "darwin":
         print("wifi-debug is macOS-only (except 'wifi-debug serve')", file=sys.stderr)

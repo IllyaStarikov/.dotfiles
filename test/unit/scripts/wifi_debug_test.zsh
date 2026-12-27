@@ -22,8 +22,14 @@ if ! command -v python3 >/dev/null 2>&1; then
   return 0 2>/dev/null || exit 0
 fi
 
+# Found before HOME moves, because a pyenv shim looks for its settings there.
+PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+export HOME="${TEST_TMP_DIR}/wifi-debug-home"
+export XDG_STATE_HOME="${HOME}/.local/state"
+mkdir -p "$HOME"
+
 test_case "wifi-debug: --help explains usage, output and what leaves the house"
-help_out="$("$SCRIPT" --help 2>&1)"
+help_out="$("$PYTHON" "$SCRIPT" --help 2>&1)"
 if [[ "$help_out" == *"USAGE:"* && "$help_out" == *"summary.md"* \
   && "$help_out" == *"never uploaded"* && "$help_out" == *"--lan-only"* ]]; then
   pass
@@ -32,7 +38,7 @@ else
 fi
 
 test_case "wifi-debug: rejects unknown options with exit code 2"
-"$SCRIPT" --nope >/dev/null 2>&1
+"$PYTHON" "$SCRIPT" --nope >/dev/null 2>&1
 rc=$?
 if [[ $rc -eq 2 ]]; then
   pass
@@ -41,7 +47,7 @@ else
 fi
 
 test_case "wifi-debug: logic checks pass"
-checks_out="$(python3 "$CHECKS" 2>&1)"
+checks_out="$("$PYTHON" "$CHECKS" 2>&1)"
 if [[ $? -eq 0 ]]; then
   pass
 else
@@ -59,3 +65,12 @@ if [[ "$(head -n1 "$COMPLETION" 2>/dev/null)" == "#compdef wifi-debug" && ${#mis
 else
   fail "completion missing, invalid, or lacks: ${missing[*]}"
 fi
+
+test_case "wifi-debug: the checks left nothing in the home folder"
+if [[ -z "$(ls -A "$HOME")" ]]; then
+  pass
+else
+  fail "found: $(ls -A "$HOME")"
+fi
+
+(( FAILED == 0 ))
