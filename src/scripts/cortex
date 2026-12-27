@@ -2,36 +2,59 @@
 # Cortex AI Model Management System
 # ==================================
 # Local AI assistant for coding with MLX acceleration on Apple Silicon
-# Manages AI models, provides chat interface, and agent mode for automation
+# Manages AI models and their servers, and provides a chat interface
 #
 # USAGE:
-#   cortex              # Interactive chat with AI
-#   cortex status       # Check MLX server status
-#   cortex model <name> # Switch AI model
-#   cortex agent on     # Enable agent mode
+#   cortex --help          # List every command and option
+#   cortex chat            # Interactive chat with the current model
+#   cortex list            # List the available models
+#   cortex model <name>    # Switch AI model
+#   cortex download        # Download the current model
+#   cortex start           # Start the model server
+#   cortex stop            # Stop the model server
+#   cortex status          # Show the current model and its server
+#   cortex logs            # Show the server log
+#   cortex health          # Check the system, the servers and the API keys
 #
 # MODELS:
 #   Default uses Mistral or similar lightweight model
 #   Larger models available with more memory
 #
 # REQUIREMENTS:
-#   Python 3.8+, MLX library (Apple Silicon)
+#   Python 3.9+ with the packages of src/cortex/setup.py. The interpreter is the global
+#   one of pyenv, whatever version the current directory asks for. CORTEX_PYTHON=<path>
+#   selects another one.
+#   MLX library (Apple Silicon)
 #   Models downloaded automatically on first use
 #
 # Reference: https://github.com/ml-explore/mlx
 
 # Add the cortex module to Python path
-DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
+export DOTFILES="${DOTFILES:-$HOME/.dotfiles}"
 export PYTHONPATH="$DOTFILES/src/cortex${PYTHONPATH:+:$PYTHONPATH}"
 
 # Initialize pyenv if available (needed for non-interactive shells)
-if [[ -d "$HOME/.pyenv" ]]; then
-  export PYENV_ROOT="$HOME/.pyenv"
+if [[ -d "${PYENV_ROOT:=$HOME/.pyenv}" ]]; then
+  export PYENV_ROOT
   export PATH="$PYENV_ROOT/bin:$PYENV_ROOT/shims:$PATH"
+
+  # The shims follow .python-version files and activated environments, and the Python of
+  # a project rarely has the packages cortex needs. PYENV_VERSION outranks both.
+  if [[ -r "$PYENV_ROOT/version" ]]; then
+    # One version per line; what follows a blank or a # is a comment
+    versions=(${${(f)"$(<"$PYENV_ROOT/version")"}%%[[:space:]#]*})
+    ((${#versions})) && export PYENV_VERSION="${(j.:.)versions}"
+  fi
 fi
 
 # Find Python (prefer python3 over python)
-if command -v python3 &>/dev/null; then
+if [[ -n "${CORTEX_PYTHON:-}" ]]; then
+  PYTHON_CMD="$CORTEX_PYTHON"
+  if ! command -v "$PYTHON_CMD" &>/dev/null; then
+    echo "Error: CORTEX_PYTHON is not an executable: $PYTHON_CMD" >&2
+    exit 1
+  fi
+elif command -v python3 &>/dev/null; then
   PYTHON_CMD="python3"
 elif command -v python &>/dev/null; then
   PYTHON_CMD="python"
@@ -40,5 +63,25 @@ else
   exit 1
 fi
 
+# Runs cortex.cli like "python -m cortex.cli" would, except that modules in the current
+# directory are not importable, and that a missing package is reported in one line.
+LAUNCHER='
+import sys
+
+sys.path = [path for path in sys.path if path]
+sys.argv[0] = "cortex"
+try:
+    from cortex.cli import main
+except ModuleNotFoundError as error:
+    import os
+    import shlex
+
+    package = os.path.join(os.environ["DOTFILES"], "src", "cortex")
+    install = [sys.executable, "-m", "pip", "install", "-e", package]
+    command = " ".join(map(shlex.quote, install))
+    sys.exit(f"Error: cortex needs its Python packages ({error}). Run: {command}")
+main()
+'
+
 # Run cortex with all arguments
-exec "$PYTHON_CMD" -m cortex.cli "$@"
+exec "$PYTHON_CMD" -c "$LAUNCHER" "$@"

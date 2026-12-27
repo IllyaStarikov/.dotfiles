@@ -7,7 +7,10 @@ Provides access to MLX models optimized for Apple Silicon.
 import asyncio
 import json
 import logging
+import os
 import re
+import shutil
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -17,12 +20,64 @@ from . import BaseProvider, ModelCapability, ModelInfo, ProviderType
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODELS_DIR = "~/.cache/mlx_models"
+
+# Where older versions downloaded to, whatever the config said
+LEGACY_MODELS_DIR = "~/.cache/mlx"
+
+
+def mlx_models_dir(provider_config: Optional[Dict[str, Any]] = None) -> Path:
+    """Return the directory that holds downloaded MLX models."""
+    return Path((provider_config or {}).get("models_dir") or DEFAULT_MODELS_DIR).expanduser()
+
+
+def hub_cache_dir() -> Path:
+    """Return the cache of the HuggingFace tools, which mlx_lm loads models from by id."""
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"]).expanduser()
+    cache_home = os.environ.get("XDG_CACHE_HOME") or "~/.cache"
+    hf_home = os.environ.get("HF_HOME") or f"{cache_home}/huggingface"
+    return Path(hf_home).expanduser() / "hub"
+
+
+def _is_complete(model_dir: Path) -> bool:
+    """Whether a directory holds a model, and not the start or the remains of a download."""
+    return (model_dir / "config.json").is_file() and any(
+        weights.is_file() for weights in model_dir.glob("*.safetensors")
+    )
+
+
+def _find_downloaded(provider_config: Optional[Dict[str, Any]], model_id: str) -> Optional[Path]:
+    """Return the copy of a model that cortex downloaded, or None."""
+    for root in (mlx_models_dir(provider_config), Path(LEGACY_MODELS_DIR).expanduser()):
+        model_dir = root / model_id.replace("/", "_")
+        if _is_complete(model_dir):
+            return model_dir
+    return None
+
+
+def find_local_model(provider_config: Optional[Dict[str, Any]], model_id: str) -> Optional[Path]:
+    """Return the directory of a complete local copy of a model, or None."""
+    snapshots = hub_cache_dir() / f"models--{model_id.replace('/', '--')}" / "snapshots"
+    return _find_downloaded(provider_config, model_id) or next(
+        filter(_is_complete, snapshots.glob("*")), None
+    )
+
+
+def mlx_model_source(provider_config: Optional[Dict[str, Any]], model_id: str) -> str:
+    """Return what to pass to mlx_lm as the model: the downloaded copy if any, else the id.
+
+    Given an id, mlx_lm looks only in the HuggingFace cache and downloads what is not there.
+    """
+    return str(_find_downloaded(provider_config, model_id) or model_id)
+
 
 class MLXProvider(BaseProvider):
     """Provider for MLX models on Apple Silicon."""
 
     MLX_HUB_API = "https://huggingface.co/api/models"
-    MLX_SERVER_PORT = 8080
+    HUB_TIMEOUT = aiohttp.ClientTimeout(total=30)
+    HUB_FIELDS = ("safetensors", "pipeline_tag", "tags", "downloads", "likes", "library_name")
 
     @property
     def provider_type(self) -> ProviderType:
@@ -37,24 +92,32 @@ class MLXProvider(BaseProvider):
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         """Initialize MLX provider."""
         super().__init__(config)
-        self.mlx_path = Path.home() / ".cache" / "mlx"
+        self.mlx_path = mlx_models_dir(self.config)
+        self.port = self.config.get("port", 8080)
         self.server_process = None
 
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
+    def _local_path(self, model_id: str) -> Path:
+        """Return where a model is downloaded to."""
+        return self.mlx_path / model_id.replace("/", "_")
+
+    async def fetch_models(self) -> List[ModelInfo]:
         """Fetch MLX models from HuggingFace Hub."""
         models = []
 
-        try:
-            # Fetch MLX models from HuggingFace
-            async with aiohttp.ClientSession() as session:
-                params = {
-                    "author": "mlx-community",  # Use author instead of filter
-                    "sort": "downloads",
-                    "direction": "-1",
-                    "limit": "100",  # Get top 100 models
-                }
+        # Everything needed comes from the one list request. Asking for fields by name
+        # replaces the hub's default set, so each field used below has to be listed.
+        params = [
+            ("author", "mlx-community"),
+            ("sort", "downloads"),
+            ("direction", "-1"),
+            ("limit", "100"),
+        ] + [("expand[]", field) for field in self.HUB_FIELDS]
 
-                async with session.get(self.MLX_HUB_API, params=params) as response:
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    self.MLX_HUB_API, params=params, timeout=self.HUB_TIMEOUT
+                ) as response:
                     if response.status == 200:
                         data = await response.json()
 
@@ -65,151 +128,125 @@ class MLXProvider(BaseProvider):
                             # But double-check just in case
                             if not (
                                 model_id.startswith("mlx-community/")
-                                or "mlx" in model_data.get("library_name", "")
+                                or "mlx" in (model_data.get("library_name") or "")
                             ):
                                 continue
 
                             # Extract model info from the data
-                            model_info = await self._parse_huggingface_model(session, model_data)
+                            model_info = self._parse_huggingface_model(model_data)
                             if model_info:
                                 models.append(model_info)
 
                         logger.info(f"Fetched {len(models)} MLX models from HuggingFace")
+                    else:
+                        logger.warning(
+                            f"HuggingFace returned HTTP {response.status} for the MLX model list"
+                        )
         except Exception as e:
-            logger.error(f"Failed to fetch MLX models: {e}")
+            # repr, because a timeout has an empty message
+            logger.error(f"Failed to fetch MLX models: {e!r}")
 
         # Also check local models
         local_models = await self._scan_local_models()
 
         # Merge local models with fetched ones
-        model_ids = {m.id for m in models}
+        fetched = {m.id: m for m in models}
         for local_model in local_models:
-            if local_model.id not in model_ids:
+            hub_model = fetched.get(local_model.id)
+            if hub_model is None:
                 models.append(local_model)
+            else:
+                # What is on disk is exact; the hub entry may be an estimate.
+                hub_model.size_gb = local_model.size_gb
+                hub_model.ram_gb = local_model.ram_gb
+                hub_model.recommended_ram = local_model.recommended_ram
+                hub_model.context_window = local_model.context_window or hub_model.context_window
+                hub_model.metadata["size_unknown"] = False
 
         return models
 
-    async def _parse_huggingface_model(
-        self, session: aiohttp.ClientSession, model_data: Dict[str, Any]
-    ) -> Optional[ModelInfo]:
-        """Parse HuggingFace model data into ModelInfo."""
+    def _parse_huggingface_model(self, model_data: Dict[str, Any]) -> Optional[ModelInfo]:
+        """Parse an entry of the HuggingFace model list into ModelInfo."""
         try:
             model_id = model_data.get("id", "")
             model_name = model_id.split("/")[-1] if "/" in model_id else model_id
 
-            # Extract metadata from tags and model card
-            tags = model_data.get("tags", [])
-            downloads = model_data.get("downloads", 0)
-            likes = model_data.get("likes", 0)
+            tags = model_data.get("tags") or []
+            downloads = model_data.get("downloads") or 0
+            likes = model_data.get("likes") or 0
 
-            # Try to fetch model details from HuggingFace
-            model_details = {}
-            try:
-                detail_url = f"https://huggingface.co/api/models/{model_id}"
-                async with session.get(detail_url) as resp:
-                    if resp.status == 200:
-                        model_details = await resp.json()
-            except (aiohttp.ClientError, asyncio.TimeoutError):
-                # HuggingFace API errors are expected for some models
-                pass
+            # Published file size, or an estimate from the name for repos without it
+            size_bytes = (model_data.get("safetensors") or {}).get("totalFileSize") or 0
+            size_gb = size_bytes / 1024**3 or self._extract_size_from_name(model_name) or 0
 
-            # Extract from model details or infer
-            siblings = model_details.get("siblings", [])
-
-            # Calculate actual size from file siblings
-            size_gb = 0
-            for sibling in siblings:
-                if sibling.get("rfilename", "").endswith((".gguf", ".safetensors", ".bin")):
-                    size_bytes = sibling.get("size", 0)
-                    size_gb += size_bytes / (1024**3)
-
-            # If no size from API, extract from model name
-            if size_gb == 0:
-                size_gb = self._extract_size_from_name(model_name)
-
-            # Extract or infer capabilities
-            capabilities = self._extract_capabilities(model_name, tags, model_details)
-
-            # Extract context from model card or name
-            context = self._extract_context(model_name, model_details)
-
-            # Calculate score based on downloads and likes
-            score = min(100, 50 + (downloads // 1000) + (likes // 10))
+            capabilities = self._extract_capabilities(model_name, tags, model_data)
+            context = self._extract_context(model_name, model_data)
 
             # Check if model is downloaded locally
-            local_path = self.mlx_path / model_id.replace("/", "_")
-            is_downloaded = local_path.exists()
-
-            # Get description from model card
-            description = model_details.get("cardData", {}).get("description", "")
-            if not description:
-                description = "MLX model optimized for Apple Silicon"
+            local_path = find_local_model(self.config, model_id)
 
             return ModelInfo(
                 id=model_id,
                 name=model_name,
                 provider="mlx",
-                size_gb=size_gb if size_gb > 0 else self._extract_size_from_name(model_name),
-                ram_gb=(size_gb if size_gb > 0 else self._extract_size_from_name(model_name)) * 1.2,
+                size_gb=size_gb,
+                ram_gb=size_gb * 1.2,
                 context_window=context,
                 capabilities=capabilities,
                 online=False,
                 open_source=True,
-                recommended_ram=(
-                    size_gb if size_gb > 0 else self._extract_size_from_name(model_name)
-                )
-                * 1.2,
-                description=description[:200]
-                if description
-                else "MLX model optimized for Apple Silicon",
-                score=score,
+                recommended_ram=size_gb * 1.2,
+                description="MLX model optimized for Apple Silicon",
                 downloads=downloads,
                 likes=likes,
                 metadata={
-                    "downloaded": is_downloaded,
-                    "local_path": str(local_path) if is_downloaded else None,
+                    "downloaded": local_path is not None,
+                    "local_path": str(local_path) if local_path else None,
+                    "size_unknown": size_gb == 0,
                     "tags": tags,
-                    "library": model_details.get("library_name"),
-                    "pipeline_tag": model_details.get("pipeline_tag"),
+                    "library": model_data.get("library_name"),
+                    "pipeline_tag": model_data.get("pipeline_tag"),
                 },
             )
         except Exception as e:
             logger.debug(f"Failed to parse model {model_data.get('id')}: {e}")
             return None
 
-    def _extract_size_from_name(self, model_name: str) -> float:
-        """Extract model size in GB from name using regex."""
+    def _extract_size_from_name(self, model_name: str) -> Optional[float]:
+        """Estimate the size in GB from the parameter count and bit width in the name.
+
+        Returns None when the name has no parameter count.
+        """
         model_lower = model_name.lower()
 
-        # Try to extract parameter count with regex
+        bits_match = re.search(r"(\d+)-?bit", model_lower)
+        bits = int(bits_match.group(1)) if bits_match else 4
+
         size_patterns = [
-            (r"(\d+\.?\d*)b", 1.0),  # billions of parameters
+            (r"(\d+(?:\.\d+)?)b(?!it)", 1.0),  # billions of parameters, but not "4bit"
             (r"(\d+)m", 0.001),  # millions of parameters
         ]
 
-        for pattern, multiplier in size_patterns:
+        for pattern, billions in size_patterns:
             match = re.search(pattern, model_lower)
             if match:
-                param_count = float(match.group(1))
-                # Rough estimate: 4-bit quantization
-                return param_count * multiplier * 0.5  # 0.5 GB per billion params at 4-bit
+                return float(match.group(1)) * billions * bits / 8
 
-        # Default size if can't extract
-        return 3.8
+        return None
 
     def _extract_context(self, model_name: str, model_details: Dict[str, Any]) -> int:
-        """Extract context window from model details or name."""
+        """Extract context window from model details or name; 0 when it is unknown."""
         model_lower = model_name.lower()
 
         # Check model config if available
-        config = model_details.get("config", {})
+        config = model_details.get("config") or {}
         if "max_position_embeddings" in config:
             return config["max_position_embeddings"]
 
         # Extract from name with regex
         context_patterns = [
+            # No pattern for "1m": in a model name, "82M" is a parameter count.
             (r"(\d+)k", 1024),  # e.g., 32k, 128k
-            (r"(\d+)m", 1048576),  # e.g., 1m, 2m
         ]
 
         for pattern, multiplier in context_patterns:
@@ -227,7 +264,7 @@ class MLXProvider(BaseProvider):
         elif "codellama" in model_lower:
             return 16384
 
-        return 8192  # Default
+        return 0
 
     def _extract_capabilities(
         self, model_name: str, tags: List[str], model_details: Dict[str, Any]
@@ -235,7 +272,7 @@ class MLXProvider(BaseProvider):
         """Extract capabilities from model metadata."""
         capabilities = []
         model_lower = model_name.lower()
-        pipeline_tag = model_details.get("pipeline_tag", "")
+        pipeline_tag = model_details.get("pipeline_tag") or ""
 
         # Check tags first
         if "code" in tags or "text-generation" in tags:
@@ -274,67 +311,76 @@ class MLXProvider(BaseProvider):
 
         return capabilities
 
+    def _local_model_dirs(self) -> Dict[str, Path]:
+        """Map the id of every complete local model to its directory."""
+        model_ids = []
+        for root in (self.mlx_path, Path(LEGACY_MODELS_DIR).expanduser()):
+            # A dot marks a download in progress
+            model_ids += [d.name.replace("_", "/", 1) for d in sorted(root.glob("[!.]*"))]
+        # The cache is shared with other tools; only this organization is known to be MLX
+        for repo_dir in sorted(hub_cache_dir().glob("models--mlx-community--*")):
+            model_ids.append(repo_dir.name[len("models--") :].replace("--", "/", 1))
+
+        found = {model_id: find_local_model(self.config, model_id) for model_id in model_ids}
+        return {model_id: model_dir for model_id, model_dir in found.items() if model_dir}
+
     async def _scan_local_models(self) -> List[ModelInfo]:
         """Scan for locally downloaded MLX models."""
         models = []
 
-        if not self.mlx_path.exists():
-            return models
+        for model_id, model_dir in self._local_model_dirs().items():
+            try:
+                config = json.loads((model_dir / "config.json").read_text())
 
-        try:
-            # Look for model directories
-            for model_dir in self.mlx_path.iterdir():
-                if model_dir.is_dir():
-                    # Try to load model config
-                    config_path = model_dir / "config.json"
-                    if config_path.exists():
-                        with open(config_path, "r") as f:
-                            config = json.load(f)
+                # Get actual size on disk
+                size_gb = sum(f.stat().st_size for f in model_dir.rglob("*") if f.is_file()) / (
+                    1024**3
+                )
 
-                        model_id = model_dir.name.replace("_", "/")
-                        model_name = model_id.split("/")[-1]
+                # Extract capabilities from config
+                capabilities = [ModelCapability.CHAT]
+                architectures = config.get("architectures", [])
+                if any("Code" in arch for arch in architectures):
+                    capabilities.insert(0, ModelCapability.CODE)
 
-                        # Get actual size on disk
-                        size_gb = sum(
-                            f.stat().st_size for f in model_dir.rglob("*") if f.is_file()
-                        ) / (1024**3)
-
-                        # Extract capabilities from config
-                        capabilities = []
-                        architectures = config.get("architectures", [])
-                        if any("Code" in arch for arch in architectures):
-                            capabilities.extend([ModelCapability.CODE, ModelCapability.CHAT])
-                        else:
-                            capabilities.append(ModelCapability.CHAT)
-
-                        model_info = ModelInfo(
-                            id=model_id,
-                            name=model_name,
-                            provider="mlx",
-                            size_gb=size_gb,
-                            ram_gb=size_gb * 1.2,
-                            context_window=config.get("max_position_embeddings", 8192),
-                            capabilities=capabilities,
-                            online=False,
-                            open_source=True,
-                            recommended_ram=size_gb * 1.2,
-                            description="Local MLX model",
-                            score=70,
-                            metadata={
-                                "downloaded": True,
-                                "local_path": str(model_dir),
-                                "model_type": config.get("model_type"),
-                                "architectures": architectures,
-                            },
-                        )
-                        models.append(model_info)
-        except Exception as e:
-            logger.debug(f"Error scanning local models: {e}")
+                models.append(
+                    ModelInfo(
+                        id=model_id,
+                        name=model_id.split("/")[-1],
+                        provider="mlx",
+                        size_gb=size_gb,
+                        ram_gb=size_gb * 1.2,
+                        context_window=config.get("max_position_embeddings", 0),
+                        capabilities=capabilities,
+                        online=False,
+                        open_source=True,
+                        recommended_ram=size_gb * 1.2,
+                        description="Local MLX model",
+                        metadata={
+                            "downloaded": True,
+                            "local_path": str(model_dir),
+                            "model_type": config.get("model_type"),
+                            "architectures": architectures,
+                        },
+                    )
+                )
+            except Exception as e:
+                logger.debug(f"Error reading local model {model_id}: {e}")
 
         return models
 
     async def download_model(self, model_id: str, progress_callback=None) -> bool:
-        """Download an MLX model from HuggingFace."""
+        """Download an MLX model from HuggingFace.
+
+        An existing copy stays in place until the new one is complete.
+
+        mlx_lm shows its progress on the terminal itself, so progress_callback is never
+        called. None hides the progress bars.
+        """
+        final_path = self._local_path(model_id)
+        output_path = final_path.with_name(f".{final_path.name}.partial")
+        old_path = final_path.with_name(f".{final_path.name}.old")
+
         try:
             # Check if model is already quantized (has "bit" in name)
             is_quantized = any(
@@ -343,119 +389,54 @@ class MLXProvider(BaseProvider):
 
             # Ensure MLX models directory exists
             self.mlx_path.mkdir(parents=True, exist_ok=True)
-            output_path = self.mlx_path / model_id.replace("/", "_")
 
-            # Remove existing model directory if it exists (for re-download)
+            # Left over from a killed download; mlx_lm refuses to write to an existing path
             if output_path.exists():
-                import shutil
-
                 shutil.rmtree(output_path)
-                logger.info(f"Removed existing model at {output_path}")
 
-            # Build command - don't quantize already quantized models
-            if is_quantized:
-                # Download without quantization for pre-quantized models
-                cmd = ["mlx_lm", "convert", "--hf-path", model_id, "--mlx-path", str(output_path)]
-            else:
-                # Apply quantization for full precision models
-                cmd = [
-                    "mlx_lm",
-                    "convert",
-                    "--hf-path",
-                    model_id,
-                    "--mlx-path",
-                    str(output_path),
-                    "-q",
-                ]
+            # The command may be missing although the running Python has the module
+            cmd = ["mlx_lm"] if shutil.which("mlx_lm") else [sys.executable, "-m", "mlx_lm"]
+            cmd += ["convert", "--hf-path", model_id, "--mlx-path", str(output_path)]
+            if not is_quantized:
+                cmd.append("-q")
 
-            # Check if mlx_lm is installed
-            check_cmd = await asyncio.create_subprocess_exec(
-                "which", "mlx_lm", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await check_cmd.communicate()
+            env = dict(os.environ)
+            if not progress_callback:
+                env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
-            if check_cmd.returncode != 0:
-                # Try using Python module directly
-                if is_quantized:
-                    cmd = [
-                        "python",
-                        "-m",
-                        "mlx_lm.convert",
-                        "--hf-path",
-                        model_id,
-                        "--mlx-path",
-                        str(output_path),
-                    ]
-                else:
-                    cmd = [
-                        "python",
-                        "-m",
-                        "mlx_lm.convert",
-                        "--hf-path",
-                        model_id,
-                        "--mlx-path",
-                        str(output_path),
-                        "-q",
-                    ]
-
-            process = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-
-            # Monitor output for progress
-            total_size = 0
-            downloaded = 0
-
-            while True:
-                line = await process.stdout.readline()
-                if not line:
-                    break
-
-                line_text = line.decode().strip()
-
-                # Parse download progress from output
-                if "Downloading" in line_text:
-                    # Extract file size if available
-                    size_match = re.search(r"(\d+\.?\d*)\s*(GB|MB|KB)", line_text)
-                    if size_match:
-                        size = float(size_match.group(1))
-                        unit = size_match.group(2)
-                        if unit == "GB":
-                            total_size = size * 1024 * 1024 * 1024
-                        elif unit == "MB":
-                            total_size = size * 1024 * 1024
-                        elif unit == "KB":
-                            total_size = size * 1024
-
-                # Update progress if callback provided
-                if progress_callback and total_size > 0:
-                    # Estimate progress (simplified)
-                    downloaded += len(line)
-                    progress_callback(downloaded, total_size)
-
+            # The output is not captured: the progress bars need a terminal, and a pipe that
+            # nobody reads would block the child once it is full.
+            process = await asyncio.create_subprocess_exec(*cmd, env=env)
             await process.wait()
 
             if process.returncode == 0:
+                if final_path.exists():
+                    shutil.rmtree(old_path, ignore_errors=True)
+                    final_path.rename(old_path)
+                try:
+                    output_path.rename(final_path)
+                except OSError:
+                    if old_path.exists():
+                        old_path.rename(final_path)
+                    raise
+                shutil.rmtree(old_path, ignore_errors=True)
                 logger.info(f"Successfully downloaded {model_id}")
-
-                # Create marker for downloaded model
-                local_path = self.mlx_path / model_id.replace("/", "_")
-                local_path.mkdir(parents=True, exist_ok=True)
-
                 return True
             else:
-                stderr_output = await process.stderr.read()
-                logger.error(f"Failed to download {model_id}: {stderr_output.decode()}")
+                logger.error(
+                    f"Failed to download {model_id}: mlx_lm exited with status {process.returncode}"
+                )
                 return False
 
         except Exception as e:
             logger.error(f"Error downloading model {model_id}: {e}")
             return False
+        finally:
+            shutil.rmtree(output_path, ignore_errors=True)
 
     async def is_model_available(self, model_id: str) -> bool:
         """Check if a model is available locally."""
-        local_path = self.mlx_path / model_id.replace("/", "_")
-        return local_path.exists()
+        return find_local_model(self.config, model_id) is not None
 
     async def start_server(self, model_id: str, **kwargs) -> bool:
         """Start MLX server with specified model."""
@@ -463,7 +444,8 @@ class MLXProvider(BaseProvider):
             # Stop existing server if running
             await self.stop_server()
 
-            cmd = ["mlx_lm.server", "--model", model_id, "--port", str(self.MLX_SERVER_PORT)]
+            cmd = ["mlx_lm.server", "--port", str(self.port)]
+            cmd += ["--model", mlx_model_source(self.config, model_id)]
 
             self.server_process = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -502,6 +484,6 @@ class MLXProvider(BaseProvider):
         """Get MLX server status."""
         return {
             "running": self.server_process is not None and self.server_process.returncode is None,
-            "port": self.MLX_SERVER_PORT,
+            "port": self.port,
             "type": "mlx",
         }

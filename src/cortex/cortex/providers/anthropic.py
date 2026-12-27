@@ -4,7 +4,6 @@ Anthropic Claude Provider
 Provides access to Claude models via Anthropic API.
 """
 
-import asyncio
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -25,6 +24,15 @@ class AnthropicProvider(BaseProvider):
     name = "claude"
 
     ANTHROPIC_API = "https://api.anthropic.com/v1"
+    API_VERSION = "2026-10-21"
+    LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+    # Stops a server that never reports the last page
+    MAX_PAGES = 20
+
+    # Shown when the API cannot be asked. Source, with context window and output limit:
+    # https://platform.claude.com/docs/en/models/overview
+    FALLBACK_MODEL_IDS = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5")
+    FALLBACK_LIMITS = {"max_input_tokens": 1000000, "max_tokens": 128000}
 
     @property
     def provider_type(self) -> ProviderType:
@@ -42,228 +50,66 @@ class AnthropicProvider(BaseProvider):
         # Try multiple environment variable names
         self.api_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or ""
 
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
-        """Fetch available Claude models."""
-        models = []
-
-        # Always use the known Claude models list
-        # (Anthropic doesn't have a public models endpoint)
-        # These are the current Claude models as of January 2025
-        known_models = [
-            # Claude 3.5 Models
-            {
-                "id": "claude-3-5-sonnet-20241022",
-                "name": "Claude 3.5 Sonnet (Oct 2024)",
-                "tier": "sonnet",
-                "context": 200000,
-                "output": 8192,
-            },
-            {
-                "id": "claude-3-5-haiku-20241022",
-                "name": "Claude 3.5 Haiku (Oct 2024)",
-                "tier": "haiku",
-                "context": 200000,
-                "output": 8192,
-            },
-            # Claude 3 Opus
-            {
-                "id": "claude-3-opus-20240229",
-                "name": "Claude 3 Opus",
-                "tier": "opus",
-                "context": 200000,
-                "output": 4096,
-            },
-            # Claude 3 Sonnet
-            {
-                "id": "claude-3-sonnet-20240229",
-                "name": "Claude 3 Sonnet",
-                "tier": "sonnet",
-                "context": 200000,
-                "output": 4096,
-            },
-            # Claude 3 Haiku
-            {
-                "id": "claude-3-haiku-20240307",
-                "name": "Claude 3 Haiku",
-                "tier": "haiku",
-                "context": 200000,
-                "output": 4096,
-            },
-            # Claude 2 Models (Legacy)
-            {
-                "id": "claude-2.1",
-                "name": "Claude 2.1",
-                "tier": "legacy",
-                "context": 200000,
-                "output": 4096,
-            },
-            {
-                "id": "claude-2.0",
-                "name": "Claude 2.0",
-                "tier": "legacy",
-                "context": 100000,
-                "output": 4096,
-            },
-            # Claude Instant (Legacy)
-            {
-                "id": "claude-instant-1.2",
-                "name": "Claude Instant 1.2",
-                "tier": "instant",
-                "context": 100000,
-                "output": 4096,
-            },
-        ]
-
-        for model_data in known_models:
-            model_info = self._create_model_info(
-                model_data["id"],
-                {
-                    "name": model_data["name"],
-                    "tier": model_data["tier"],
-                    "context_window": model_data["context"],
-                    "max_output_tokens": model_data["output"],
-                },
-            )
-            models.append(model_info)
-
-        logger.info(f"Loaded {len(models)} Claude models")
+    async def fetch_models(self) -> List[ModelInfo]:
+        """Fetch available Claude models, or a short static list if the API cannot be asked."""
+        models = await self._fetch_from_api() if self.api_key else None
+        if models is None:
+            return self._get_fallback_models()
+        logger.info(f"Fetched {len(models)} models from the Anthropic API")
         return models
 
-    async def _probe_available_models(self, session, headers) -> List[ModelInfo]:
-        """Probe for available models by testing completions endpoint."""
+    async def _fetch_from_api(self) -> Optional[List[ModelInfo]]:
+        """Return the models the API lists, which leaves out retired ones; None on failure."""
+        headers = {"x-api-key": self.api_key, "anthropic-version": self.API_VERSION}
+        params = {"limit": 1000}
         models = []
-
-        # Minimal list of model IDs to probe - these are the known patterns
-        probe_ids = [
-            # Just probe the base names, we'll expand variants if they work
-            "claude-opus-4-1",
-            "claude-opus-4",
-            "claude-sonnet-4",
-            "claude-3-7-sonnet",
-            "claude-3-5-sonnet",
-            "claude-3-5-haiku",
-            "claude-3-opus",
-            "claude-3-sonnet",
-            "claude-3-haiku",
-            "claude-2.1",
-            "claude-2.0",
-            "claude-instant-1.2",
-        ]
-
-        for model_id in probe_ids:
-            try:
-                # Try a minimal completion to see if model exists
-                payload = {
-                    "model": model_id,
-                    "messages": [{"role": "user", "content": "Hi"}],
-                    "max_tokens": 1,
-                }
-
-                async with session.post(
-                    f"{self.ANTHROPIC_API}/messages",
-                    headers=headers,
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as response:
-                    if response.status in [200, 400]:  # 400 might mean model exists but bad params
-                        models.append(self._create_model_info(model_id, {}))
-
-                        # If base model works, try dated versions
-                        if response.status == 200:
-                            await self._probe_model_variants(session, headers, model_id, models)
-
-            except Exception:
-                pass
-
+        try:
+            async with aiohttp.ClientSession() as session:
+                for _ in range(self.MAX_PAGES):
+                    async with session.get(
+                        f"{self.ANTHROPIC_API}/models",
+                        headers=headers,
+                        params=dict(params),
+                        timeout=self.LIST_TIMEOUT,
+                    ) as response:
+                        if response.status != 200:
+                            logger.warning(
+                                f"Anthropic returned HTTP {response.status} for the model list"
+                            )
+                            return None
+                        data = await response.json()
+                    models += [self._create_model_info(m["id"], m) for m in data.get("data", [])]
+                    if not data.get("has_more") or not data.get("last_id"):
+                        break
+                    params["after_id"] = data["last_id"]
+        except Exception as e:
+            # Not the text of the error, which can quote the request
+            logger.warning(f"Failed to fetch the Anthropic model list: {type(e).__name__}")
+            return None
         return models
-
-    async def _probe_model_variants(
-        self, session, headers, base_model_id: str, models: List[ModelInfo]
-    ):
-        """Probe for dated variants of a model."""
-        # Common date patterns to try
-        date_patterns = [
-            "20250805",
-            "20250514",
-            "20250219",  # 2025 dates
-            "20241022",
-            "20240620",
-            "20240307",
-            "20240229",  # 2024 dates
-        ]
-
-        for date in date_patterns:
-            variant_id = f"{base_model_id}-{date}"
-            try:
-                payload = {
-                    "model": variant_id,
-                    "messages": [{"role": "user", "content": "Hi"}],
-                    "max_tokens": 1,
-                }
-
-                async with session.post(
-                    f"{self.ANTHROPIC_API}/messages",
-                    headers=headers,
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as response:
-                    if response.status in [200, 400]:
-                        models.append(self._create_model_info(variant_id, {}))
-            except (aiohttp.ClientError, asyncio.TimeoutError):
-                # Expected errors when model doesn't exist or network issues
-                pass
 
     def _get_fallback_models(self) -> List[ModelInfo]:
-        """Get minimal fallback list of known models."""
-        # Absolute minimal list - just the main models
-        fallback_ids = [
-            "claude-opus-4-1-20250805",
-            "claude-opus-4-20250514",
-            "claude-sonnet-4-20250514",
-            "claude-3-7-sonnet-20250219",
-            "claude-3-5-sonnet-20241022",
-            "claude-3-5-haiku-20241022",
-            "claude-3-opus-20240229",
-            "claude-3-sonnet-20240229",
-            "claude-3-haiku-20240307",
-            "claude-2.1",
-            "claude-2.0",
-            "claude-instant-1.2",
+        """Return the models to show when the API cannot be asked."""
+        details = {**self.FALLBACK_LIMITS, "capabilities": {"image_input": {"supported": True}}}
+        return [
+            self._create_model_info(model_id, details, from_api=False)
+            for model_id in self.FALLBACK_MODEL_IDS
         ]
 
-        return [self._create_model_info(model_id, {}) for model_id in fallback_ids]
-
-    def _create_model_info(self, model_id: str, api_data: Dict[str, Any]) -> ModelInfo:
-        """Create ModelInfo using ONLY API data when available."""
-        # Anthropic API provides: created_at, display_name, id, type
-        # Use display_name from API if available
+    def _create_model_info(
+        self, model_id: str, api_data: Dict[str, Any], from_api: bool = True
+    ) -> ModelInfo:
+        """Create ModelInfo from an entry of the API's model list."""
         name = api_data.get("display_name") or self._format_model_name(model_id)
 
-        # Since Anthropic API doesn't provide these, we use reasonable defaults
-        # These are NOT hardcoded per model - just sensible defaults
-        context = 200000  # Most Claude models support 200k
-        output = 8192  # Standard output for most models
+        # Both can be null
+        context = api_data.get("max_input_tokens") or 200000
+        output = api_data.get("max_tokens") or 8192
 
-        # All Claude models support these basic capabilities
         capabilities = [ModelCapability.CHAT, ModelCapability.CODE]
-
-        # Add vision for Claude 3+ models (based on version in ID)
-        if any(x in model_id.lower() for x in ["claude-3", "claude-4", "opus", "sonnet", "haiku"]):
-            if "instant" not in model_id.lower():
-                capabilities.append(ModelCapability.VISION)
-
-        # Claude 4 models are multimodal
-        if (
-            "claude-4" in model_id.lower()
-            or "opus-4" in model_id.lower()
-            or "sonnet-4" in model_id.lower()
-        ):
-            capabilities.append(ModelCapability.MULTIMODAL)
-
-        # Use created_at from API to determine relative age/capability
-        created_at = api_data.get("created_at")
-        # Score calculation is used internally by the model ranking system
-        self._calculate_score_from_created_date(created_at, model_id)
+        image_input = (api_data.get("capabilities") or {}).get("image_input") or {}
+        if image_input.get("supported"):
+            capabilities += [ModelCapability.VISION, ModelCapability.MULTIMODAL]
 
         description = f"{name} - Anthropic language model"
 
@@ -282,7 +128,7 @@ class AnthropicProvider(BaseProvider):
             metadata={
                 "output_tokens": output,
                 "available": self._check_api_key(),
-                "from_api": bool(api_data),
+                "from_api": from_api,
             },
         )
 
@@ -332,49 +178,6 @@ class AnthropicProvider(BaseProvider):
                 formatted_parts.append(part.title())
 
         return "Claude " + " ".join(formatted_parts)
-
-    def _calculate_score_from_created_date(self, created_at: str, model_id: str) -> int:
-        """Calculate a score based on creation date and model tier."""
-        # Base score from model tier (inferred from name)
-        model_lower = model_id.lower()
-
-        if "opus" in model_lower:
-            base_score = 90
-        elif "sonnet" in model_lower:
-            base_score = 80
-        elif "haiku" in model_lower:
-            base_score = 70
-        elif "instant" in model_lower:
-            base_score = 50
-        else:
-            base_score = 60
-
-        # Adjust based on version if present
-        if "4" in model_id:
-            base_score += 5
-        elif "3.7" in model_id or "3-7" in model_id:
-            base_score += 3
-        elif "3.5" in model_id or "3-5" in model_id:
-            base_score += 2
-        elif "3" in model_id:
-            base_score += 1
-
-        # Newer models get slight bonus based on created_at
-        if created_at:
-            try:
-                from datetime import datetime
-
-                created_date = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                days_old = (datetime.now(created_date.tzinfo) - created_date).days
-                if days_old < 30:
-                    base_score += 2
-                elif days_old < 90:
-                    base_score += 1
-            except (ValueError, TypeError):
-                # Date parsing failed, use base score
-                pass
-
-        return min(99, base_score)  # Cap at 99
 
     def _check_api_key(self) -> bool:
         """Check if API key is configured."""

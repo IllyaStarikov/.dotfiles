@@ -6,12 +6,44 @@ Manages all AI model providers and their dynamic model discovery.
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+# Legacy/user-typed spellings mapped to canonical registry names
+PROVIDER_ALIASES = {"anthropic": "claude", "google": "gemini"}
+
+CLOUD_PROVIDERS = ("claude", "openai", "gemini")
+
+
+def canonical_provider(name: str) -> str:
+    """Return the registry name for a provider name or alias."""
+    return PROVIDER_ALIASES.get(name, name)
+
+
+def infer_provider(model_id: str) -> Optional[str]:
+    """Guess the provider from the form of a model id; None when it says nothing."""
+    model = model_id.lower()
+    # HuggingFace ids cannot contain a colon, but Ollama ids can contain a slash
+    if ":" in model:
+        return "openai" if model.startswith("ft:") else "ollama"
+    # mlx_lm calls the directory it converts a model into mlx_model
+    if "/" in model or model.startswith("mlx"):
+        return "mlx"
+    if model.startswith("claude-"):
+        return "claude"
+    # gpt-oss is a family of open models that the OpenAI API does not serve
+    if re.match(r"(gpt-(?!oss)|chatgpt-|o\d)", model):
+        return "openai"
+    if model.startswith("gemini-"):
+        return "gemini"
+    return None
 
 
 class ModelCapability(Enum):
@@ -53,6 +85,15 @@ class ModelInfo:
     description: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def size_unknown(self) -> bool:
+        """Whether size_gb and ram_gb are 0 because nobody published them."""
+        return bool(self.metadata.get("size_unknown"))
+
+    def fits_in(self, ram_gb: float) -> bool:
+        """Whether the model is known to run in ram_gb; cloud models always do."""
+        return self.online or (not self.size_unknown and self.ram_gb <= ram_gb)
+
 
 class BaseProvider(ABC):
     """Abstract base class for all model providers."""
@@ -67,8 +108,6 @@ class BaseProvider(ABC):
         self.config = config or {}
         if not self.name:
             self.name = self.__class__.__name__.replace("Provider", "").lower()
-        self.models_cache: List[ModelInfo] = []
-        self.last_fetch = None
 
     @property
     @abstractmethod
@@ -82,8 +121,12 @@ class BaseProvider(ABC):
         """Whether this provider requires an API key."""
         pass
 
+    def missing_key_hint(self) -> Optional[str]:
+        """Say which API key to set, if the provider lists no models without it."""
+        return None
+
     @abstractmethod
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
+    async def fetch_models(self) -> List[ModelInfo]:
         """Fetch available models from the provider."""
         pass
 
@@ -112,18 +155,16 @@ class BaseProvider(ABC):
         """Get the current server status."""
         pass
 
-    def estimate_ram_usage(self, model_size_gb: float) -> float:
-        """Estimate RAM usage for a model."""
-        # Rule of thumb: quantized models need ~1.2x their size in RAM
-        return model_size_gb * 1.2
-
     def calculate_model_score(self, model: ModelInfo) -> float:
         """Calculate a power/capability score for the model."""
         # Basic scoring based on size and capabilities
         base_score = 0.0
 
         # Size contribution (larger = more capable generally)
-        if model.size_gb < 2:
+        if model.online:
+            # The size of a cloud model is not known; rank it with the large local ones
+            base_score += 60
+        elif model.size_gb < 2:
             base_score += 10
         elif model.size_gb < 4:
             base_score += 20
@@ -176,37 +217,37 @@ class ProviderRegistry:
         self._providers[provider.name] = provider
         logger.info(f"Registered provider: {provider.name}")
 
-    def unregister(self, name: str) -> None:
-        """Unregister a provider."""
-        if name in self._providers:
-            del self._providers[name]
-            logger.info(f"Unregistered provider: {name}")
-
-    # Legacy/user-typed spellings mapped to canonical registry names
-    _ALIASES = {"anthropic": "claude", "google": "gemini"}
-
     def get_provider(self, name: str) -> Optional[BaseProvider]:
         """Get a specific provider by name (aliases accepted)."""
         provider = self._providers.get(name)
         if provider is None:
-            provider = self._providers.get(self._ALIASES.get(name, ""))
+            provider = self._providers.get(canonical_provider(name))
         return provider
 
     def list_providers(self) -> List[str]:
         """List all registered provider names."""
         return list(self._providers.keys())
 
-    async def fetch_all_models(self, force_refresh: bool = False) -> Dict[str, List[ModelInfo]]:
-        """Fetch models from all registered providers."""
+    async def fetch_all_models(self, provider: Optional[str] = None) -> Dict[str, List[ModelInfo]]:
+        """Fetch models from all registered providers, or only from the one named.
+
+        The result is keyed by registry name, also when provider is an alias. It is empty
+        when provider is not registered.
+        """
+        providers = self._providers
+        if provider:
+            selected = self.get_provider(provider)
+            providers = {selected.name: selected} if selected else {}
+
         results = {}
         tasks = []
 
-        for name, provider in self._providers.items():
-            tasks.append(self._fetch_provider_models(name, provider, force_refresh))
+        for name, provider_obj in providers.items():
+            tasks.append(self._fetch_provider_models(name, provider_obj))
 
         provider_results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        for name, models in zip(self._providers.keys(), provider_results):
+        for name, models in zip(providers.keys(), provider_results):
             if isinstance(models, Exception):
                 logger.error(f"Failed to fetch models from {name}: {models}")
                 results[name] = []
@@ -215,12 +256,10 @@ class ProviderRegistry:
 
         return results
 
-    async def _fetch_provider_models(
-        self, name: str, provider: BaseProvider, force_refresh: bool
-    ) -> List[ModelInfo]:
+    async def _fetch_provider_models(self, name: str, provider: BaseProvider) -> List[ModelInfo]:
         """Fetch models from a single provider."""
         try:
-            models = await provider.fetch_models(force_refresh)
+            models = await provider.fetch_models()
             # Calculate scores for each model
             for model in models:
                 model.score = provider.calculate_model_score(model)
@@ -255,8 +294,16 @@ class ProviderRegistry:
 
         return categorized
 
-    async def initialize_providers(self, config: Dict[str, Any]) -> None:
-        """Initialize all providers with configuration."""
+    async def initialize_providers(
+        self, config: Dict[str, Any], state_dir: Optional[Path] = None
+    ) -> None:
+        """Initialize all providers with configuration.
+
+        Args:
+            config: The loaded cortex configuration.
+            state_dir: Where providers keep PID files and logs; the default state directory
+                when not given.
+        """
         from .anthropic import AnthropicProvider
         from .google import GoogleProvider
         from .mlx import MLXProvider
@@ -268,7 +315,7 @@ class ProviderRegistry:
             self.register(MLXProvider(config.get("providers", {}).get("mlx", {})))
 
         if config.get("providers", {}).get("ollama", {}).get("enabled", True):
-            self.register(OllamaProvider(config.get("providers", {}).get("ollama", {})))
+            self.register(OllamaProvider(config.get("providers", {}).get("ollama", {}), state_dir))
 
         if config.get("providers", {}).get("claude", {}).get("enabled", False):
             self.register(AnthropicProvider(config.get("providers", {}).get("claude", {})))

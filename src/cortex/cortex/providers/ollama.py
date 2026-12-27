@@ -5,20 +5,22 @@ Ollama Provider for local model hosting.
 import asyncio
 import json
 import logging
-import os
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import aiohttp
+import psutil
 
+from .. import servers
+from ..config import StateDir
 from . import BaseProvider, ModelCapability, ModelInfo, ProviderType
 
 logger = logging.getLogger(__name__)
 
-# Use DOTFILES environment variable if set, otherwise fall back to default
-DOTFILES = Path(os.environ.get("DOTFILES", str(Path.home() / ".dotfiles")))
+# A pull may take hours, so there is no total limit. Ollama sends nothing while it verifies
+# the digest of a large layer, hence the long read limit.
+PULL_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=300)
 
 
 class OllamaProvider(BaseProvider):
@@ -36,15 +38,16 @@ class OllamaProvider(BaseProvider):
         """Ollama doesn't require an API key."""
         return False
 
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    def __init__(self, config: Optional[Dict[str, Any]] = None, state_dir: Optional[Path] = None):
         """Initialize Ollama provider."""
         super().__init__(config)
+        self.state = StateDir(state_dir)
         self.port = config.get("port", 11434) if config else 11434
         self.api_url = f"http://localhost:{self.port}/api"
 
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
-        """Fetch available Ollama models from API."""
-        models = []
+    async def fetch_models(self) -> List[ModelInfo]:
+        """Fetch the installed models, or a short static list if the server does not answer."""
+        models = None
 
         try:
             # Get locally installed models from /api/tags
@@ -52,9 +55,10 @@ class OllamaProvider(BaseProvider):
                 async with session.get(f"{self.api_url}/tags") as response:
                     if response.status == 200:
                         data = await response.json()
+                        models = []
                         # API returns: models array with name, model, modified_at,
                         # size, digest, details
-                        for model_data in data.get("models", []):
+                        for model_data in data.get("models") or []:
                             # For each model, get detailed info from /api/show
                             model_info = await self._get_model_details(session, model_data)
                             if model_info:
@@ -65,12 +69,8 @@ class OllamaProvider(BaseProvider):
         except Exception as e:
             logger.warning(f"Failed to fetch Ollama models: {e}")
 
-        # Only use minimal fallback if API is completely unavailable
-        if not models:
+        if models is None:
             models = self._get_minimal_fallback()
-
-        self.models_cache = models
-        self.last_fetch = datetime.now()
 
         return models
 
@@ -153,7 +153,9 @@ class OllamaProvider(BaseProvider):
         capabilities = []
 
         # Check the capabilities field if present
-        api_caps = details.get("capabilities", [])
+        api_caps = details.get("capabilities") or []
+        if "embedding" in api_caps and "completion" not in api_caps:
+            return [ModelCapability.EMBEDDING]
         if "completion" in api_caps or not api_caps:
             capabilities.append(ModelCapability.CHAT)
         if "vision" in api_caps:
@@ -262,7 +264,9 @@ class OllamaProvider(BaseProvider):
             async with aiohttp.ClientSession() as session:
                 data = {"name": model_id, "stream": True}
 
-                async with session.post(f"{self.api_url}/pull", json=data) as response:
+                async with session.post(
+                    f"{self.api_url}/pull", json=data, timeout=PULL_TIMEOUT
+                ) as response:
                     if response.status != 200:
                         logger.error(f"Failed to pull model {model_id}: HTTP {response.status}")
                         return False
@@ -297,13 +301,18 @@ class OllamaProvider(BaseProvider):
                             except (json.JSONDecodeError, UnicodeDecodeError):
                                 pass
 
-            return True
+            logger.error(f"Pull of {model_id} ended before Ollama reported success")
+            return False
         except Exception as e:
-            logger.error(f"Failed to download Ollama model {model_id}: {e}")
+            # repr, because a timeout has an empty message
+            logger.error(f"Failed to download Ollama model {model_id}: {e!r}")
             return False
 
     async def is_model_available(self, model_id: str) -> bool:
         """Check if a model is available locally."""
+        # As in Ollama, no tag means :latest. A colon before the last slash belongs to a port.
+        if ":" not in model_id.split("/")[-1]:
+            model_id += ":latest"
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(f"{self.api_url}/tags") as response:
@@ -331,7 +340,7 @@ class OllamaProvider(BaseProvider):
         # Start Ollama server
         logger.info("Starting Ollama server...")
         try:
-            log_file = DOTFILES / "config/cortex/logs/ollama_server.log"
+            log_file = self.state.server_log("ollama")
             log_file.parent.mkdir(parents=True, exist_ok=True)
 
             with open(log_file, "a") as log:
@@ -340,7 +349,7 @@ class OllamaProvider(BaseProvider):
                 )
 
             # Save PID for later stop
-            pid_file = DOTFILES / "config/cortex/ollama_server.pid"
+            pid_file = self.state.pid_file("ollama")
             pid_file.write_text(str(process.pid))
 
             # Wait for server to be ready
@@ -355,26 +364,13 @@ class OllamaProvider(BaseProvider):
             return False
 
     async def stop_server(self) -> bool:
-        """Stop Ollama server."""
-        pid_file = DOTFILES / "config/cortex/ollama_server.pid"
-        if pid_file.exists():
-            try:
-                pid = int(pid_file.read_text())
-                os.kill(pid, 15)  # SIGTERM
-                pid_file.unlink()
-                logger.info("Ollama server stopped")
-                return True
-            except (OSError, ProcessLookupError, ValueError):
-                logger.warning("Ollama process not found, cleaning up PID file")
-                pid_file.unlink(missing_ok=True)
-        else:
-            # Fallback: try pkill
-            result = subprocess.run(["pkill", "-f", "ollama serve"], capture_output=True)
-            if result.returncode == 0:
-                logger.info("Ollama server stopped")
-                return True
-            else:
-                logger.info("No Ollama server found running")
+        """Stop the Ollama server if cortex started it; leave any other one running."""
+        try:
+            stopped = servers.stop_from_pid_file(self.state.pid_file("ollama"), "ollama")
+        except (OSError, psutil.Error) as e:
+            logger.error(f"Failed to stop Ollama server: {e}")
+            return False
+        logger.info("Ollama server stopped" if stopped else "No Ollama server started by cortex")
         return True
 
     async def get_server_status(self) -> Dict[str, Any]:

@@ -1,3 +1,6 @@
+# Cortex settings. Cortex only reads this file: what changes while it is used (the selected
+# model, server status, download history) goes to ${XDG_STATE_HOME:-~/.local/state}/cortex and
+# wins over the values here.
 version: 0.1.0
 mode: offline
 providers:

@@ -12,7 +12,26 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 import psutil
 
+from .providers.mlx import mlx_models_dir
+
 logger = logging.getLogger(__name__)
+
+PROBE_TIMEOUT = aiohttp.ClientTimeout(total=2)
+
+# Overall levels, mildest first
+LEVELS = ("healthy", "degraded", "warning", "critical")
+
+# What a check status means for the whole system. A server that is offline is no issue: it
+# runs only while it is wanted.
+STATUS_LEVELS = {
+    "healthy": "healthy",
+    "offline": "healthy",
+    "error": "degraded",
+    "degraded": "degraded",
+    "timeout": "degraded",
+    "warning": "warning",
+    "critical": "critical",
+}
 
 
 class HealthMonitor:
@@ -31,6 +50,16 @@ class HealthMonitor:
         }
         self.last_check = {}
         self.status = {}
+        self.configure({})
+
+    def configure(self, config: Dict[str, Any]) -> None:
+        """Point the checks at the configured model directory and server ports."""
+        providers = config.get("providers", {})
+        self.mlx_models_dir = mlx_models_dir(providers.get("mlx"))
+        self.ports = {
+            "mlx": providers.get("mlx", {}).get("port", 8080),
+            "ollama": providers.get("ollama", {}).get("port", 11434),
+        }
 
     async def run_health_checks(self, checks: Optional[List[str]] = None) -> Dict[str, Any]:
         """Run specified health checks or all if none specified."""
@@ -41,16 +70,16 @@ class HealthMonitor:
             if check_name in self.checks:
                 try:
                     result = await self.checks[check_name]()
-                    results[check_name] = result
-                    self.status[check_name] = result
-                    self.last_check[check_name] = time.time()
                 except Exception as e:
                     logger.error(f"Health check '{check_name}' failed: {e}")
-                    results[check_name] = {
+                    result = {
                         "status": "error",
-                        "message": str(e),
+                        "message": str(e) or repr(e),
                         "timestamp": time.time(),
                     }
+                results[check_name] = result
+                self.status[check_name] = result
+                self.last_check[check_name] = time.time()
 
         return results
 
@@ -61,23 +90,23 @@ class HealthMonitor:
             memory = psutil.virtual_memory()
             disk = psutil.disk_usage(Path.home())
 
-            status = "healthy"
+            severities = ["healthy"]
             issues = []
 
             if cpu_percent > 90:
-                status = "warning"
+                severities.append("warning")
                 issues.append(f"High CPU usage: {cpu_percent}%")
 
             if memory.percent > 90:
-                status = "critical" if memory.percent > 95 else "warning"
+                severities.append("critical" if memory.percent > 95 else "warning")
                 issues.append(f"High memory usage: {memory.percent}%")
 
             if disk.percent > 90:
-                status = "critical" if disk.percent > 95 else "warning"
+                severities.append("critical" if disk.percent > 95 else "warning")
                 issues.append(f"Low disk space: {100 - disk.percent:.1f}% free")
 
             return {
-                "status": status,
+                "status": max(severities, key=LEVELS.index),
                 "cpu_percent": cpu_percent,
                 "memory_percent": memory.percent,
                 "memory_available_gb": memory.available / (1024**3),
@@ -89,49 +118,37 @@ class HealthMonitor:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    async def check_mlx_server(self, port: int = 8080) -> Dict[str, Any]:
-        """Check if MLX server is running and responsive."""
+    async def _probe(self, url: str, key: str, port: int) -> Dict[str, Any]:
+        """Ask a server for its models, which it lists under key."""
+        result = {"status": "error", "running": False, "port": port}
         try:
             async with aiohttp.ClientSession() as session:
-                url = f"http://localhost:{port}/v1/models"
-                async with session.get(url, timeout=2) as response:
+                async with session.get(url, timeout=PROBE_TIMEOUT) as response:
                     if response.status == 200:
-                        data = await response.json()
-                        return {
-                            "status": "healthy",
-                            "running": True,
-                            "port": port,
-                            "models": len(data.get("data", [])),
-                            "timestamp": time.time(),
-                        }
+                        models = (await response.json()).get(key) or []
+                        result.update(status="healthy", running=True, models=len(models))
+                    else:
+                        result["message"] = f"HTTP {response.status}"
+        # The order matters: some of aiohttp's timeouts are an OSError as well, and some of
+        # its errors are not
         except asyncio.TimeoutError:
-            return {
-                "status": "timeout",
-                "running": False,
-                "port": port,
-                "message": "Server not responding",
-                "timestamp": time.time(),
-            }
-        except Exception:
-            return {"status": "offline", "running": False, "port": port, "timestamp": time.time()}
+            result.update(status="timeout", message="Server not responding")
+        except OSError:
+            result["status"] = "offline"
+        except (aiohttp.ClientError, ValueError, AttributeError) as e:
+            result["message"] = f"Unexpected answer ({type(e).__name__})"
+        result["timestamp"] = time.time()
+        return result
 
-    async def check_ollama_server(self, port: int = 11434) -> Dict[str, Any]:
+    async def check_mlx_server(self) -> Dict[str, Any]:
+        """Check if MLX server is running and responsive."""
+        port = self.ports["mlx"]
+        return await self._probe(f"http://localhost:{port}/v1/models", "data", port)
+
+    async def check_ollama_server(self) -> Dict[str, Any]:
         """Check if Ollama server is running."""
-        try:
-            async with aiohttp.ClientSession() as session:
-                url = f"http://localhost:{port}/api/tags"
-                async with session.get(url, timeout=2) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        return {
-                            "status": "healthy",
-                            "running": True,
-                            "port": port,
-                            "models": len(data.get("models", [])),
-                            "timestamp": time.time(),
-                        }
-        except (ConnectionError, OSError, asyncio.TimeoutError):
-            return {"status": "offline", "running": False, "port": port, "timestamp": time.time()}
+        port = self.ports["ollama"]
+        return await self._probe(f"http://localhost:{port}/api/tags", "models", port)
 
     async def check_api_keys(self) -> Dict[str, Any]:
         """Check if API keys are configured."""
@@ -190,7 +207,7 @@ class HealthMonitor:
         """Check available disk space for model storage."""
         try:
             paths = [
-                Path.home() / ".cache" / "mlx_models",
+                self.mlx_models_dir,
                 Path.home() / ".ollama" / "models",
                 Path.home() / ".cache" / "huggingface",
             ]
@@ -217,11 +234,14 @@ class HealthMonitor:
     async def check_model_cache(self) -> Dict[str, Any]:
         """Check model cache status."""
         try:
-            mlx_path = Path.home() / ".cache" / "mlx_models"
-            ollama_path = Path.home() / ".ollama" / "models"
+            # A dot marks a download in progress
+            mlx_models = len(list(self.mlx_models_dir.glob("[!.]*/config.json")))
 
-            mlx_models = len(list(mlx_path.glob("*"))) if mlx_path.exists() else 0
-            ollama_models = len(list(ollama_path.glob("*"))) if ollama_path.exists() else 0
+            server = await self.check_ollama_server()
+            if server.get("running"):
+                ollama_models = server["models"]
+            else:
+                ollama_models = self._count_ollama_manifests()
 
             return {
                 "status": "healthy",
@@ -233,22 +253,29 @@ class HealthMonitor:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
+    def _count_ollama_manifests(self) -> int:
+        """Count the models on disk: one file per registry/namespace/model/tag.
+
+        Some installations also have a manifests-v2; a tag that is in both counts once.
+        """
+        root = Path.home() / ".ollama" / "models"
+        tags = set()
+        for manifests in (root / "manifests", root / "manifests-v2"):
+            tags |= {p.relative_to(manifests) for p in manifests.glob("*/*/*/*") if p.is_file()}
+        return len(tags)
+
     def get_summary(self) -> Dict[str, Any]:
         """Get a summary of all health checks."""
         overall_status = "healthy"
         issues = []
 
-        for check_name, status in self.status.items():
-            if status.get("status") == "critical":
-                overall_status = "critical"
-                issues.append(f"{check_name}: {status.get('message', 'Critical issue')}")
-            elif status.get("status") == "warning" and overall_status != "critical":
-                overall_status = "warning"
-                issues.append(f"{check_name}: {status.get('message', 'Warning')}")
-            elif status.get("status") == "error":
-                if overall_status not in ["critical", "warning"]:
-                    overall_status = "degraded"
-                issues.append(f"{check_name}: {status.get('message', 'Error')}")
+        for check_name, result in self.status.items():
+            status = result.get("status", "unknown")
+            level = STATUS_LEVELS.get(status, "degraded")
+            if level != "healthy":
+                overall_status = max(overall_status, level, key=LEVELS.index)
+                reason = result.get("message") or "; ".join(result.get("issues", [])) or status
+                issues.append(f"{check_name}: {reason}")
 
         return {
             "overall_status": overall_status,

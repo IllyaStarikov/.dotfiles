@@ -24,12 +24,25 @@ class GoogleProvider(BaseProvider):
 
     GOOGLE_AI_API = "https://generativelanguage.googleapis.com/v1beta"
 
-    # Minimal fallback for when API is unavailable
+    LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+    # Stops a server that never reports the last page
+    MAX_PAGES = 20
+
+    # Shown when the API cannot be asked, in the form the API uses. Source:
+    # https://aistudio.google.com/docs/models
     FALLBACK_MODELS = [
-        "gemini-2.0-flash-exp",
-        "gemini-1.5-pro-latest",
-        "gemini-1.5-flash-latest",
-        "gemini-1.0-pro",
+        {
+            "name": f"models/{model_id}",
+            "displayName": name,
+            "description": "Takes text, images, video, audio and documents",
+            "inputTokenLimit": 1048576,
+            "outputTokenLimit": 65536,
+            "supportedGenerationMethods": ["generateContent"],
+        }
+        for model_id, name in (
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+        )
     ]
 
     @property
@@ -52,231 +65,72 @@ class GoogleProvider(BaseProvider):
             or ""
         )
 
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
-        """Fetch available Gemini models."""
-        models = []
-
-        # Known Gemini models as of January 2025
-        known_models = [
-            # Gemini 2.0 Flash (Experimental)
-            {
-                "id": "gemini-2.0-flash-exp",
-                "name": "Gemini 2.0 Flash Experimental",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "experimental",
-            },
-            {
-                "id": "gemini-2.0-flash-thinking-exp",
-                "name": "Gemini 2.0 Flash Thinking",
-                "context": 32767,
-                "output": 8192,
-                "tier": "experimental",
-            },
-            # Gemini 1.5 Pro models
-            {
-                "id": "gemini-1.5-pro",
-                "name": "Gemini 1.5 Pro",
-                "context": 2097152,
-                "output": 8192,
-                "tier": "pro",
-            },
-            {
-                "id": "gemini-1.5-pro-latest",
-                "name": "Gemini 1.5 Pro Latest",
-                "context": 2097152,
-                "output": 8192,
-                "tier": "pro",
-            },
-            {
-                "id": "gemini-1.5-pro-002",
-                "name": "Gemini 1.5 Pro 002",
-                "context": 2097152,
-                "output": 8192,
-                "tier": "pro",
-            },
-            {
-                "id": "gemini-1.5-pro-001",
-                "name": "Gemini 1.5 Pro 001",
-                "context": 2097152,
-                "output": 8192,
-                "tier": "pro",
-            },
-            # Gemini 1.5 Flash models
-            {
-                "id": "gemini-1.5-flash",
-                "name": "Gemini 1.5 Flash",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            {
-                "id": "gemini-1.5-flash-latest",
-                "name": "Gemini 1.5 Flash Latest",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            {
-                "id": "gemini-1.5-flash-002",
-                "name": "Gemini 1.5 Flash 002",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            {
-                "id": "gemini-1.5-flash-001",
-                "name": "Gemini 1.5 Flash 001",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            {
-                "id": "gemini-1.5-flash-8b",
-                "name": "Gemini 1.5 Flash 8B",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            {
-                "id": "gemini-1.5-flash-8b-latest",
-                "name": "Gemini 1.5 Flash 8B Latest",
-                "context": 1048576,
-                "output": 8192,
-                "tier": "flash",
-            },
-            # Gemini 1.0 Pro (Legacy)
-            {
-                "id": "gemini-1.0-pro",
-                "name": "Gemini 1.0 Pro",
-                "context": 32768,
-                "output": 8192,
-                "tier": "legacy",
-            },
-            {
-                "id": "gemini-1.0-pro-latest",
-                "name": "Gemini 1.0 Pro Latest",
-                "context": 32768,
-                "output": 8192,
-                "tier": "legacy",
-            },
-            {
-                "id": "gemini-1.0-pro-001",
-                "name": "Gemini 1.0 Pro 001",
-                "context": 32768,
-                "output": 8192,
-                "tier": "legacy",
-            },
-            # Gemini Pro Vision (Legacy)
-            {
-                "id": "gemini-pro-vision",
-                "name": "Gemini Pro Vision",
-                "context": 16384,
-                "output": 2048,
-                "tier": "legacy",
-            },
-        ]
-
-        fetched_ids = set()
-
-        # Try to fetch from API if we have a key
-        if self.api_key:
-            try:
-                async with aiohttp.ClientSession() as session:
-                    url = f"{self.GOOGLE_AI_API}/models?key={self.api_key}"
-                    async with session.get(url, timeout=5) as response:
-                        if response.status == 200:
-                            data = await response.json()
-                            api_models = data.get("models", [])
-
-                            for model_data in api_models:
-                                model_name = model_data.get("name", "")
-                                model_id = (
-                                    model_name.split("/")[-1] if "/" in model_name else model_name
-                                )
-
-                                # Only include generative models
-                                if "gemini" in model_id.lower():
-                                    fetched_ids.add(model_id)
-                                    # Find known model data or use defaults
-                                    known = next(
-                                        (m for m in known_models if m["id"] == model_id), None
-                                    )
-                                    if known:
-                                        metadata = self._infer_model_metadata(
-                                            model_id,
-                                            {
-                                                **model_data,
-                                                "context": known["context"],
-                                                "output": known["output"],
-                                                "tier": known["tier"],
-                                            },
-                                        )
-                                    else:
-                                        metadata = self._infer_model_metadata(model_id, model_data)
-
-                                    model_info = ModelInfo(
-                                        id=model_id,
-                                        name=metadata["name"],
-                                        provider="gemini",
-                                        size_gb=0,
-                                        ram_gb=0,
-                                        context_window=metadata["context"],
-                                        capabilities=metadata["capabilities"],
-                                        online=True,
-                                        open_source=False,
-                                        recommended_ram=0,
-                                        description=metadata["description"],
-                                        metadata={
-                                            "output_tokens": metadata["output"],
-                                            "available": True,
-                                            "from_api": True,
-                                        },
-                                    )
-                                    model_info.score = metadata["score"]
-                                    models.append(model_info)
-
-                            logger.info(f"Fetched {len(models)} models from Google AI API")
-            except Exception as e:
-                logger.warning(f"Failed to fetch from Google AI API: {e}")
-
-        # Add known models that weren't fetched from API
-        existing_ids = {m.id for m in models}
-        for known in known_models:
-            if known["id"] not in existing_ids:
-                metadata = self._infer_model_metadata(
-                    known["id"],
-                    {
-                        "context": known["context"],
-                        "output": known["output"],
-                        "tier": known.get("tier", "standard"),
-                        "displayName": known["name"],
-                    },
-                )
-
-                model_info = ModelInfo(
-                    id=known["id"],
-                    name=known["name"],
-                    provider="gemini",
-                    size_gb=0,
-                    ram_gb=0,
-                    context_window=known["context"],
-                    capabilities=metadata["capabilities"],
-                    online=True,
-                    open_source=False,
-                    recommended_ram=0,
-                    description=metadata["description"],
-                    metadata={
-                        "output_tokens": known["output"],
-                        "available": self._check_api_key(),
-                        "from_api": False,
-                    },
-                )
-                model_info.score = metadata["score"]
-                models.append(model_info)
-
-        logger.info(f"Total {len(models)} Gemini models available")
+    async def fetch_models(self) -> List[ModelInfo]:
+        """Fetch available Gemini models, or a short static list if the API cannot be asked."""
+        models = await self._fetch_from_api() if self.api_key else None
+        if models is None:
+            return [self._create_model_info(m, from_api=False) for m in self.FALLBACK_MODELS]
+        logger.info(f"Fetched {len(models)} models from Google AI API")
         return models
+
+    async def _fetch_from_api(self) -> Optional[List[ModelInfo]]:
+        """Return the Gemini models that generate content; None if the request fails."""
+        # In a header, because URLs end up in error messages
+        headers = {"x-goog-api-key": self.api_key}
+        params = {"pageSize": 1000}
+        models = []
+        try:
+            async with aiohttp.ClientSession() as session:
+                for _ in range(self.MAX_PAGES):
+                    async with session.get(
+                        f"{self.GOOGLE_AI_API}/models",
+                        headers=headers,
+                        params=dict(params),
+                        timeout=self.LIST_TIMEOUT,
+                    ) as response:
+                        if response.status != 200:
+                            logger.warning(
+                                f"Google AI API returned HTTP {response.status} for the model list"
+                            )
+                            return None
+                        data = await response.json()
+                    models += [
+                        self._create_model_info(m)
+                        for m in data.get("models", [])
+                        if "gemini" in m.get("name", "").lower()
+                        and "generateContent" in m.get("supportedGenerationMethods", [])
+                    ]
+                    if not data.get("nextPageToken"):
+                        break
+                    params["pageToken"] = data["nextPageToken"]
+        except Exception as e:
+            # Not the text of the error, which can quote the request
+            logger.warning(f"Failed to fetch from Google AI API: {type(e).__name__}")
+            return None
+        return models
+
+    def _create_model_info(self, model_data: Dict[str, Any], from_api: bool = True) -> ModelInfo:
+        """Create ModelInfo from an entry of the API's model list."""
+        model_id = model_data["name"].split("/")[-1]
+        metadata = self._infer_model_metadata(model_id, model_data)
+        return ModelInfo(
+            id=model_id,
+            name=metadata["name"],
+            provider="gemini",
+            size_gb=0,
+            ram_gb=0,
+            context_window=metadata["context"],
+            capabilities=metadata["capabilities"],
+            online=True,
+            open_source=False,
+            recommended_ram=0,
+            description=metadata["description"],
+            metadata={
+                "output_tokens": metadata["output"],
+                "available": self._check_api_key(),
+                "from_api": from_api,
+            },
+        )
 
     def _infer_model_metadata(self, model_id: str, model_data: Dict[str, Any]) -> Dict[str, Any]:
         """Extract metadata from API response - Google provides excellent metadata!"""
@@ -291,7 +145,6 @@ class GoogleProvider(BaseProvider):
             "output": model_data.get("outputTokenLimit", 8192),
             "capabilities": self._extract_capabilities_from_api(model_data),
             "description": model_data.get("description", ""),
-            "score": self._calculate_score_from_api(model_data, model_id),
             # Store additional API metadata
             "version": model_data.get("version"),
             "base_model": model_data.get("baseModelId"),
@@ -312,8 +165,10 @@ class GoogleProvider(BaseProvider):
                 )
             elif "embedding" in model_id.lower():
                 metadata["description"] = "Text embedding model"
+            elif metadata["version"]:
+                metadata["description"] = f"Gemini model v{metadata['version']}"
             else:
-                metadata["description"] = f"Gemini model v{metadata.get('version', '1.0')}"
+                metadata["description"] = "Gemini model"
 
         return metadata
 
@@ -394,51 +249,6 @@ class GoogleProvider(BaseProvider):
                 capabilities.append(ModelCapability.CODE)
 
         return capabilities if capabilities else [ModelCapability.CHAT]
-
-    def _calculate_score_from_api(self, model_data: Dict[str, Any], model_id: str) -> int:
-        """Calculate score based on API data."""
-        score = 70  # Base score
-
-        # Adjust based on version
-        version = model_data.get("version", "")
-        if version:
-            try:
-                v = float(version)
-                if v >= 2.0:
-                    score += 20
-                elif v >= 1.5:
-                    score += 15
-                elif v >= 1.0:
-                    score += 5
-            except (ValueError, KeyError):
-                # Version parsing failed, continue with base score
-                pass
-
-        # Adjust based on context size
-        context = model_data.get("inputTokenLimit", 0)
-        if context >= 2000000:
-            score += 10
-        elif context >= 1000000:
-            score += 8
-        elif context >= 128000:
-            score += 5
-        elif context >= 32000:
-            score += 2
-
-        # Thinking models get bonus
-        if model_data.get("thinking"):
-            score += 5
-
-        # Model tier inference from name
-        model_lower = model_id.lower()
-        if "pro" in model_lower and "1.5" in model_lower:
-            score += 5
-        elif "flash" in model_lower and "8b" not in model_lower:
-            score += 3
-        elif "8b" in model_lower:
-            score -= 5
-
-        return min(99, score)
 
     def _check_api_key(self) -> bool:
         """Check if API key is configured."""

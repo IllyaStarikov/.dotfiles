@@ -9,7 +9,6 @@ __version__ = "0.1.0"
 __author__ = "Illya Starikov"
 
 from .config import Config
-from .core import Cortex
 from .providers import ProviderRegistry
 
-__all__ = ["Cortex", "Config", "ProviderRegistry"]
+__all__ = ["Config", "ProviderRegistry"]

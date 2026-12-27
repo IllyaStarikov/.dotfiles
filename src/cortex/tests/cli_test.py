@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from click.testing import CliRunner
 from cortex.cli import cli
-from cortex.providers import ModelCapability, ProviderRegistry
+from cortex.providers import ModelCapability, ProviderRegistry, infer_provider
 
+import cortex
+from cortex import cli as cli_module
 from tests.fakes import FakeProvider, make_model, make_system_info
 
 
@@ -79,13 +81,21 @@ class TestCLIGroup(CLITestBase):
         self.assertEqual(result.exit_code, 0)
         self.assertIn("Cortex - Unified AI Model Management", result.output)
 
+    def test_every_command_has_help(self):
+        """Test that each command describes itself."""
+        for name, command in cli.commands.items():
+            with self.subTest(command=name):
+                result = self.runner.invoke(cli, [name, "--help"])
+                self.assertEqual(result.exit_code, 0)
+                self.assertIn(f"{name} [OPTIONS]", result.output)
+                self.assertTrue(command.get_short_help_str())
+
     def test_cli_version(self):
         """Test CLI version display."""
         result = self.runner.invoke(cli, ["--version"])
 
-        # Version option is not implemented; click exits 2 for the unknown
-        # option. Accept 0 in case it gets added later.
-        self.assertIn(str(result.exit_code), ["0", "2"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output, f"cortex, version {cortex.__version__}\n")
 
 
 class TestListCommand(CLITestBase):
@@ -111,6 +121,26 @@ class TestListCommand(CLITestBase):
         self.assertIn("tiny-llama:latest", result.output)
         self.assertNotIn("mlx-chat", result.output)
         self.assertNotIn("mlx-coder", result.output)
+        # Only the provider asked for is queried
+        self.assertEqual((self.ollama_provider.fetch_calls, self.mlx_provider.fetch_calls), (1, 0))
+
+    def test_list_provider_filter_accepts_alias(self):
+        """Test that an alias selects the provider it stands for."""
+        self.registry.register(FakeProvider("claude", [make_model("claude-x", "claude")]))
+
+        result = self.runner.invoke(cli, ["list", "--provider", "anthropic"])
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("claude-x", result.output)
+
+    def test_list_says_which_key_is_missing(self):
+        """Test the hint for a provider that lists nothing without a key."""
+        provider = FakeProvider("openai", [])
+        provider.missing_key_hint = lambda: "Set SOME_KEY"
+        self.registry.register(provider)
+
+        self.assertIn("Set SOME_KEY", self.runner.invoke(cli, ["list"]).output)
+        self.assertNotIn("Set SOME_KEY", self.runner.invoke(cli, ["list", "-p", "mlx"]).output)
 
     def test_list_capability_filter(self):
         """Test list command with capability filter."""
@@ -212,11 +242,11 @@ class TestModelCommand(CLITestBase):
         self.assertEqual(model_info["id"], "mlx-community/new-model")
         self.assertEqual(model_info["provider"], "mlx")
 
-    def test_model_set_unknown_provider_warns(self):
-        """Test setting a model with an unrecognizable id warns and aborts."""
+    def test_model_set_unknown_provider_fails(self):
+        """Test setting a model with an unrecognizable id fails and sets nothing."""
         result = self.runner.invoke(cli, ["model", "somemodel"])
 
-        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.exit_code, 1)
         self.assertIn("Could not infer provider", result.output)
         self.mock_config.update_current_model.assert_not_called()
 
@@ -232,23 +262,92 @@ class TestModelCommand(CLITestBase):
         self.assertEqual(model_info["provider"], "mlx")
         self.assertIn("chat", model_info["capabilities"])
 
+    def test_model_validation_queries_only_the_hinted_provider(self):
+        """Test --validate with a provider hint."""
+        result = self.runner.invoke(cli, ["model", "mlx-chat", "--validate", "-p", "ollama"])
+
+        self.assertIn("not found", result.output)
+        self.assertEqual((self.ollama_provider.fetch_calls, self.mlx_provider.fetch_calls), (1, 0))
+
     def test_model_set_with_validation_not_found(self):
         """Test setting a model with --validate when the model is missing."""
         result = self.runner.invoke(cli, ["model", "no-such-model", "--validate"])
 
-        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.exit_code, 1)
         self.assertIn("not found", result.output)
         self.mock_config.update_current_model.assert_not_called()
+
+    def test_model_set_local_model_named_like_a_cloud_one(self):
+        """Test that gpt in the id of an Ollama model does not make it an OpenAI one."""
+        self.runner.invoke(cli, ["model", "gpt-oss:20b"])
+
+        model_info = self.mock_config.update_current_model.call_args[0][0]
+        self.assertEqual((model_info["provider"], model_info["online"]), ("ollama", False))
+
+    def test_model_set_provider_alias(self):
+        """Test that an alias given with -p is saved under the registry name."""
+        self.runner.invoke(cli, ["model", "claude-x", "-p", "anthropic"])
+
+        model_info = self.mock_config.update_current_model.call_args[0][0]
+        self.assertEqual((model_info["provider"], model_info["online"]), ("claude", True))
+
+    def test_recommend_shows_the_score_without_a_scale(self):
+        """Test that a score, which bonuses can take above 100, is not printed as a share."""
+        self.mlx_provider._models[0].downloads = 20000
+        with patch("cortex.providers.BaseProvider.calculate_model_score", return_value=90):
+            result = self.runner.invoke(cli, ["model", "--recommend"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertRegex(result.output, r"Fitness Score: 1\d\d\.\d\s")
+        self.assertNotIn("/100", result.output)
+
+
+class TestInferProvider(unittest.TestCase):
+    """Test guessing the provider from a model id."""
+
+    def test_infer_provider(self):
+        """Test the ids each provider uses."""
+        for model_id, expected in {
+            "mlx-community/gpt-oss-20b": "mlx",
+            "mlx-community/claude-distill": "mlx",
+            "org/name": "mlx",
+            "mlx_model": "mlx",
+            "gpt-oss:20b": "ollama",
+            "hf.co/org/repo:Q4_K_M": "ollama",
+            "user/model:tag": "ollama",
+            "claude-opus": "claude",
+            "Claude-Opus": "claude",
+            "gpt-4o": "openai",
+            "chatgpt-4o-latest": "openai",
+            "o3-mini": "openai",
+            "ft:gpt-4o:org::id": "openai",
+            "gemini-pro": "gemini",
+            "gpt-oss": None,
+            "llama3.2": None,
+            "my-gpt-4": None,
+            "olmo2": None,
+        }.items():
+            with self.subTest(model_id=model_id):
+                self.assertEqual(infer_provider(model_id), expected)
 
 
 class TestDownloadCommand(CLITestBase):
     """Test the download command."""
 
+    def test_download_infers_provider(self):
+        """Test that the id decides, and the current provider only if it says nothing."""
+        self.mock_config.data["current_model"] = {"id": "x:1", "provider": "ollama"}
+        for model_id in ("org/repo", "hf.co/org/repo:Q4", "llama3.2"):
+            self.runner.invoke(cli, ["download", "--model", model_id])
+
+        self.assertEqual(self.mlx_provider.download_calls, ["org/repo"])
+        self.assertEqual(self.ollama_provider.download_calls, ["hf.co/org/repo:Q4", "llama3.2"])
+
     def test_download_no_model_configured(self):
         """Test download with neither --model nor a configured model."""
         result = self.runner.invoke(cli, ["download"])
 
-        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.exit_code, 1)
         self.assertIn("No model configured", result.output)
 
     def test_download_cloud_provider_skipped(self):
@@ -286,10 +385,59 @@ class TestDownloadCommand(CLITestBase):
 
         result = self.runner.invoke(cli, ["download", "--model", "new-model:latest"])
 
-        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.exit_code, 1)
         self.assertIn("Failed to download", result.output)
         self.assertEqual(len(self.mock_config.data["download_stats"]), 1)
         self.assertFalse(self.mock_config.data["download_stats"][0]["success"])
+
+    def test_download_failed_validation(self):
+        """Test that a download that --validate does not find is recorded, and is a failure."""
+        result = self.runner.invoke(cli, ["download", "--model", "new-model:latest", "-v"])
+
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("validation failed", result.output)
+        self.assertEqual(len(self.mock_config.data["download_stats"]), 1)
+        self.mock_config.save.assert_called()
+
+    def test_download_with_an_unusable_configuration(self):
+        """Test a model without an id, and a provider that is not enabled."""
+        for current, message in (
+            ({"provider": "mlx"}, "Invalid model configuration"),
+            ({"provider": "ollama", "id": "x:1"}, "Provider 'ollama' not found"),
+        ):
+            self.registry._providers.pop("ollama", None)
+            self.mock_config.data["current_model"] = current
+            result = self.runner.invoke(cli, ["download"])
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn(message, result.output)
+
+    def test_download_leaves_the_display_to_mlx_lm(self):
+        """Test that cortex draws a progress bar only for Ollama; mlx_lm draws its own."""
+        with patch("cortex.cli.Progress") as progress:
+            self.runner.invoke(cli, ["download", "-m", "org/repo"])
+            progress.assert_not_called()
+            self.assertIsNotNone(self.mlx_provider.progress_callback)
+
+            self.runner.invoke(cli, ["download", "-m", "org/repo", "--no-progress"])
+            self.assertIsNone(self.mlx_provider.progress_callback)
+
+            self.runner.invoke(cli, ["download", "-m", "x:1"])
+            progress.assert_called_once()
+
+    def test_download_progress_is_in_bytes(self):
+        """Test that the size of the download is shown, and not its percentage as a size."""
+
+        async def download(model_id, progress_callback):
+            progress_callback(1_000_000_000, 4_000_000_000)
+            return True
+
+        self.ollama_provider.download_model = download
+        with patch.object(cli_module.console, "_width", 200):
+            result = self.runner.invoke(cli, ["download", "-m", "x:1"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("1.0/4.0 GB", result.output)
+        self.assertIn(" 25%", result.output)
 
     def test_download_no_progress(self):
         """Test download with the progress bar disabled."""

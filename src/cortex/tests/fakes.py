@@ -54,6 +54,7 @@ class FakeProvider(BaseProvider):
         self._models = models
         self.download_result = download_result
         self.download_calls = []
+        self.fetch_calls = 0
         self.started_models = []
         self.stop_calls = 0
 
@@ -65,11 +66,13 @@ class FakeProvider(BaseProvider):
     def requires_api_key(self):
         return False
 
-    async def fetch_models(self, force_refresh=False):
+    async def fetch_models(self):
+        self.fetch_calls += 1
         return self._models
 
     async def download_model(self, model_id, progress_callback=None):
         self.download_calls.append(model_id)
+        self.progress_callback = progress_callback
         return self.download_result
 
     async def is_model_available(self, model_id):

@@ -19,7 +19,7 @@ setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/IllyaStarikov/.dotfiles/tree/main/src/cortex",
-    packages=find_packages(),
+    packages=find_packages(include=["cortex", "cortex.*"]),
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Developers",

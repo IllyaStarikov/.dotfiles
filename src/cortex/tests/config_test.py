@@ -8,8 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import click
 import yaml
-from cortex.config import Config, ConfigDefaults
+from cortex.config import Config, ConfigDefaults, StateDir
 
 
 class TestConfigDefaults(unittest.TestCase):
@@ -41,6 +42,19 @@ class TestConfigDefaults(unittest.TestCase):
 class TestConfig(unittest.TestCase):
     """Test Config class."""
 
+    KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
+
+    @classmethod
+    def setUpClass(cls):
+        """Remember the API keys of the environment, which loading a file can add to."""
+        cls.keys_before = [os.environ.get(key) for key in cls.KEYS]
+
+    @classmethod
+    def tearDownClass(cls):
+        """Check that the tests that follow get no other keys, without printing any."""
+        if [os.environ.get(key) for key in cls.KEYS] != cls.keys_before:
+            raise AssertionError("the API keys in the environment have changed")
+
     def setUp(self):
         """Set up test fixtures."""
         self.temp_dir = tempfile.mkdtemp()
@@ -48,6 +62,13 @@ class TestConfig(unittest.TestCase):
         self.private_dir = Path(self.temp_dir) / "private"
         self.config_dir.mkdir(parents=True)
         self.private_dir.mkdir(parents=True)
+        self.state_dir = Path(self.temp_dir) / "state" / "cortex"
+
+        # Nothing else: loading keys adds to the environment, and must not see real ones
+        env = {"XDG_STATE_HOME": str(self.state_dir.parent), "HOME": self.temp_dir}
+        env_patcher = patch.dict(os.environ, env, clear=True)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
 
     def tearDown(self):
         """Clean up test fixtures."""
@@ -62,8 +83,6 @@ class TestConfig(unittest.TestCase):
                 config = Config()
 
                 self.assertEqual(config.config_dir, self.config_dir)
-                self.assertTrue(config.config_dir.exists())
-                # Config file is only written on save(), not on init
                 self.assertEqual(config.config_file, self.config_dir / "config.yaml")
                 self.assertIsInstance(config.data, dict)
                 # Defaults are merged in
@@ -138,6 +157,87 @@ KEY_WITHOUT_VALUE=
                 self.assertEqual(os.environ.get("OPENAI_API_KEY"), "env-openai-key")
                 self.assertEqual(os.environ.get("GEMINI_API_KEY"), "env-gemini-key")
 
+    def _write_private(self, name, text):
+        """Write a file into the private directory."""
+        path = self.private_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_api_key_formats(self):
+        """Test the spellings of names and values that key files use."""
+        openai = {"OPENAI_API_KEY": "abc"}
+        cases = (
+            (".env", "export OPENAI_API_KEY=abc", openai),
+            (".env", "OPENAI_API_KEY = abc ", openai),
+            (".env", "OPENAI_API_KEY=abc # note", openai),
+            (".env", "OPENAI_API_KEY='abc' # note", openai),
+            (".env", 'OPENAI_API_KEY="a # b"', {"OPENAI_API_KEY": "a # b"}),
+            (".env", "OPENAI_API_KEY=a#b", {"OPENAI_API_KEY": "a#b"}),
+            (".env", "GOOGLE_API_KEY=abc", {"GEMINI_API_KEY": "abc"}),
+            (".env", "UNRELATED=abc", {}),
+            ("api_keys.yaml", "OPENAI_API_KEY: abc", openai),
+            (
+                "api_keys.yaml",
+                "claude: abc\ngoogle: def\ngithub: ghi",
+                {"ANTHROPIC_API_KEY": "abc", "GEMINI_API_KEY": "def"},
+            ),
+            ("config/api-keys.local.yaml", "api_keys:\n  openai: abc", openai),
+            ("config/api_keys.local.yaml", "api_keys:\n  openai: abc", openai),
+            # What the template holds: a reference to the variable, not a key
+            ("config/api_keys.local.yaml", "api_keys:\n  openai: ${OPENAI_API_KEY}", {}),
+            # The template itself is never read
+            ("config/api-keys.yaml", "api_keys:\n  openai: abc", {}),
+        )
+        for name, text, expected in cases:
+            with self.subTest(name=name, text=text), patch.dict(os.environ):
+                before = set(os.environ)
+                self._write_private(name, text)
+                self._config()
+                loaded = {key: os.environ[key] for key in set(os.environ) - before}
+                self.assertEqual(loaded, expected)
+                (self.private_dir / name).unlink()
+
+    def test_exported_api_key_wins(self):
+        """Test that a key in the shell is used, under any name the provider reads."""
+        self._write_private("api_keys.yaml", "openai: old\ngemini: old\nclaude: from-file")
+        os.environ.update(OPENAI_API_KEY="fresh", GOOGLE_API_KEY="fresh")
+
+        self._config()
+
+        self.assertEqual(os.environ["OPENAI_API_KEY"], "fresh")
+        self.assertNotIn("GEMINI_API_KEY", os.environ)
+        self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "from-file")
+
+    def test_broken_config_file_is_an_error(self):
+        """Test that settings in a file with a mistake are neither ignored nor lost."""
+        config_file = self.config_dir / "config.yaml"
+        for text, reason in (
+            ("mode: online\nproviders: {mlx: [}", "config.yaml:2:"),
+            ("mode: \x00", "config.yaml"),
+            ("- a\n- b", "expected a mapping"),
+            ("[]", "expected a mapping"),
+        ):
+            with self.subTest(text=text):
+                config_file.write_text(text)
+                with self.assertRaises(click.ClickException) as caught:
+                    self._config()
+                self.assertIn(reason, caught.exception.message)
+                self.assertNotIn("\n", caught.exception.message)
+                self.assertEqual(config_file.read_text(), text)
+
+    def test_empty_values_keep_the_defaults(self):
+        """Test a file, a section and a setting without a value."""
+        config_file = self.config_dir / "config.yaml"
+        for text in ("", "providers:\n", "providers:\n  mlx:\n"):
+            with self.subTest(text=text):
+                config_file.write_text(text)
+                config = self._config()
+                self.assertEqual(config.data["providers"], ConfigDefaults().providers)
+                config.update_current_model({"id": "m", "provider": "mlx"})
+
+        config_file.write_text("mode:\n")
+        self.assertIsNone(self._config().data["mode"])
+
     def test_update_current_model(self):
         """Test updating current model configuration."""
         with patch.object(Config, "DEFAULT_CONFIG_DIR", self.config_dir):
@@ -151,24 +251,101 @@ KEY_WITHOUT_VALUE=
                 self.assertEqual(config.data["current_model"]["id"], "gpt-4")
                 self.assertEqual(config.data["current_model"]["provider"], "openai")
 
-                # Check that env file was created
+                # Check that env file was created, outside the config directory
+                self.assertEqual(config.env_file, self.state_dir / "cortex.env")
                 self.assertTrue(config.env_file.exists())
+                self.assertEqual(list(self.config_dir.iterdir()), [])
 
-    def test_save_configuration(self):
-        """Test saving configuration to file."""
+    def _config(self, *args):
+        """Build a Config on the temporary directories."""
         with patch.object(Config, "DEFAULT_CONFIG_DIR", self.config_dir):
             with patch.object(Config, "DEFAULT_PRIVATE_DIR", self.private_dir):
-                config = Config()
+                return Config(*args)
 
-                # Modify configuration
-                config.data["test_key"] = "test_value"
-                config.save()
+    def test_save_writes_only_runtime_keys(self):
+        """Test that save() stores runtime keys in the state file and nothing else."""
+        config = self._config()
+        config.data["mode"] = "online"
+        config.data["server_status"] = {"provider": "mlx", "running": True}
+        config.save()
 
-                # Load the saved file
-                with open(config.config_file, "r") as f:
-                    saved_data = yaml.safe_load(f)
+        saved = yaml.safe_load((self.state_dir / "state.yaml").read_text())
+        self.assertEqual(saved, {"server_status": {"provider": "mlx", "running": True}})
+        self.assertEqual(self._config().data["server_status"]["provider"], "mlx")
+        self.assertFalse((self.config_dir / "config.yaml").exists())
 
-                self.assertEqual(saved_data["test_key"], "test_value")
+    def test_saved_model_replaces_the_configured_one(self):
+        """Test that no field of the configured model leaks into the selected one."""
+        config_file = self.config_dir / "config.yaml"
+        config_file.write_text("current_model: {id: old, provider: mlx, capability: chat}")
+
+        self._config().update_current_model({"id": "new", "provider": "ollama"})
+
+        self.assertEqual(self._config().data["current_model"], {"id": "new", "provider": "ollama"})
+
+    def test_unselected_model_follows_the_config_file(self):
+        """Test that saving other state does not pin the configured model."""
+        config_file = self.config_dir / "config.yaml"
+        config_file.write_text("current_model: {id: first}")
+        config = self._config()
+        config.data["download_stats"] = [{"model_id": "x"}]
+        config.save()
+
+        config_file.write_text("current_model: {id: second}")
+
+        self.assertEqual(self._config().data["current_model"]["id"], "second")
+
+    def test_broken_state_file_is_ignored(self):
+        """Test that an unreadable state file does not stop cortex."""
+        self.state_dir.mkdir(parents=True)
+        (self.state_dir / "state.yaml").write_text("current_model: [")
+
+        with self.assertLogs("cortex.config", "ERROR"):
+            self.assertEqual(self._config().data["current_model"], {})
+
+    def test_config_path_can_be_a_file(self):
+        """Test that a file is read as the config and state is kept beside it."""
+        custom = Path(self.temp_dir) / "custom"
+        custom.mkdir()
+        (custom / "c.yaml").write_text("mode: online")
+
+        config = self._config(custom / "c.yaml")
+
+        self.assertEqual(config.data["mode"], "online")
+        self.assertEqual(config.state.root, custom)
+
+    def test_config_path_can_be_a_directory(self):
+        """Test that a directory is searched for config.yaml."""
+        custom = Path(self.temp_dir) / "custom"
+        custom.mkdir()
+        (custom / "config.yaml").write_text("mode: online")
+
+        self.assertEqual(self._config(custom).data["mode"], "online")
+
+    def test_missing_config_file_is_an_error(self):
+        """Test that a missing file is not turned into a directory."""
+        missing = Path(self.temp_dir) / "missing.yaml"
+
+        with self.assertRaises(FileNotFoundError):
+            self._config(missing)
+        self.assertFalse(missing.exists())
+
+    def test_repo_config_given_explicitly_keeps_state_outside(self):
+        """Test that naming the default config does not put state beside it."""
+        (self.config_dir / "config.yaml").write_text("mode: online")
+
+        config = self._config(self.config_dir / "config.yaml")
+
+        self.assertEqual(config.state.root, self.state_dir)
+
+    def test_state_root_without_xdg(self):
+        """Test the fallback for an unset or relative XDG_STATE_HOME."""
+        with patch.dict(os.environ, {"HOME": self.temp_dir}):
+            for value in ("", "relative"):
+                os.environ["XDG_STATE_HOME"] = value
+                self.assertEqual(
+                    StateDir().root, Path(self.temp_dir) / ".local" / "state" / "cortex"
+                )
 
     def test_merge_configs(self):
         """Test configuration merging."""

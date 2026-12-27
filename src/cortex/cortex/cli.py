@@ -5,17 +5,19 @@ Cortex CLI - Command Line Interface for the Cortex system.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
+import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 import click
+import psutil
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -29,45 +31,77 @@ from rich.prompt import Confirm
 from rich.syntax import Syntax
 from rich.table import Table
 
-from .config import Config
-from .providers import ModelCapability, ModelInfo, registry
+from . import __version__, servers
+from .config import Config, shell_exports
+from .providers import (
+    CLOUD_PROVIDERS,
+    ModelCapability,
+    ModelInfo,
+    canonical_provider,
+    infer_provider,
+    registry,
+)
+from .providers.mlx import mlx_model_source
 from .system_utils import ModelRecommender, SystemDetector
 
 # Extended commands are now integrated directly into cli.py
 
-# Use DOTFILES environment variable if set, otherwise fall back to default
-DOTFILES = Path(os.environ.get("DOTFILES", str(Path.home() / ".dotfiles")))
-
 # Set up logging
 logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    level=logging.WARNING, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
 # Rich console for beautiful output
 console = Console()
 
+# Providers whose models run on this machine, and how to print them
+SERVER_NAMES = {"mlx": "MLX", "ollama": "Ollama"}
+
+ENV_COMMAND = 'eval "$(cortex model --env)"'
+NO_MODEL = "No model configured. Run 'cortex model' first."
+OLLAMA_MISSING = "ollama is not installed; see https://ollama.com/download"
+
+# How long to watch a server started in the background for an early exit
+START_GRACE_SECONDS = 3
+
+API_CHAT_UNSUPPORTED = "cortex chat supports only local models, not cloud APIs"
+
+# What `mlx_lm chat` uses. `mlx_lm generate` would stop after 100.
+DEFAULT_MAX_TOKENS = 256
+
 
 @click.group()
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
-@click.option("--config", "-c", type=click.Path(), help="Path to config file")
+@click.option(
+    "--config",
+    "-c",
+    type=click.Path(exists=True, path_type=Path),
+    help="Path to config file, or its directory",
+)
+@click.version_option(__version__, prog_name="cortex")
 @click.pass_context
 def cli(ctx, verbose, config):
     """Cortex - Unified AI Model Management System"""
     ctx.ensure_object(dict)
 
-    # Load configuration
-    config_path = Path(config) if config else None
-    ctx.obj["config"] = Config(config_path)
-
+    # Before anything else, so that loading the configuration is logged too
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    # Load configuration
+    ctx.obj["config"] = Config(config)
+
     # Initialize provider registry
-    asyncio.run(registry.initialize_providers(ctx.obj["config"].data))
+    asyncio.run(
+        registry.initialize_providers(
+            ctx.obj["config"].data, state_dir=ctx.obj["config"].state.root
+        )
+    )
 
 
-@cli.command()
+# Not called list(): that would hide the builtin from the rest of this module.
+@cli.command(name="list")
 @click.option(
     "--category",
     "-c",
@@ -89,7 +123,9 @@ def cli(ctx, verbose, config):
 @click.option("--summary", "-s", is_flag=True, help="Show summary with counts by provider")
 @click.option("--export", type=click.Choice(["json", "csv"]), help="Export results to file")
 @click.pass_context
-def list(ctx, category, provider, capability, max_ram, recommended, detailed, summary, export):
+def list_models(
+    ctx, category, provider, capability, max_ram, recommended, detailed, summary, export
+):
     """List all available AI models with smart categorization and recommendations."""
 
     async def _list_models():
@@ -101,8 +137,8 @@ def list(ctx, category, provider, capability, max_ram, recommended, detailed, su
         ) as progress:
             task = progress.add_task("Fetching models from providers...", total=None)
 
-            # Fetch all models
-            all_models = await registry.fetch_all_models()
+            # Fetch models, from one provider if only that one is wanted
+            all_models = await registry.fetch_all_models(provider=provider)
 
             progress.update(task, description="Analyzing system capabilities...")
 
@@ -117,15 +153,12 @@ def list(ctx, category, provider, capability, max_ram, recommended, detailed, su
         # Apply filters
         filtered_models = categorized[category]
 
-        if provider:
-            filtered_models = [m for m in filtered_models if m.provider == provider]
-
         if capability:
             cap_enum = ModelCapability(capability)
             filtered_models = [m for m in filtered_models if cap_enum in m.capabilities]
 
         if max_ram:
-            filtered_models = [m for m in filtered_models if m.ram_gb <= max_ram]
+            filtered_models = [m for m in filtered_models if m.fits_in(max_ram)]
 
         # Get recommendations if requested
         if recommended:
@@ -150,6 +183,11 @@ def list(ctx, category, provider, capability, max_ram, recommended, detailed, su
 
         # Show summary statistics
         _display_statistics(filtered_models, all_models, system_info)
+
+        for name in all_models:
+            hint = registry.get_provider(name).missing_key_hint()
+            if hint:
+                console.print(f"[dim]{hint}[/dim]")
 
     asyncio.run(_list_models())
 
@@ -259,72 +297,26 @@ def _show_current_model(config):
 
     # Show environment variable hint
     console.print("\n[dim]To export environment variables:[/dim]")
-    console.print("[cyan]eval $(cortex model --env)[/cyan]")
+    console.print(f"[cyan]{ENV_COMMAND}[/cyan]")
 
 
 def _output_env_vars(config):
     """Output environment variables for shell evaluation."""
     current = config.data.get("current_model", {})
+    providers = config.data.get("providers", {})
 
-    if not current:
-        # Output empty vars to clear any existing settings
-        print('export CORTEX_PROVIDER=""')
-        print('export CORTEX_MODEL=""')
-        print('export CORTEX_ENDPOINT=""')
-        return
+    # A running server may have been given another port with start --port
+    recorded = config.data.get("server_status", {})
+    if (
+        recorded.get("running")
+        and recorded.get("provider") == "mlx"
+        and servers.find_process(config.state.pid_file("mlx"), "mlx")
+    ):
+        mlx = {**providers.get("mlx", {}), "port": _server_port(config, "mlx")}
+        providers = {**providers, "mlx": mlx}
 
-    provider = current.get("provider", "")
-    model_id = current.get("id", "")
-
-    # Basic cortex environment variables
-    print(f'export CORTEX_PROVIDER="{provider}"')
-    print(f'export CORTEX_MODEL="{model_id}"')
-
-    # Provider-specific configurations for Neovim integration
-    if provider == "mlx":
-        port = config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
-        print(f'export CORTEX_ENDPOINT="http://localhost:{port}/v1"')
-        print('export CORTEX_API_KEY="mlx-local-no-key-needed"')
-        print("")
-        print("# Neovim CodeCompanion/Avante integration")
-        print('export AVANTE_PROVIDER="openai"')
-        print(f'export AVANTE_OPENAI_MODEL="{model_id}"')
-        print(f'export AVANTE_OPENAI_ENDPOINT="http://localhost:{port}/v1"')
-        print('export OPENAI_API_KEY="mlx-local-no-key-needed"')
-
-    elif provider == "ollama":
-        port = config.data.get("providers", {}).get("ollama", {}).get("port", 11434)
-        print(f'export CORTEX_ENDPOINT="http://localhost:{port}"')
-        print('export CORTEX_API_KEY=""')
-        print("")
-        print("# Neovim CodeCompanion/Avante integration")
-        print('export AVANTE_PROVIDER="ollama"')
-        print(f'export AVANTE_OLLAMA_MODEL="{model_id}"')
-        print(f'export OLLAMA_HOST="http://localhost:{port}"')
-
-    elif provider == "claude" or provider == "anthropic":
-        print('export CORTEX_ENDPOINT="https://api.anthropic.com"')
-        print('export CORTEX_API_KEY="${ANTHROPIC_API_KEY}"')
-        print("")
-        print("# Neovim CodeCompanion/Avante integration")
-        print('export AVANTE_PROVIDER="claude"')
-        print(f'export AVANTE_CLAUDE_MODEL="{model_id}"')
-
-    elif provider == "openai":
-        print('export CORTEX_ENDPOINT="https://api.openai.com"')
-        print('export CORTEX_API_KEY="${OPENAI_API_KEY}"')
-        print("")
-        print("# Neovim CodeCompanion/Avante integration")
-        print('export AVANTE_PROVIDER="openai"')
-        print(f'export AVANTE_OPENAI_MODEL="{model_id}"')
-
-    elif provider == "gemini" or provider == "google":
-        print('export CORTEX_ENDPOINT="https://generativelanguage.googleapis.com"')
-        print('export CORTEX_API_KEY="${GEMINI_API_KEY}"')
-        print("")
-        print("# Neovim CodeCompanion/Avante integration")
-        print('export AVANTE_PROVIDER="gemini"')
-        print(f'export AVANTE_GEMINI_MODEL="{model_id}"')
+    for line in shell_exports(current, providers):
+        print(line)
 
 
 async def _show_recommended_model(config):
@@ -377,14 +369,14 @@ async def _show_recommended_model(config):
         info_lines = [
             f"[bold]Provider:[/bold] [cyan]{model.provider}[/cyan]",
             f"[bold]Size:[/bold] {model.size_gb:.1f}GB | [bold]RAM:[/bold] {model.ram_gb:.1f}GB",
-            f"[bold]Context:[/bold] {model.context_window:,} tokens",
+            f"[bold]Context:[/bold] {_format_context(model)}",
             f"[bold]Capabilities:[/bold] {', '.join([c.value for c in model.capabilities])}",
-            f"[bold]Fitness Score:[/bold] {model.metadata.get('fitness_score', 0):.1f}/100",
+            f"[bold]Fitness Score:[/bold] {model.metadata.get('fitness_score', 0):.1f}",
             f"[bold]System Fit:[/bold] {fit_emoji} {fit_text}",
         ]
 
         if model.description:
-            info_lines.append(f"\n[dim]{model.description[:100]}...[/dim]")
+            info_lines.append(f"\n[dim]{escape(model.description[:100])}...[/dim]")
 
         panel = Panel(
             "\n".join(info_lines),
@@ -410,26 +402,24 @@ async def _set_model(config, model_id, provider_hint, validate):
             console=console,
         ) as progress:
             progress.add_task("Validating model...", total=None)
-            all_models_dict = await registry.fetch_all_models()
+            all_models_dict = await registry.fetch_all_models(provider=provider_hint)
 
         # Find the model
         found_model = None
-        for provider_name, models in all_models_dict.items():
+        for models in all_models_dict.values():
             for model in models:
                 if model.id == model_id or model.name == model_id:
-                    if provider_hint and provider_name != provider_hint:
-                        continue
                     found_model = model
                     break
             if found_model:
                 break
 
         if not found_model:
-            console.print(f"[red]Error: Model '{model_id}' not found.[/red]")
-            if provider_hint:
-                console.print(f"[yellow]Searched in provider: {provider_hint}[/yellow]")
-            console.print("\nRun [cyan]cortex list[/cyan] to see available models.")
-            return
+            searched = f"\nSearched in provider: {provider_hint}" if provider_hint else ""
+            raise click.ClickException(
+                f"Model '{model_id}' not found.{searched}\n\n"
+                "Run 'cortex list' to see available models."
+            )
 
         model_info = {
             "id": found_model.id,
@@ -449,29 +439,18 @@ async def _set_model(config, model_id, provider_hint, validate):
     else:
         # Set without validation (user knows what they're doing)
         if not provider_hint:
-            # Try to infer provider from model_id
-            if "mlx-community/" in model_id:
-                provider_hint = "mlx"
-            elif "claude" in model_id.lower():
-                provider_hint = "claude"
-            elif "gpt" in model_id.lower() or "o1" in model_id.lower():
-                provider_hint = "openai"
-            elif "gemini" in model_id.lower():
-                provider_hint = "gemini"
-            elif ":" in model_id:  # Ollama style
-                provider_hint = "ollama"
-            else:
-                console.print(
-                    "[yellow]Warning: Could not infer provider. "
-                    "Please specify with --provider[/yellow]"
+            provider_hint = infer_provider(model_id)
+            if not provider_hint:
+                raise click.ClickException(
+                    "Could not infer provider. Please specify with --provider"
                 )
-                return
+        provider_hint = canonical_provider(provider_hint)
 
         model_info = {
             "id": model_id,
             "name": model_id,
             "provider": provider_hint,
-            "online": provider_hint in ["claude", "openai", "gemini"],
+            "online": provider_hint in CLOUD_PROVIDERS,
             "capability": "chat",  # Default capability
         }
 
@@ -487,7 +466,7 @@ async def _set_model(config, model_id, provider_hint, validate):
 
     # Show how to apply the configuration
     console.print("\n[dim]To apply this configuration to your shell:[/dim]")
-    console.print("[cyan]eval $(cortex model --env)[/cyan]")
+    console.print(f"[cyan]{ENV_COMMAND}[/cyan]")
 
     # If it's an offline model, check if it needs downloading
     if not model_info.get("online", True) and model_info["provider"] in ["mlx", "ollama"]:
@@ -517,30 +496,19 @@ def download(ctx, model, force, no_progress, validate):
 
         # Get model to download
         if model:
-            # Parse model ID and provider
-            if "/" in model and "mlx" in model:
-                provider = "mlx"
-                model_id = model
-            elif ":" in model:
-                provider = "ollama"
-                model_id = model
-            else:
-                # Use current model's provider
-                current = config.data.get("current_model", {})
-                provider = current.get("provider", "mlx")
-                model_id = model
+            model_id = model
+            current = config.data.get("current_model", {})
+            provider = infer_provider(model) or current.get("provider", "mlx")
         else:
             # Use current model
             current = config.data.get("current_model", {})
             if not current:
-                console.print("[red]No model configured. Run 'cortex model' first.[/red]")
-                return
+                raise click.ClickException(NO_MODEL)
             provider = current.get("provider")
             model_id = current.get("id")
 
             if not provider or not model_id:
-                console.print("[red]Invalid model configuration.[/red]")
-                return
+                raise click.ClickException("Invalid model configuration.")
 
         # Check if provider supports downloading
         if provider not in ["mlx", "ollama"]:
@@ -552,8 +520,7 @@ def download(ctx, model, force, no_progress, validate):
         # Get the provider
         provider_obj = registry.get_provider(provider)
         if not provider_obj:
-            console.print(f"[red]Provider '{provider}' not found.[/red]")
-            return
+            raise click.ClickException(f"Provider '{provider}' not found.")
 
         # Check if already downloaded
         if not force:
@@ -570,7 +537,12 @@ def download(ctx, model, force, no_progress, validate):
         # Create progress tracking
         download_start = datetime.now()
 
-        if not no_progress:
+        if no_progress:
+            success = await provider_obj.download_model(model_id, None)
+        elif provider == "mlx":
+            # mlx_lm draws its own progress bars, and a second display would overwrite them
+            success = await provider_obj.download_model(model_id, lambda current, total: None)
+        else:
             with Progress(
                 SpinnerColumn(),
                 TextColumn("[progress.description]{task.description}"),
@@ -582,19 +554,17 @@ def download(ctx, model, force, no_progress, validate):
                 TimeRemainingColumn(),
                 console=console,
             ) as progress:
-                task = progress.add_task(f"Downloading {model_id}", total=100)
+                task = progress.add_task(f"Downloading {model_id}", total=None)
 
                 def progress_callback(current, total):
-                    if total > 0:
-                        percentage = (current / total) * 100
-                        progress.update(task, completed=percentage)
+                    progress.update(task, completed=current, total=total)
 
                 success = await provider_obj.download_model(model_id, progress_callback)
-        else:
-            success = await provider_obj.download_model(model_id, None)
 
         download_end = datetime.now()
         download_time = (download_end - download_start).total_seconds()
+
+        _log_download_stats(config, model_id, provider, download_time, success)
 
         if success:
             console.print(f"\n[green]✓[/green] Successfully downloaded {model_id}")
@@ -607,18 +577,14 @@ def download(ctx, model, force, no_progress, validate):
                 if is_valid:
                     console.print("[green]✓[/green] Download validated successfully")
                 else:
-                    console.print("[red]✗[/red] Download validation failed")
-
-            # Log statistics
-            _log_download_stats(config, model_id, provider, download_time, success)
+                    raise click.ClickException("Download validation failed")
 
             # Update current model if this was a new model
             if model and model != config.data.get("current_model", {}).get("id"):
                 console.print("\n[dim]To use this model:[/dim]")
                 console.print(f"[cyan]cortex model {model_id}[/cyan]")
         else:
-            console.print(f"\n[red]✗[/red] Failed to download {model_id}")
-            _log_download_stats(config, model_id, provider, download_time, False)
+            raise click.ClickException(f"Failed to download {model_id}")
 
     asyncio.run(_download_command())
 
@@ -639,6 +605,11 @@ def _log_download_stats(config, model_id, provider, download_time, success):
     # Keep only last 100 download records
     config.data["download_stats"] = stats[-100:]
     config.save()
+
+
+def _format_context(model: ModelInfo) -> str:
+    """Format a context window for the detail panels."""
+    return f"{model.context_window:,} tokens" if model.context_window else "?"
 
 
 def _display_system_info(system_info):
@@ -737,24 +708,6 @@ def _get_context_color(context_window: int) -> str:
         return "yellow"  # < 8K context
 
 
-def _get_score_color(score: float) -> str:
-    """Get color for model score/power."""
-    if score >= 95:
-        return "bright_magenta"  # Top tier
-    elif score >= 90:
-        return "magenta"  # Excellent
-    elif score >= 80:
-        return "bright_blue"  # Very good
-    elif score >= 70:
-        return "blue"  # Good
-    elif score >= 60:
-        return "cyan"  # Decent
-    elif score >= 50:
-        return "green"  # OK
-    else:
-        return "yellow"  # Basic
-
-
 def _get_capability_color(capabilities: list) -> str:
     """Get color based on capabilities."""
     from cortex.providers import ModelCapability
@@ -799,14 +752,15 @@ def _display_models_table(models: list[ModelInfo], system_info, show_recommendat
     )
 
     # Add columns (no Provider or Status columns)
-    table.add_column("Model", style="bright_white", width=55, overflow="fold")
-    table.add_column("Size", justify="right", width=8)  # Color per value
-    table.add_column("RAM", justify="right", width=8)  # Color per value
-    table.add_column("Context", justify="right", width=10)  # Color per value
-    table.add_column("Capabilities", width=20)  # Color per value
+    # In a narrow terminal the model id wraps, so that the numbers stay complete
+    table.add_column("Model", style="bright_white", ratio=1, overflow="fold")
+    table.add_column("Size", justify="right", no_wrap=True, min_width=7)  # Color per value
+    table.add_column("RAM", justify="right", no_wrap=True, min_width=7)  # Color per value
+    table.add_column("Context", justify="right", no_wrap=True, min_width=7)  # Color per value
+    table.add_column("Capabilities", max_width=20)  # Color per value
 
     # Add rows grouped by provider
-    provider_order = ["mlx", "ollama", "claude", "openai", "gemini", "huggingface"]
+    provider_order = ["mlx", "ollama", "claude", "openai", "gemini"]
 
     for provider in provider_order:
         if provider not in models_by_provider:
@@ -827,7 +781,7 @@ def _display_models_table(models: list[ModelInfo], system_info, show_recommendat
         # Add all models for this provider
         for model in provider_models:
             # Check if model fits in system
-            can_run = model.ram_gb <= system_info.ram_available_gb
+            can_run = model.fits_in(system_info.ram_available_gb)
 
             # Smart split model ID at sensible points
             model_id = model.id
@@ -860,6 +814,8 @@ def _display_models_table(models: list[ModelInfo], system_info, show_recommendat
             # Add status indicator to model name based on fit
             if not model.online and model.metadata.get("downloaded"):
                 status = "💾"  # Downloaded/Local
+            elif model.size_unknown:
+                status = "❓"  # No size published, so no telling whether it fits
             elif can_run:
                 ram_left = system_info.ram_available_gb - model.ram_gb
                 if ram_left > 20:
@@ -892,7 +848,7 @@ def _display_models_table(models: list[ModelInfo], system_info, show_recommendat
             elif model.context_window >= 1000:
                 context = f"{model.context_window // 1000}K"
             else:
-                context = str(model.context_window)
+                context = str(model.context_window) if model.context_window else "?"
             context_color = _get_context_color(model.context_window)
 
             # Format size/RAM with intelligent colors
@@ -900,14 +856,14 @@ def _display_models_table(models: list[ModelInfo], system_info, show_recommendat
                 size_str = f"{model.size_gb:.1f}GB"
                 size_color = _get_size_color(model.size_gb, system_info.ram_gb)
             else:
-                size_str = "Cloud"
+                size_str = "?" if model.size_unknown else "Cloud"
                 size_color = "dim"
 
             if model.ram_gb > 0:
                 ram_str = f"{model.ram_gb:.1f}GB"
                 ram_color = _get_ram_color(model.ram_gb, system_info.ram_available_gb)
             else:
-                ram_str = "API"
+                ram_str = "?" if model.size_unknown else "API"
                 ram_color = "dim"
 
             # Split model_name by newlines for multiline display
@@ -965,7 +921,7 @@ def _display_provider_summary(all_models: dict[str, list[ModelInfo]], system_inf
 
         online_count = sum(1 for m in models if m.online)
         offline_count = len(models) - online_count
-        runnable_count = sum(1 for m in models if m.ram_gb <= system_info.ram_available_gb)
+        runnable_count = sum(1 for m in models if m.fits_in(system_info.ram_available_gb))
 
         # Get top 3 models
         top_models = sorted(models, key=lambda m: m.score, reverse=True)[:3]
@@ -1004,12 +960,14 @@ def _display_models_detailed(models: list[ModelInfo], system_info):
     """Display detailed information for each model."""
     for model in models:  # Show all models
         # Create a panel for each model
-        can_run = model.ram_gb <= system_info.ram_available_gb
+        can_run = model.fits_in(system_info.ram_available_gb)
+        size = "?" if model.size_unknown else f"{model.size_gb:.1f}GB"
+        ram = "?" if model.size_unknown else f"{model.ram_gb:.1f}GB"
 
         info_lines = [
             f"[bold]Provider:[/bold] {model.provider}",
-            f"[bold]Size:[/bold] {model.size_gb:.1f}GB | [bold]RAM:[/bold] {model.ram_gb:.1f}GB",
-            f"[bold]Context:[/bold] {model.context_window:,} tokens",
+            f"[bold]Size:[/bold] {size} | [bold]RAM:[/bold] {ram}",
+            f"[bold]Context:[/bold] {_format_context(model)}",
             f"[bold]Capabilities:[/bold] {', '.join([c.value for c in model.capabilities])}",
             f"[bold]Score:[/bold] {model.score:.0f}/100",
             f"[bold]Type:[/bold] {'Open Source' if model.open_source else 'Proprietary'} | "
@@ -1017,13 +975,17 @@ def _display_models_detailed(models: list[ModelInfo], system_info):
         ]
 
         if model.description:
-            info_lines.append(f"\n{model.description}")
+            info_lines.append(f"\n{escape(model.description)}")
 
         if model.downloads:
             info_lines.append(f"\n[dim]Downloads: {model.downloads:,} | Likes: {model.likes}[/dim]")
 
-        status = "✅ Can run on your system" if can_run else "❌ Requires more RAM"
-        border_style = "green" if can_run else "red"
+        if model.size_unknown:
+            status, border_style = "❓ Size unknown", "yellow"
+        elif can_run:
+            status, border_style = "✅ Can run on your system", "green"
+        else:
+            status, border_style = "❌ Requires more RAM", "red"
 
         panel = Panel(
             "\n".join(info_lines),
@@ -1051,7 +1013,7 @@ def _display_statistics(filtered_models, all_models, system_info):
     vision_count = sum(1 for m in filtered_models if ModelCapability.VISION in m.capabilities)
 
     # Count runnable models
-    runnable = sum(1 for m in filtered_models if m.ram_gb <= system_info.ram_available_gb)
+    runnable = sum(1 for m in filtered_models if m.fits_in(system_info.ram_available_gb))
 
     stats_text = f"""
 [bold]Statistics[/bold]
@@ -1095,9 +1057,9 @@ def _export_models(models: list[ModelInfo], format: str):
                     "id": model.id,
                     "name": model.name,
                     "provider": model.provider,
-                    "size_gb": model.size_gb,
-                    "ram_gb": model.ram_gb,
-                    "context_window": model.context_window,
+                    "size_gb": None if model.size_unknown else model.size_gb,
+                    "ram_gb": None if model.size_unknown else model.ram_gb,
+                    "context_window": model.context_window or None,
                     "capabilities": [c.value for c in model.capabilities],
                     "score": model.score,
                     "online": model.online,
@@ -1134,9 +1096,9 @@ def _export_models(models: list[ModelInfo], format: str):
                         model.provider,
                         model.id,
                         model.name,
-                        model.size_gb,
-                        model.ram_gb,
-                        model.context_window,
+                        None if model.size_unknown else model.size_gb,
+                        None if model.size_unknown else model.ram_gb,
+                        model.context_window or None,
                         ", ".join([c.value for c in model.capabilities]),
                         model.score,
                         model.online,
@@ -1164,10 +1126,17 @@ def health(ctx, verbose, check):
     - disk_space: Model cache disk space
     - model_cache: Model cache status
     """
+    from .health import health_monitor
+
+    unknown = [name for name in check if name not in health_monitor.checks]
+    if unknown:
+        raise click.BadParameter(
+            f"unknown check {', '.join(unknown)}; choose from {', '.join(health_monitor.checks)}",
+            param_hint="--check",
+        )
+    health_monitor.configure(ctx.obj["config"].data)
 
     async def _run_health_checks():
-        from .health import health_monitor
-
         # Run health checks
         checks_to_run = list(check) if check else None
         with Progress(
@@ -1237,7 +1206,7 @@ def health(ctx, verbose, check):
                         details.append(f"Port: {result.get('port', 'N/A')}")
                         details.append(f"Models: {result.get('models', 0)}")
                     else:
-                        details.append("Not running")
+                        details.append(escape(result.get("message") or "Not running"))
                 elif check_name == "network":
                     details.append(f"Connectivity: {result.get('connectivity', 0):.0f}%")
                 elif check_name == "disk_space":
@@ -1250,7 +1219,7 @@ def health(ctx, verbose, check):
                 table.add_row(
                     check_name.replace("_", " ").title(),
                     f"{emoji} {status}",
-                    ", ".join(details) if details else result.get("message", ""),
+                    ", ".join(details) if details else escape(result.get("message", "")),
                 )
 
             console.print(table)
@@ -1259,114 +1228,152 @@ def health(ctx, verbose, check):
         if summary.get("issues"):
             console.print("\n[yellow]Issues Found:[/yellow]")
             for issue in summary["issues"]:
-                console.print(f"  • {issue}")
+                console.print(f"  • {escape(issue)}")
 
     asyncio.run(_run_health_checks())
 
 
 @cli.command()
 @click.option("--model", "-m", help="Model to start server for (uses current if not specified)")
-@click.option("--port", "-p", type=int, default=8080, help="Port to run server on")
+@click.option("--port", "-p", type=int, help="MLX server port (default: from the config)")
 @click.option("--background", "-b", is_flag=True, help="Run server in background")
+@click.option(
+    "--trust-remote-code",
+    is_flag=True,
+    help="Let the model's repository run its own Python code (MLX only)",
+)
 @click.pass_context
-def start(ctx, model, port, background):
+def start(ctx, model, port, background, trust_remote_code):
     """Start the AI model server (MLX or Ollama)."""
 
-    async def _start_server():
-        config = ctx.obj["config"]
+    config = ctx.obj["config"]
 
-        # Get model to start
-        if model:
-            model_id = model
-            # Determine provider from model ID
-            if "mlx" in model.lower() or "/" in model:
-                provider = "mlx"
-            else:
-                provider = "ollama"
-        else:
-            current = config.data.get("current_model", {})
-            if not current:
-                console.print("[red]No model configured. Run 'cortex model' first.[/red]")
-                return
-            model_id = current.get("id")
-            provider = current.get("provider")
+    # Get model to start
+    if model:
+        model_id = model
+        provider = infer_provider(model) or "ollama"
+    else:
+        current = config.data.get("current_model", {})
+        if not current:
+            raise click.ClickException(NO_MODEL)
+        model_id = current.get("id")
+        provider = canonical_provider(current.get("provider") or "unknown")
 
-        console.print(
-            Panel(f"[cyan]Starting {provider.upper()} server for model: {model_id}[/cyan]")
+    if provider not in SERVER_NAMES:
+        raise click.ClickException(
+            f"{model_id} has no local server: cortex starts only MLX and Ollama models, "
+            f"and its provider is {provider}"
         )
+    if provider == "ollama" and not shutil.which("ollama"):
+        raise click.ClickException(OLLAMA_MISSING)
 
-        if provider == "mlx":
-            # Start MLX server
-            server_cmd = [
-                sys.executable,
-                "-m",
-                "mlx_lm.server",
-                "--model",
-                model_id,
-                "--port",
-                str(port),
-                "--trust-remote-code",
-            ]
+    console.print(Panel(f"[cyan]Starting {provider.upper()} server for model: {model_id}[/cyan]"))
 
-            log_file = DOTFILES / "config/cortex/logs/mlx_server.log"
-            log_file.parent.mkdir(parents=True, exist_ok=True)
+    if provider == "mlx":
+        port = port or config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
+        server_cmd = [
+            sys.executable,
+            "-m",
+            "mlx_lm.server",
+            "--model",
+            _mlx_model_source(config, model_id),
+            "--port",
+            str(port),
+        ]
+        if trust_remote_code:
+            server_cmd.append("--trust-remote-code")
 
-            if background:
-                # Start in background
-                with open(log_file, "a") as log:
-                    process = subprocess.Popen(
-                        server_cmd, stdout=log, stderr=log, start_new_session=True
-                    )
-
-                # Save PID
-                pid_file = DOTFILES / "config/cortex/mlx_server.pid"
-                pid_file.write_text(str(process.pid))
-
-                console.print(
-                    f"[green]✓[/green] MLX server started in background (PID: {process.pid})"
-                )
-                console.print(f"[dim]Logs: {log_file}[/dim]")
-            else:
-                # Run in foreground
-                console.print(
-                    "[yellow]Starting server in foreground. Press Ctrl+C to stop.[/yellow]"
-                )
-                subprocess.run(server_cmd)
-
-        elif provider == "ollama":
-            # Check if Ollama is running
+        if not background:
+            console.print("[yellow]Starting server in foreground. Press Ctrl+C to stop.[/yellow]")
             try:
-                subprocess.run(["ollama", "list"], capture_output=True, check=True)
-                console.print("[green]✓[/green] Ollama server is already running")
-            except subprocess.CalledProcessError:
-                console.print("[yellow]Starting Ollama server...[/yellow]")
-                log_file = DOTFILES / "config/cortex/logs/ollama_server.log"
-                log_file.parent.mkdir(parents=True, exist_ok=True)
+                returncode = subprocess.run(server_cmd).returncode
+            except KeyboardInterrupt:
+                console.print("\n[dim]Server stopped.[/dim]")
+                return
+            ctx.exit(_exit_code(returncode))
 
-                with open(log_file, "a") as log:
-                    process = subprocess.Popen(
-                        ["ollama", "serve"], stdout=log, stderr=log, start_new_session=True
-                    )
+        _start_in_background(config, provider, server_cmd, port)
 
-                # Save PID for later stop
-                pid_file = DOTFILES / "config/cortex/ollama_server.pid"
-                pid_file.write_text(str(process.pid))
+    else:
+        port = _ollama_port(config)
+        if subprocess.run(["ollama", "list"], capture_output=True).returncode == 0:
+            console.print("[green]✓[/green] Ollama server is already running")
+        else:
+            _start_in_background(config, provider, ["ollama", "serve"], port)
 
-                await asyncio.sleep(2)
-                console.print(f"[green]✓[/green] Ollama server started (PID: {process.pid})")
-                console.print(f"[dim]Logs: {log_file}[/dim]")
+    # Update server status in config
+    config.data["server_status"] = {
+        "provider": provider,
+        "model": model_id,
+        "port": port,
+        "started_at": datetime.now().isoformat(),
+        "running": True,
+    }
+    config.save()
 
-        # Update server status in config
-        config.data["server_status"] = {
-            "provider": provider,
-            "model": model_id,
-            "port": port,
-            "started_at": datetime.now().isoformat(),
-            "running": True,
-        }
-        config.save()
 
-    asyncio.run(_start_server())
+def _exit_code(returncode):
+    """Turn a child's status into an exit code; one killed by a signal has a negative one."""
+    return returncode if returncode >= 0 else 1
+
+
+def _ollama_port(config):
+    """Return the port of the Ollama server, which is not started with a --port option."""
+    return config.data.get("providers", {}).get("ollama", {}).get("port", 11434)
+
+
+def _server_port(config, provider):
+    """Return the port to look for a provider's server on."""
+    recorded = config.data.get("server_status", {})
+    if provider == "mlx" and recorded.get("provider") == "mlx" and recorded.get("port"):
+        # May have been given with start --port
+        return recorded["port"]
+    if provider == "mlx":
+        return config.data.get("providers", {}).get("mlx", {}).get("port", 8080)
+    return _ollama_port(config)
+
+
+def _start_in_background(config, provider, server_cmd, port):
+    """Start a server that outlives cortex, and fail if it exits right away."""
+    name = SERVER_NAMES[provider]
+    if servers.port_open(port):
+        raise click.ClickException(f"port {port} is already in use")
+
+    log_file = config.state.server_log(provider)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "a") as log:
+        log_start = log.tell()
+        process = subprocess.Popen(server_cmd, stdout=log, stderr=log, start_new_session=True)
+
+    # Save PID for later stop
+    pid_file = config.state.pid_file(provider)
+    pid_file.write_text(str(process.pid))
+
+    ready = False
+    deadline = time.monotonic() + START_GRACE_SECONDS
+    while not ready and time.monotonic() < deadline:
+        if process.poll() is not None:
+            pid_file.unlink(missing_ok=True)
+            with open(log_file, errors="replace") as log:
+                log.seek(log_start)
+                click.echo("".join(log.readlines()[-20:]), err=True)
+            raise click.ClickException(
+                f"{name} server exited with status {process.returncode}; log: {log_file}"
+            )
+        ready = servers.port_open(port)
+        if not ready:
+            time.sleep(0.1)
+
+    if ready:
+        console.print(f"[green]✓[/green] {name} server started (PID: {process.pid})")
+    else:
+        # Not a failure: loading a model, or downloading it first, can take minutes
+        console.print(
+            f"[yellow]{name} server is starting (PID: {process.pid}); "
+            "the model may still be loading.[/yellow]"
+        )
+        console.print("[dim]Run 'cortex status' to see when it is ready.[/dim]")
+    console.print(f"[dim]Logs: {log_file}[/dim]", soft_wrap=True)
 
 
 @cli.command()
@@ -1386,46 +1393,26 @@ def stop(ctx, provider):
         console.print("[yellow]No server appears to be running.[/yellow]")
         return
 
-    if provider == "mlx":
-        # Stop MLX server
-        pid_file = DOTFILES / "config/cortex/mlx_server.pid"
-        if pid_file.exists():
-            try:
-                pid = int(pid_file.read_text())
-                os.kill(pid, 15)  # SIGTERM
-                pid_file.unlink()
-                console.print("[green]✓[/green] MLX server stopped")
-            except (OSError, ProcessLookupError):
-                console.print("[red]Failed to stop MLX server[/red]")
-        else:
-            # Try to find and kill mlx_lm.server process
-            try:
-                result = subprocess.run(["pkill", "-f", "mlx_lm.server"], capture_output=True)
-                if result.returncode == 0:
-                    console.print("[green]✓[/green] MLX server stopped")
-                else:
-                    console.print("[yellow]No MLX server found running[/yellow]")
-            except (OSError, subprocess.CalledProcessError):
-                console.print("[red]Failed to stop MLX server[/red]")
+    if provider in SERVER_NAMES:
+        name = SERVER_NAMES[provider]
+        try:
+            stopped = servers.stop_from_pid_file(config.state.pid_file(provider), provider)
+        except (OSError, psutil.Error) as e:
+            raise click.ClickException(f"Failed to stop {name} server: {e}") from e
 
-    elif provider == "ollama":
-        pid_file = DOTFILES / "config/cortex/ollama_server.pid"
-        if pid_file.exists():
-            try:
-                pid = int(pid_file.read_text())
-                os.kill(pid, 15)  # SIGTERM
-                pid_file.unlink()
-                console.print("[green]✓[/green] Ollama server stopped")
-            except (OSError, ProcessLookupError, ValueError):
-                console.print("[yellow]Ollama process not found, cleaning up...[/yellow]")
-                pid_file.unlink(missing_ok=True)
+        port = _server_port(config, provider)
+        if stopped:
+            console.print(f"[green]✓[/green] {name} server stopped")
+        elif servers.is_responding(provider, port):
+            # The Ollama app, for example. It is not ours to stop.
+            console.print(
+                f"[yellow]The {name} server on port {port} was not started by cortex "
+                "in the background; it keeps running.[/yellow]",
+                soft_wrap=True,
+            )
+            return
         else:
-            # Fallback: try pkill
-            result = subprocess.run(["pkill", "-f", "ollama serve"], capture_output=True)
-            if result.returncode == 0:
-                console.print("[green]✓[/green] Ollama server stopped")
-            else:
-                console.print("[yellow]No Ollama server found running[/yellow]")
+            console.print(f"[yellow]No {name} server found running[/yellow]")
 
     # Update config
     if "server_status" in config.data:
@@ -1460,37 +1447,7 @@ def status(ctx):
 
         console.print(Panel(table, title="[cyan]Model Configuration[/cyan]", border_style="cyan"))
 
-    # Server status
-    server_status = config.data.get("server_status", {})
-    if server_status.get("running"):
-        table = Table(show_header=False, box=None)
-        table.add_column("Key", style="dim")
-        table.add_column("Value")
-
-        table.add_row("Provider", server_status.get("provider", "Unknown"))
-        table.add_row("Model", server_status.get("model", "Unknown"))
-        table.add_row("Port", str(server_status.get("port", 8080)))
-        table.add_row("Started", server_status.get("started_at", "Unknown"))
-
-        console.print(
-            Panel(table, title="[green]Server Status (Running)[/green]", border_style="green")
-        )
-
-        # Check if server is actually responding
-        if server_status.get("provider") == "mlx":
-            import requests
-
-            try:
-                port = server_status.get("port", 8080)
-                response = requests.get(f"http://localhost:{port}/v1/models", timeout=2)
-                if response.status_code == 200:
-                    console.print("[green]✓[/green] Server is responding")
-                else:
-                    console.print("[yellow]⚠[/yellow] Server not responding properly")
-            except (ConnectionError, OSError):
-                console.print("[red]✗[/red] Cannot connect to server")
-    else:
-        console.print(Panel("[yellow]No server running[/yellow]", border_style="yellow"))
+    _show_server_status(config)
 
     # System resources
     table = Table(show_header=False, box=None)
@@ -1507,36 +1464,57 @@ def status(ctx):
     console.print(Panel(table, title="[blue]System Resources[/blue]", border_style="blue"))
 
 
+def _show_server_status(config):
+    """Show the server started last, if it is still there."""
+    recorded = config.data.get("server_status", {})
+    provider = recorded.get("provider")
+
+    # What was recorded says only what to look for: the server may have exited since
+    title = None
+    if recorded.get("running") and provider in SERVER_NAMES:
+        port = _server_port(config, provider)
+        if servers.is_responding(provider, port):
+            title, color = "Running", "green"
+        elif servers.find_process(config.state.pid_file(provider), provider):
+            title, color = "Starting or not responding", "yellow"
+
+    if not title:
+        console.print(Panel("[yellow]No server running[/yellow]", border_style="yellow"))
+        return
+
+    table = Table(show_header=False, box=None)
+    table.add_column("Key", style="dim")
+    table.add_column("Value")
+    table.add_row("Provider", provider)
+    table.add_row("Model", recorded.get("model", "Unknown"))
+    table.add_row("Port", str(port))
+    table.add_row("Started", recorded.get("started_at", "Unknown"))
+    console.print(
+        Panel(table, title=f"[{color}]Server Status ({title})[/{color}]", border_style=color)
+    )
+
+
 @cli.command()
 @click.option("--tail", "-t", type=int, help="Number of lines to show")
 @click.option("--follow", "-f", is_flag=True, help="Follow log output")
 @click.option("--provider", "-p", help="Show logs for specific provider")
 @click.pass_context
 def logs(ctx, tail, follow, provider):
-    """Show Cortex system and server logs."""
+    """Show model server logs: the most recent one, unless a provider is given."""
 
-    log_dir = DOTFILES / "config/cortex/logs"
+    state = ctx.obj["config"].state
 
-    if not log_dir.exists():
-        console.print("[yellow]No logs found.[/yellow]")
-        return
-
-    # Determine which log to show
-    if provider == "mlx":
-        log_file = log_dir / "mlx_server.log"
-    elif provider == "ollama":
-        log_file = log_dir / "ollama.log"
+    if provider:
+        log_file = state.server_log(provider)
+        if not log_file.exists():
+            console.print(f"[yellow]No log for provider {escape(provider)}: {log_file}[/yellow]")
+            return
     else:
-        log_file = log_dir / "cortex.log"
-
-    if not log_file.exists():
-        # Try to find any log file
-        log_files = list(log_dir.glob("*.log"))
-        if log_files:
-            log_file = log_files[0]
-        else:
+        log_files = sorted(state.logs_dir.glob("*.log"), key=lambda path: path.stat().st_mtime)
+        if not log_files:
             console.print("[yellow]No log files found.[/yellow]")
             return
+        log_file = log_files[-1]
 
     console.print(f"[cyan]Showing logs from: {log_file}[/cyan]\n")
 
@@ -1565,6 +1543,54 @@ def logs(ctx, tail, follow, provider):
             console.print("[red]Failed to read log file.[/red]")
 
 
+def _mlx_model_source(config, model_id):
+    """Return the local copy of an MLX model if there is one, else its hub id."""
+    return mlx_model_source(config.data.get("providers", {}).get("mlx"), model_id)
+
+
+def _mlx_generate_command(config, model_id, temperature, max_tokens, system):
+    """Build the command that answers one prompt, which it reads from stdin.
+
+    Given as an argument, a prompt that starts with a dash is taken for an option, and
+    mlx_lm rewrites every backslash-n in it to a newline.
+    """
+    return [
+        sys.executable,
+        "-m",
+        "mlx_lm",
+        "generate",
+        "--model",
+        _mlx_model_source(config, model_id),
+        "--prompt",
+        "-",
+        "--temp",
+        str(temperature),
+        "--max-tokens",
+        str(max_tokens or DEFAULT_MAX_TOKENS),
+        # Print the answer alone, without separator lines and token statistics
+        "--verbose",
+        "False",
+        *_mlx_system_option(system),
+    ]
+
+
+def _mlx_system_option(system):
+    """Return the system prompt option, in the form that allows a leading dash."""
+    return [f"--system-prompt={system}"] if system else []
+
+
+def _why_not_chat(provider, system):
+    """Return why chat cannot use a model of this provider, or None if it can."""
+    if provider not in SERVER_NAMES:
+        return API_CHAT_UNSUPPORTED
+    if provider == "ollama":
+        if not shutil.which("ollama"):
+            return OLLAMA_MISSING
+        if system:
+            return "ollama run has no option for the system prompt, so --system cannot be used"
+    return None
+
+
 @cli.command()
 @click.argument("message", required=False)
 @click.option("--model", "-m", help="Model to use for this chat")
@@ -1572,10 +1598,9 @@ def logs(ctx, tail, follow, provider):
 @click.option("--system", "-s", help="System prompt")
 @click.option("--temperature", "-t", type=float, default=0.7, help="Temperature for generation")
 @click.option("--max-tokens", type=int, help="Maximum tokens to generate")
-@click.option("--stream", is_flag=True, default=True, help="Stream the response")
 @click.pass_context
-def chat(ctx, message, model, ensemble, system, temperature, max_tokens, stream):
-    """Start an interactive chat session with the AI model.
+def chat(ctx, message, model, ensemble, system, temperature, max_tokens):
+    """Start an interactive chat session with a local AI model.
 
     Examples:
         cortex chat                           # Interactive chat with current model
@@ -1587,25 +1612,33 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens, stream)
     config = ctx.obj["config"]
 
     # Determine models to use
-    if ensemble:
-        models = list(ensemble)
-        console.print(Panel(f"[cyan]Starting ensemble chat with {len(models)} models[/cyan]"))
-    elif model:
-        models = [model]
+    if ensemble or model:
+        models = list(ensemble) or [model]
+        providers = {model_id: infer_provider(model_id) or "ollama" for model_id in models}
     else:
         current = config.data.get("current_model", {})
         if not current:
-            console.print("[red]No model configured. Run 'cortex model' first.[/red]")
-            return
+            raise click.ClickException(NO_MODEL)
         models = [current.get("id")]
+        providers = {models[0]: canonical_provider(current.get("provider") or "ollama")}
+
+    # Before anything is loaded, which can take minutes
+    problems = {model_id: _why_not_chat(providers[model_id], system) for model_id in models}
+    problems = {model_id: reason for model_id, reason in problems.items() if reason}
+    for model_id, reason in problems.items():
+        click.echo(f"Error: {model_id}: {reason}", err=True)
+    if problems:
+        ctx.exit(1)
 
     # Start chat session
     chat_start = datetime.now()
     total_tokens = 0
     responses = {}
+    failures = {}
+    exit_code = 0
 
     async def _run_chat():
-        nonlocal total_tokens, responses
+        nonlocal total_tokens, exit_code
 
         if len(models) > 1:
             # Ensemble mode - run models in parallel
@@ -1616,49 +1649,28 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens, stream)
             async def run_model(model_id):
                 """Run a single model asynchronously."""
                 try:
-                    # Determine provider
-                    if "claude" in model_id.lower():
-                        provider = "claude"
-                    elif "gpt" in model_id.lower() or "o1" in model_id.lower():
-                        provider = "openai"
-                    elif "gemini" in model_id.lower():
-                        provider = "gemini"
-                    elif "mlx" in model_id.lower() or "/" in model_id:
-                        provider = "mlx"
+                    if providers[model_id] == "mlx":
+                        cmd = _mlx_generate_command(
+                            config, model_id, temperature, max_tokens, system
+                        )
                     else:
-                        provider = "ollama"
-
-                    if provider in ["claude", "openai", "gemini"]:
-                        # Use API for online models
-                        result = await _call_api_model(
-                            provider, model_id, message or "Hello", temperature, max_tokens
-                        )
-                        responses[model_id] = result
-                    elif provider == "mlx":
-                        # Use subprocess for MLX
-                        cmd = [
-                            sys.executable,
-                            "-m",
-                            "mlx_lm.generate",
-                            "--model",
-                            model_id,
-                            "--prompt",
-                            message or "Hello",
-                            "--temp",
-                            str(temperature),
-                        ]
-                        if max_tokens:
-                            cmd.extend(["--max-tokens", str(max_tokens)])
-
-                        process = await asyncio.create_subprocess_exec(
-                            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                        )
-                        stdout, stderr = await process.communicate()
+                        cmd = ["ollama", "run", model_id]
+                    process = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    stdout, stderr = await process.communicate((message or "Hello").encode())
+                    if process.returncode == 0:
                         responses[model_id] = stdout.decode()
                     else:
-                        responses[model_id] = f"Provider {provider} not implemented for ensemble"
+                        failures[model_id] = (
+                            stderr.decode().strip()
+                            or f"{providers[model_id]} exited with status {process.returncode}"
+                        )
                 except Exception as e:
-                    responses[model_id] = f"Error: {e}"
+                    failures[model_id] = str(e) or repr(e)
 
             # Run all models in parallel
             tasks = [run_model(model_id) for model_id in models]
@@ -1666,97 +1678,68 @@ def chat(ctx, message, model, ensemble, system, temperature, max_tokens, stream)
 
             # Display results side by side
             for model_id, response in responses.items():
-                console.print(f"\n[cyan]━━━ {model_id} ━━━[/cyan]")
-                console.print(response[:500] + ("..." if len(response) > 500 else ""))
+                console.print(f"\n[cyan]━━━ {escape(model_id)} ━━━[/cyan]")
+                click.echo(response[:500] + ("..." if len(response) > 500 else ""))
                 total_tokens += len((message or "").split()) + len(response.split())
+            for model_id, reason in failures.items():
+                click.echo(f"Error: {model_id}: {reason}", err=True)
+            if failures:
+                exit_code = 1
 
         else:
             # Single model mode
             model_id = models[0]
 
-            # Determine provider
-            if "mlx" in model_id.lower() or "/" in model_id:
-                provider = "mlx"
-            elif any(x in model_id.lower() for x in ["gpt", "claude", "gemini"]):
-                provider = "api"
-            else:
-                provider = "ollama"
-
-            if provider == "mlx":
-                # Use mlx_lm chat
-                cmd = [
-                    sys.executable,
-                    "-m",
-                    "mlx_lm.chat",
-                    "--model",
-                    model_id,
-                    "--temp",
-                    str(temperature),
-                ]
-                if max_tokens:
-                    cmd.extend(["--max-tokens", str(max_tokens)])
-
+            if providers[model_id] == "mlx":
                 if message:
                     # Single message mode
-                    process = subprocess.Popen(
-                        cmd,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                    result = subprocess.run(
+                        _mlx_generate_command(config, model_id, temperature, max_tokens, system),
+                        input=message,
+                        capture_output=True,
+                        encoding="utf-8",
                     )
-                    stdout, stderr = process.communicate(input=message)
-                    console.print(stdout)
-                    total_tokens += len(message.split()) + len(stdout.split())
+                    exit_code = result.returncode
+                    if exit_code == 0:
+                        click.echo(result.stdout.rstrip("\n"))
+                        total_tokens += len(message.split()) + len(result.stdout.split())
+                    else:
+                        click.echo(result.stderr.rstrip("\n"), err=True)
+                        click.echo(f"Error: mlx_lm exited with status {exit_code}", err=True)
                 else:
                     # Interactive mode
-                    console.print("[dim]Starting interactive chat. Type 'exit' to quit.[/dim]")
-                    subprocess.run(cmd)
+                    cmd = [
+                        sys.executable,
+                        "-m",
+                        "mlx_lm",
+                        "chat",
+                        "--model",
+                        _mlx_model_source(config, model_id),
+                        "--temp",
+                        str(temperature),
+                        *_mlx_system_option(system),
+                    ]
+                    if max_tokens:
+                        cmd.extend(["--max-tokens", str(max_tokens)])
+                    console.print("[dim]Starting interactive chat. Type 'q' to quit.[/dim]")
+                    exit_code = subprocess.run(cmd).returncode
 
-            elif provider == "ollama":
+            else:
                 # Use ollama run
                 cmd = ["ollama", "run", model_id]
                 if message:
                     cmd.append(message)
-                subprocess.run(cmd)
-            else:
-                console.print("[yellow]Use ensemble mode for API models[/yellow]")
-
-    async def _call_api_model(provider, model_id, prompt, temp, max_tok):
-        """Call API-based models."""
-        # This is a simplified version - in production you'd use the actual SDK
-        return f"Response from {model_id}: [API call would go here for prompt: {prompt}]"
+                exit_code = subprocess.run(cmd).returncode
 
     try:
         asyncio.run(_run_chat())
     except KeyboardInterrupt:
         console.print("\n[dim]Chat session ended.[/dim]")
 
-    # Log chat statistics
-    chat_end = datetime.now()
-    duration = (chat_end - chat_start).total_seconds()
+    if exit_code != 0:
+        ctx.exit(_exit_code(exit_code))
 
-    stats = {
-        "models": models,
-        "start_time": chat_start.isoformat(),
-        "duration_seconds": duration,
-        "estimated_tokens": total_tokens,
-        "temperature": temperature,
-    }
-
-    # Save stats
-    stats_file = DOTFILES / "config/cortex/logs/chat_stats.json"
-    stats_file.parent.mkdir(parents=True, exist_ok=True)
-
-    existing_stats = []
-    if stats_file.exists():
-        try:
-            existing_stats = json.loads(stats_file.read_text())
-        except (json.JSONDecodeError, OSError):
-            pass
-
-    existing_stats.append(stats)
-    stats_file.write_text(json.dumps(existing_stats, indent=2))
+    duration = (datetime.now() - chat_start).total_seconds()
 
     # Display session summary
     console.print(f"\n[dim]Chat duration: {duration:.1f}s | Estimated tokens: {total_tokens}[/dim]")
@@ -1767,9 +1750,11 @@ def main():
     try:
         cli()
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-        logger.exception("Unhandled exception in CLI")
-        raise
+        # The traceback shows up only with --verbose
+        logger.debug("Unhandled exception", exc_info=True)
+        message = escape(str(e) or repr(e))
+        Console(stderr=True).print(f"[red]Error: {message}[/red]", soft_wrap=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

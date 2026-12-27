@@ -61,7 +61,7 @@ class SystemDetector:
         os_type = SystemDetector._detect_os_type()
         cpu_info = SystemDetector._get_cpu_info()
         memory_info = SystemDetector._get_memory_info()
-        gpu_info = SystemDetector._get_gpu_info(os_type)
+        gpu_info = SystemDetector._get_gpu_info(os_type, cpu_info["model"], memory_info["ram_gb"])
 
         # Determine performance tier
         performance_tier = SystemDetector._calculate_performance_tier(
@@ -138,14 +138,10 @@ class SystemDetector:
                 except (OSError, IOError):
                     pass
 
-            return {
-                "model": cpu_model,
-                "cores": cpu_count,
-                "frequency": psutil.cpu_freq().current if psutil.cpu_freq() else 0,
-            }
+            return {"model": cpu_model, "cores": cpu_count}
         except Exception as e:
             logger.warning(f"Failed to get CPU info: {e}")
-            return {"model": "Unknown", "cores": 4, "frequency": 0}
+            return {"model": "Unknown", "cores": 4}
 
     @staticmethod
     def _get_memory_info() -> Dict[str, Any]:
@@ -163,53 +159,21 @@ class SystemDetector:
             return {"ram_gb": 8.0, "available_gb": 4.0, "used_gb": 4.0, "percent": 50}
 
     @staticmethod
-    def _get_gpu_info(os_type: SystemType) -> Dict[str, Any]:
+    def _get_gpu_info(
+        os_type: SystemType, cpu_model: str = "Unknown", ram_gb: float = 0.0
+    ) -> Dict[str, Any]:
         """Get GPU information based on OS type."""
         gpu_info = {}
 
         try:
             if os_type == SystemType.MACOS_APPLE_SILICON:
-                # Apple Silicon specific detection
-                gpu_info["name"] = "Apple Silicon GPU"
+                # The GPU is part of the chip, and has no name of its own
+                known = cpu_model not in ("", "Unknown")
+                gpu_info["name"] = cpu_model if known else "Apple Silicon GPU"
                 gpu_info["has_metal"] = True
                 gpu_info["has_neural_engine"] = True
-
-                # Try to detect specific chip
-                try:
-                    result = subprocess.run(
-                        ["system_profiler", "SPHardwareDataType"],
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    output = result.stdout.lower()
-
-                    if "m3 max" in output:
-                        gpu_info["name"] = "Apple M3 Max"
-                    elif "m3 pro" in output:
-                        gpu_info["name"] = "Apple M3 Pro"
-                    elif "m3" in output:
-                        gpu_info["name"] = "Apple M3"
-                    elif "m2 max" in output:
-                        gpu_info["name"] = "Apple M2 Max"
-                    elif "m2 pro" in output:
-                        gpu_info["name"] = "Apple M2 Pro"
-                    elif "m2" in output:
-                        gpu_info["name"] = "Apple M2"
-                    elif "m1 max" in output:
-                        gpu_info["name"] = "Apple M1 Max"
-                    elif "m1 pro" in output:
-                        gpu_info["name"] = "Apple M1 Pro"
-                    elif "m1" in output:
-                        gpu_info["name"] = "Apple M1"
-
-                    # For unified memory, GPU memory is shared with system RAM
-                    # Estimate available GPU memory as ~75% of total RAM
-                    mem_info = SystemDetector._get_memory_info()
-                    gpu_info["memory_gb"] = round(mem_info["ram_gb"] * 0.75, 1)
-
-                except (AttributeError, KeyError):
-                    pass
+                # Memory is shared with the system; assume the GPU can use about 75% of it
+                gpu_info["memory_gb"] = round(ram_gb * 0.75, 1)
 
             elif os_type == SystemType.LINUX:
                 # Try to detect NVIDIA GPU
@@ -293,7 +257,7 @@ class ModelRecommender:
             system_info: System information and capabilities
             models: List of available models
             max_recommendations: Maximum number of recommendations
-            prefer_local: Prefer local models over cloud models
+            prefer_local: Prefer local models, and limit cloud models to half of the result
             capability_filter: Filter by specific capability (code, vision, etc.)
 
         Returns:
@@ -302,28 +266,31 @@ class ModelRecommender:
         if not models:
             return []
 
-        recommendations = []
+        from .providers import ModelCapability
 
         # Apply capability filter if specified
-        filtered_models = models
         if capability_filter:
-            from .providers import ModelCapability
-
             cap_enum = ModelCapability(capability_filter)
             filtered_models = [m for m in models if cap_enum in m.capabilities]
+        else:
+            # An embedding model cannot answer a prompt
+            filtered_models = [m for m in models if m.capabilities != [ModelCapability.EMBEDDING]]
 
         # Filter models that can run on this system
         viable_models = []
         for model in filtered_models:
             # Online models are always viable
             if model.online:
-                if not prefer_local or len(viable_models) < max_recommendations // 2:
-                    fitness_score = ModelRecommender._calculate_fitness_score(
-                        model, system_info, prefer_local
-                    )
-                    model.metadata["fitness_score"] = fitness_score
-                    viable_models.append(model)
+                fitness_score = ModelRecommender._calculate_fitness_score(
+                    model, system_info, prefer_local
+                )
+                model.metadata["fitness_score"] = fitness_score
+                viable_models.append(model)
             else:
+                # A model of unknown size might not run at all, so never recommend it
+                if model.size_unknown:
+                    continue
+
                 # Check if model can fit in available RAM (with safety margin)
                 required_ram = model.ram_gb * 1.2  # 20% safety margin
 
@@ -337,10 +304,13 @@ class ModelRecommender:
         # Sort by fitness score
         viable_models.sort(key=lambda m: m.metadata.get("fitness_score", 0), reverse=True)
 
-        # Ensure diversity in recommendations
-        recommendations = ModelRecommender._ensure_diversity(viable_models, max_recommendations)
+        # Leave room for local models. Only now, so that the best online ones are kept.
+        if prefer_local:
+            online = [m for m in viable_models if m.online]
+            surplus = {id(m) for m in online[max(1, max_recommendations // 2) :]}
+            viable_models = [m for m in viable_models if id(m) not in surplus]
 
-        return recommendations
+        return ModelRecommender._ensure_diversity(viable_models, max_recommendations)
 
     @staticmethod
     def _calculate_fitness_score(
@@ -399,36 +369,29 @@ class ModelRecommender:
 
     @staticmethod
     def _ensure_diversity(models: List[Any], max_count: int) -> List[Any]:
-        """Ensure diversity in model recommendations."""
-        if len(models) <= max_count:
-            return models
+        """Select max_count models: the best of each provider, of each size, then the best rest.
 
-        recommendations = []
+        Expects the models in order of fitness, and keeps that order.
+        """
+        selected = set()  # indices into models
         providers_included = set()
         sizes_included = set()
 
-        # First pass: Include best model from each provider
-        for model in models:
-            if len(recommendations) >= max_count:
-                break
+        def select(is_wanted):
+            for i, model in enumerate(models):
+                if len(selected) >= max_count:
+                    break
+                size_category = ModelRecommender._categorize_size(model.size_gb)
+                if i not in selected and is_wanted(model, size_category):
+                    selected.add(i)
+                    providers_included.add(model.provider)
+                    sizes_included.add(size_category)
 
-            if model.provider not in providers_included:
-                recommendations.append(model)
-                providers_included.add(model.provider)
-                sizes_included.add(ModelRecommender._categorize_size(model.size_gb))
+        select(lambda model, size_category: model.provider not in providers_included)
+        select(lambda model, size_category: size_category not in sizes_included)
+        select(lambda model, size_category: True)
 
-        # Second pass: Fill with diverse sizes
-        for model in models:
-            if len(recommendations) >= max_count:
-                break
-
-            if model not in recommendations:
-                size_cat = ModelRecommender._categorize_size(model.size_gb)
-                if size_cat not in sizes_included or len(sizes_included) >= 3:
-                    recommendations.append(model)
-                    sizes_included.add(size_cat)
-
-        return recommendations
+        return [models[i] for i in sorted(selected)]
 
     @staticmethod
     def _categorize_size(size_gb: float) -> str:

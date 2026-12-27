@@ -33,46 +33,78 @@ class TestOpenAIProvider(unittest.TestCase):
         self.assertTrue(self.provider.requires_api_key)
         self.assertEqual(self.provider.api_key, FAKE_KEY)
 
-    def test_fetch_models_known_list_without_key(self):
-        """Test that the known model list is served without an API key (no HTTP)."""
-        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
-            provider = OpenAIProvider()
-            models = asyncio.run(provider.fetch_models())
-
-        self.assertGreater(len(models), 0)
-
-        model_ids = [m.id for m in models]
-        self.assertIn("gpt-4-turbo-preview", model_ids)
-        self.assertIn("gpt-3.5-turbo", model_ids)
-        self.assertIn("gpt-4o", model_ids)
-
-        for model in models:
-            self.assertEqual(model.provider, "openai")
-            self.assertTrue(model.online)
-            self.assertFalse(model.open_source)
-
-    def test_fetch_models_merges_api_results(self):
-        """Test that API results are merged with the known list, skipping non-chat models."""
-        api_payload = {
-            "data": [
-                {"id": "gpt-4o-custom", "owned_by": "openai", "created": 1700000000},
-                {"id": "whisper-1", "owned_by": "openai"},
-                {"id": "dall-e-3", "owned_by": "openai"},
-            ]
-        }
+    def _fetch(self, status, *model_ids):
+        """Fetch models from an API that answers with the given status and ids."""
+        payload = {"data": [{"id": model_id, "owned_by": "openai"} for model_id in model_ids]}
         session = MagicMock()
-        session.get = MagicMock(return_value=make_cm(make_response(200, api_payload)))
-
+        session.get = MagicMock(return_value=make_cm(make_response(status, payload)))
         with patch("aiohttp.ClientSession", make_session_class(session)):
-            models = asyncio.run(self.provider.fetch_models())
+            return asyncio.run(self.provider.fetch_models())
 
-        model_ids = [m.id for m in models]
-        self.assertIn("gpt-4o-custom", model_ids)
-        self.assertNotIn("whisper-1", model_ids)
-        self.assertNotIn("dall-e-3", model_ids)
-        # Known models are merged in without duplicates
-        self.assertIn("gpt-4o", model_ids)
-        self.assertEqual(len(model_ids), len(set(model_ids)))
+    def test_fetch_models_without_key(self):
+        """Test that nothing is listed or requested without a key, and that a hint says why."""
+        self.assertIsNone(self.provider.missing_key_hint())
+
+        self.provider.api_key = ""
+        with patch("aiohttp.ClientSession") as session_class:
+            self.assertEqual(asyncio.run(self.provider.fetch_models()), [])
+
+        session_class.assert_not_called()
+        self.assertIn("OPENAI_API_KEY", self.provider.missing_key_hint())
+
+    def test_fetch_models_lists_only_chat_models_of_the_api(self):
+        """Test the filter on the ids, and that nothing is added to what the API lists."""
+        chat_models = ["gpt-9", "gpt-9-mini-2030-01-01", "chatgpt-9-latest", "o9-mini", "o9"]
+        chat_models.append("ft:gpt-9:org::abc")
+
+        models = self._fetch(
+            200,
+            *chat_models,
+            "whisper-1",
+            "dall-e-3",
+            "sora-2",
+            "omni-moderation-latest",
+            "text-embedding-3-small",
+            "gpt-image-1",
+            "gpt-9-transcribe",
+            "gpt-9-mini-tts",
+            "gpt-realtime",
+            "gpt-9-audio-preview",
+            "gpt-3.5-turbo-instruct",
+        )
+
+        self.assertEqual([m.id for m in models], chat_models)
+        for model in models:
+            self.assertEqual((model.provider, model.online), ("openai", True))
+            self.assertIn(ModelCapability.CODE, model.capabilities, model.id)
+
+    def test_fetch_models_failure_is_logged(self):
+        """Test that a refused or failed request lists nothing and is reported."""
+        with self.assertLogs("cortex.providers.openai", "WARNING") as logs:
+            self.assertEqual(self._fetch(401), [])
+        self.assertIn("401", logs.output[0])
+
+        session = MagicMock()
+        session.get = MagicMock(side_effect=asyncio.TimeoutError())
+        with patch("aiohttp.ClientSession", make_session_class(session)):
+            with self.assertLogs("cortex.providers.openai", "WARNING") as logs:
+                self.assertEqual(asyncio.run(self.provider.fetch_models()), [])
+        self.assertIn("TimeoutError", logs.output[0])
+
+    def test_limits_are_not_guessed(self):
+        """Test that given limits are kept, and that others are 0, which means unknown."""
+        given = {"context_window": 200000, "max_output_tokens": 100000}
+        for api_data, context, output in ((given, 200000, 100000), ({}, 0, 0)):
+            for model_id in ("o9", "gpt-4-turbo"):
+                model = self.provider._create_model_info(model_id, api_data)
+                self.assertEqual(model.context_window, context)
+                self.assertEqual(model.metadata["output_tokens"], output)
+
+    def test_reasoning_models_are_recognized(self):
+        """Test that the o-series is told by its form, not by the letter and digit anywhere."""
+        describe = self.provider._generate_description
+        self.assertEqual(describe("o9-mini", "openai"), "Advanced reasoning model")
+        self.assertNotEqual(describe("gpt-9-pro1", "openai"), "Advanced reasoning model")
 
     def test_capabilities_inference(self):
         """Test capability inference from model ids."""

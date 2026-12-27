@@ -6,6 +6,7 @@ Provides access to GPT models via OpenAI API.
 
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -19,6 +20,12 @@ class OpenAIProvider(BaseProvider):
     """Provider for OpenAI GPT models."""
 
     OPENAI_API = "https://api.openai.com/v1"
+    LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+    # The API lists every kind of model and does not say which ones can chat
+    CHAT_MODEL = re.compile(r"(ft:)?(gpt-|chatgpt-|o\d)")
+    OTHER_MODEL = re.compile(r"image|transcribe|tts|realtime|audio|embedding|moderation|instruct")
+    REASONING_MODEL = re.compile(r"(ft:)?o\d")
 
     @property
     def provider_type(self) -> ProviderType:
@@ -35,117 +42,44 @@ class OpenAIProvider(BaseProvider):
         super().__init__(config)
         self.api_key = os.environ.get("OPENAI_API_KEY") or ""
 
-    async def fetch_models(self, force_refresh: bool = False) -> List[ModelInfo]:
-        """Fetch available OpenAI models dynamically from API."""
-        models = []
+    async def fetch_models(self) -> List[ModelInfo]:
+        """Fetch the chat models that the API lists; none without a key or on failure."""
+        if not self.api_key:
+            logger.info(self.missing_key_hint())
+            return []
 
-        # Try to fetch from API if we have a key
-        if self.api_key:
-            try:
-                async with aiohttp.ClientSession() as session:
-                    headers = {"Authorization": f"Bearer {self.api_key}"}
-                    async with session.get(
-                        f"{self.OPENAI_API}/models", headers=headers, timeout=5
-                    ) as response:
-                        if response.status == 200:
-                            data = await response.json()
-                            api_models = data.get("data", [])
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    f"{self.OPENAI_API}/models",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=self.LIST_TIMEOUT,
+                ) as response:
+                    if response.status != 200:
+                        logger.warning(f"OpenAI returned HTTP {response.status} for the model list")
+                        return []
+                    data = await response.json()
+            models = [
+                self._create_model_info(m["id"], m)
+                for m in data.get("data", [])
+                if self._is_chat_model(m["id"])
+            ]
+        except Exception as e:
+            # Not the text of the error, which can quote the request
+            logger.warning(f"Failed to fetch the OpenAI model list: {type(e).__name__}")
+            return []
 
-                            for model_data in api_models:
-                                model_id = model_data.get("id", "")
-
-                                # Only include chat/completion models
-                                include_patterns = ["gpt", "o1", "o3", "text-", "chat"]
-                                skip_patterns = [
-                                    "whisper",
-                                    "tts",
-                                    "dall-e",
-                                    "embedding",
-                                    "moderation",
-                                ]
-
-                                # Check if we should include this model
-                                should_include = any(
-                                    pattern in model_id.lower() for pattern in include_patterns
-                                )
-                                should_skip = any(
-                                    pattern in model_id.lower() for pattern in skip_patterns
-                                )
-
-                                if should_include and not should_skip:
-                                    models.append(self._create_model_info(model_id, model_data))
-
-                            logger.info(f"Fetched {len(models)} models from OpenAI API")
-            except Exception as e:
-                logger.debug(f"Could not fetch from OpenAI API: {e}")
-
-        # Always include known models as fallback or addition
-        known_models = self._get_known_models()
-
-        # Merge known models with API results (avoiding duplicates)
-        existing_ids = {m.id for m in models}
-        for model in known_models:
-            if model.id not in existing_ids:
-                models.append(model)
-
-        logger.info(f"Total {len(models)} OpenAI models available")
+        logger.info(f"Fetched {len(models)} models from the OpenAI API")
         return models
 
-    def _get_known_models(self) -> List[ModelInfo]:
-        """Get list of known OpenAI models as of January 2025."""
-        known_models = [
-            # O-series reasoning models
-            {"id": "o1", "context": 200000, "output": 100000, "tier": "reasoning"},
-            {"id": "o1-mini", "context": 128000, "output": 65536, "tier": "reasoning"},
-            {"id": "o1-preview", "context": 128000, "output": 32768, "tier": "reasoning"},
-            # GPT-4o models (multimodal)
-            {"id": "gpt-4o", "context": 128000, "output": 16384, "tier": "flagship"},
-            {"id": "gpt-4o-2024-11-20", "context": 128000, "output": 16384, "tier": "flagship"},
-            {"id": "gpt-4o-2024-08-06", "context": 128000, "output": 16384, "tier": "flagship"},
-            {"id": "gpt-4o-2024-05-13", "context": 128000, "output": 4096, "tier": "flagship"},
-            {"id": "gpt-4o-mini", "context": 128000, "output": 16384, "tier": "efficient"},
-            {
-                "id": "gpt-4o-mini-2024-07-18",
-                "context": 128000,
-                "output": 16384,
-                "tier": "efficient",
-            },
-            # GPT-4 Turbo models
-            {"id": "gpt-4-turbo", "context": 128000, "output": 4096, "tier": "turbo"},
-            {"id": "gpt-4-turbo-2024-04-09", "context": 128000, "output": 4096, "tier": "turbo"},
-            {"id": "gpt-4-turbo-preview", "context": 128000, "output": 4096, "tier": "turbo"},
-            {"id": "gpt-4-0125-preview", "context": 128000, "output": 4096, "tier": "turbo"},
-            {"id": "gpt-4-1106-preview", "context": 128000, "output": 4096, "tier": "turbo"},
-            # GPT-4 models
-            {"id": "gpt-4", "context": 8192, "output": 8192, "tier": "standard"},
-            {"id": "gpt-4-0613", "context": 8192, "output": 8192, "tier": "standard"},
-            {"id": "gpt-4-32k", "context": 32768, "output": 8192, "tier": "standard"},
-            {"id": "gpt-4-32k-0613", "context": 32768, "output": 8192, "tier": "standard"},
-            # GPT-3.5 Turbo models
-            {"id": "gpt-3.5-turbo", "context": 16385, "output": 4096, "tier": "fast"},
-            {"id": "gpt-3.5-turbo-0125", "context": 16385, "output": 4096, "tier": "fast"},
-            {"id": "gpt-3.5-turbo-1106", "context": 16385, "output": 4096, "tier": "fast"},
-            {"id": "gpt-3.5-turbo-16k", "context": 16385, "output": 4096, "tier": "fast"},
-        ]
+    def missing_key_hint(self) -> Optional[str]:
+        """Say which API key to set, if there is none."""
+        return None if self.api_key else "Set OPENAI_API_KEY to list the OpenAI models."
 
-        models = []
-        for model_data in known_models:
-            model_info = self._create_model_info(
-                model_data["id"],
-                {
-                    "context_window": model_data["context"],
-                    "max_output_tokens": model_data["output"],
-                    "tier": model_data["tier"],
-                },
-            )
-            models.append(model_info)
-
-        return models
-
-    def _get_fallback_models(self) -> List[ModelInfo]:
-        """Minimal fallback list if API is unavailable."""
-        # Just the most essential models
-        return self._get_known_models()[:6]
+    def _is_chat_model(self, model_id: str) -> bool:
+        """Whether a model takes and returns text, going by its id."""
+        model = model_id.lower()
+        return bool(self.CHAT_MODEL.match(model)) and not self.OTHER_MODEL.search(model)
 
     def _create_model_info(self, model_id: str, api_data: Dict[str, Any]) -> ModelInfo:
         """Create ModelInfo using API data and minimal inference."""
@@ -161,22 +95,9 @@ class OpenAIProvider(BaseProvider):
         permissions = api_data.get("permission", [])
         capabilities = self._extract_capabilities_from_permissions(permissions, model_id)
 
-        # Default context/output - OpenAI doesn't provide these in /models
-        # Using reasonable defaults, not hardcoded per model
-        context = (
-            128000
-            if "gpt-4" in model_id.lower()
-            else 16384
-            if "turbo" in model_id.lower()
-            else 8192
-        )
-        output = 4096  # Standard for most models
-
-        # Embedding models have different defaults
-        if "embedding" in model_id.lower():
-            capabilities = [ModelCapability.EMBEDDING]
-            output = 0
-            context = 8191
+        # The model list has no limits; 0 means unknown
+        context = api_data.get("context_window") or 0
+        output = api_data.get("max_output_tokens") or 0
 
         # Generate description from model type
         description = self._generate_description(model_id, owned_by)
@@ -225,29 +146,6 @@ class OpenAIProvider(BaseProvider):
                 formatted.append(part)
             elif part.lower() in ["mini", "turbo", "vision", "audio", "realtime", "instruct"]:
                 formatted.append(part.title())
-            elif len(part) == 4 and part.isdigit() and part[0] == "0":
-                # Date in MMDD format
-                try:
-                    month = int(part[:2])
-                    months = [
-                        "",
-                        "Jan",
-                        "Feb",
-                        "Mar",
-                        "Apr",
-                        "May",
-                        "Jun",
-                        "Jul",
-                        "Aug",
-                        "Sep",
-                        "Oct",
-                        "Nov",
-                        "Dec",
-                    ]
-                    formatted.append(f"({months[month]})")
-                except (ValueError, IndexError, KeyError):
-                    # Date parsing failed, keep original
-                    formatted.append(part)
             else:
                 formatted.append(part.title())
 
@@ -271,7 +169,9 @@ class OpenAIProvider(BaseProvider):
         model_lower = model_id.lower()
         if "embedding" in model_lower:
             return [ModelCapability.EMBEDDING]
-        elif any(x in model_lower for x in ["gpt", "o1", "o3", "turbo", "davinci"]):
+        elif self.REASONING_MODEL.match(model_lower) or any(
+            x in model_lower for x in ["gpt", "turbo", "davinci"]
+        ):
             if ModelCapability.CHAT not in capabilities:
                 capabilities.append(ModelCapability.CHAT)
             # Most GPT models support code
@@ -287,46 +187,13 @@ class OpenAIProvider(BaseProvider):
 
         return capabilities if capabilities else [ModelCapability.CHAT]
 
-    def _calculate_score(self, created: int, model_id: str) -> int:
-        """Calculate score based on creation date and model family."""
-        model_lower = model_id.lower()
-
-        # Base score from model family
-        if "o1" in model_lower or "o3" in model_lower:
-            base = 95
-        elif "gpt-4o" in model_lower:
-            base = 90 if "mini" not in model_lower else 75
-        elif "gpt-4" in model_lower:
-            base = 85
-        elif "gpt-3.5" in model_lower:
-            base = 70
-        elif "embedding" in model_lower:
-            base = 50
-        else:
-            base = 60
-
-        # Adjust for recency if created date provided
-        if created:
-            from datetime import datetime
-
-            created_date = datetime.fromtimestamp(created)
-            days_old = (datetime.now() - created_date).days
-            if days_old < 30:
-                base += 3
-            elif days_old < 90:
-                base += 2
-            elif days_old < 180:
-                base += 1
-
-        return min(99, base)
-
     def _generate_description(self, model_id: str, owned_by: str) -> str:
         """Generate description based on model type."""
         model_lower = model_id.lower()
 
         if "embedding" in model_lower:
             return "Text embedding model"
-        elif "o1" in model_lower or "o3" in model_lower:
+        elif self.REASONING_MODEL.match(model_lower):
             return "Advanced reasoning model"
         elif "gpt-4o" in model_lower:
             return "Multimodal GPT-4 optimized model"
