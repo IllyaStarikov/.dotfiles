@@ -8,6 +8,7 @@
 # blink.cmp uses the matcher that it does not have to download, and curl and wget reach nothing.
 
 source "${0:A:h:h}/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh"
 
 command -v nvim >/dev/null 2>&1 || skip_file "nvim is not installed"
 nvim_plugins_synced || skip_file "the Neovim plugins are not installed"
@@ -23,18 +24,10 @@ print -r -- $'#!/bin/sh\ncase "$*" in *:11434/api/version) exit 0 ;; esac\nexit 
   >"$SANDBOX/bin/curl"
 chmod +x "$SANDBOX/bin"/{curl,wget}
 
-# The installed plugins, with a matcher for blink.cmp that belongs to another release. blink.cmp
-# would download the right one into its directory, and note in the file version that it did.
+# The matcher in this copy belongs to another release. blink.cmp would download the right one, and
+# note in the file version that it did.
 readonly MATCHER="$SANDBOX/plugins/blink.cmp/target/release"
-mkdir -p "$MATCHER"
-print -n v1.0.0 >"$MATCHER/version"
-# lazy.nvim does not take a link for a plugin, so only the entries of each one are links.
-for plugin in "$PLUGIN_DATA/lazy"/*(-/); do
-  mkdir -p "$SANDBOX/plugins/${plugin:t}"
-  links=("$plugin"/*(DN))
-  links=("${(@)links:#*/blink.cmp/target}")
-  (( ${#links} )) && ln -s "${links[@]}" "$SANDBOX/plugins/${plugin:t}/"
-done
+link_nvim_plugins "$PLUGIN_DATA/lazy" "$SANDBOX/plugins" || exit 1
 
 # Runs before the configuration.
 cat >"$SANDBOX/before.lua" <<'LUA'
@@ -84,32 +77,7 @@ local function nothing() end
 vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
 vim.loader.enable = nothing
-for name, module in pairs({
-  ["mason"] = { setup = nothing },
-  ["mason-lspconfig"] = { setup = nothing },
-  ["mason-registry"] = {
-    refresh = nothing,
-    on = nothing,
-    sources = { append = nothing },
-    get_installed_package_names = function()
-      return {}
-    end,
-    has_package = function()
-      return false
-    end,
-  },
-}) do
-  package.preload[name] = function()
-    return module
-  end
-end
--- blink.cmp has a matcher in Lua as well. For the other one it writes into the directory of the
--- plugin, whenever the installed one is missing or belongs to another release.
-package.preload["plugins.completion"] = function()
-  local options = dofile(vim.fn.stdpath("config") .. "/plugins/completion.lua")
-  options.fuzzy.implementation = "lua"
-  return options
-end
+dofile(vim.env.TEST_DIR .. "/lib/nvim_offline.lua").setup()
 LUA
 
 # Runs after the configuration. Writes the names of the plugins and the problems to files.

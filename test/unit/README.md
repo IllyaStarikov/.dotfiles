@@ -43,8 +43,8 @@ sandboxes. In this directory:
 - Set `HOME` to a place below `TEST_TMP_DIR` before the test runs a script that writes there. For
   the scripts in `src/setup`, `lib/install_sandbox.zsh` does this, and replaces Homebrew, sudo and
   everything else that reaches the machine.
-- Call `sandbox_theme` before a test switches the theme, and add the file to the list in
-  `config/theme_isolation_test.zsh`.
+- Call `sandbox_theme` before a test switches the theme, and add the file to one of the lists in
+  `config/theme_isolation_test.zsh`, which fails until it is there.
 - Replace commands that use the network or the desktop with small scripts that record how they
   were called.
 - Skip only when something that the test needs is missing, and say what.

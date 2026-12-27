@@ -95,7 +95,7 @@ test_runner_commands_work() {
 test_readmes_list_what_is_in_their_directory() {
   local name
   local -a listed actual
-  for name in fixtures functional integration; do
+  for name in fixtures functional integration smoke; do
     listed=(${(f)"$(listed_files "test/$name/README.md")"})
     actual=("test/$name"/*(N.:t))
     actual=("${(@)actual:#README.md}")

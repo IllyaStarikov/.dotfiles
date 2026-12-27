@@ -16,8 +16,6 @@ theme switch across all programs, key bindings from several files.
 - `dotfiles_sync_test.zsh` - The dotfiles pull in `update.sh`, run on temporary git repositories
 - `keybinding_conflicts.zsh` - No key is bound twice within Neovim (per mode, plugin specs
   included), tmux (per key table) or zsh (per keymap)
-- `scripts_functionality.zsh` - The scripts in `src/scripts` are executable, have no syntax
-  errors and print their help
 - `setup_scripts_test.zsh` - Every script in `src/setup` can be started, a dry run of
   `symlinks.sh` changes nothing, and git finds its settings through the links
 - `setup_workflow_test.zsh` - Whole runs of `install.sh` for a new machine, and what a second run
