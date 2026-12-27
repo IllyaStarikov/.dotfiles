@@ -4,35 +4,87 @@
 
 set -euo pipefail
 
+# A variable whose name matches is a secret, so its whole value is hidden. The
+# short words have to stand alone between underscores: PATH is not a PAT, and
+# GIT_AUTHOR_NAME is not AUTH.
+SECRET_NAME='TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|KEY|PWD|PASS(_|$)'
+SECRET_NAME+='|(^|_)(PAT|AUTH|AUTHORIZATION|COOKIES?|SESSION|WEBHOOK|DSN)(_|$)'
+readonly SECRET_NAME
+
 usage() {
   echo "Usage: censor-env [--copy]"
   echo "  --copy  Also copy output to clipboard (macOS)"
-  exit 0
 }
 
+# Print each exported variable on one line, with the value of a secret hidden.
+# The records are NUL-separated because a value can contain newlines, and the
+# name ends at the first '=' because a value can contain more of them.
+list_env() {
+  local entry name value
+  shopt -s nocasematch
+  env -0 | while IFS= read -r -d '' entry; do
+    name="${entry%%=*}"
+    value="${entry#*=}"
+    # `[` ignores nocasematch, so only these exact names are exempt
+    if ! [ "$name" = PWD ] && ! [ "$name" = OLDPWD ] && ! [ "$name" = KEYTIMEOUT ] \
+      && [[ "$name" =~ $SECRET_NAME ]]; then
+      value='<REDACTED>'
+    fi
+    printf '%s=%s\n' "$name" "${value//$'\n'/\\n}"
+  done | LC_ALL=C sort
+}
+
+# Hide secrets and personal data inside the values that list_env left alone.
+# The home directory rules come before the long-token rule, which would hide
+# the whole path, and the URL rule before the e-mail rule, which needs a dot in
+# the host. LC_ALL=C: BSD sed rejects invalid UTF-8 in any other locale.
 censor() {
-  sed -E \
-    -e 's/(API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS|AUTH)=.*/\1=<REDACTED>/i' \
-    -e 's/(.*KEY.*)=.*/\1=<REDACTED>/i' \
-    -e 's/(.*SECRET.*)=.*/\1=<REDACTED>/i' \
-    -e 's/(.*TOKEN.*)=.*/\1=<REDACTED>/i' \
-    -e 's/(.*PASSWORD.*)=.*/\1=<REDACTED>/i' \
+  LC_ALL=C sed -E \
+    -e 's/-----BEGIN [A-Z0-9 ]*PRIVATE KEY.*/<REDACTED_KEY>/' \
+    -e 's/(Authorization["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e 's/((Bearer|Basic)[[:space:]]+)[^[:space:]"'\'']+/\1<REDACTED>/gI' \
+    -e 's/((api[_-]?key|token|secret|password|passwd|passphrase|credentials?)[A-Za-z0-9_-]*["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e 's/([^A-Za-z](pass|pwd)["'\'']?[[:space:]]*[=:]).*/\1<REDACTED>/I' \
+    -e 's/(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}/\1<REDACTED_TOKEN>/g' \
+    -e 's/gh[pousr]_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
+    -e 's/github_pat_[A-Za-z0-9_]+/<REDACTED_TOKEN>/g' \
+    -e 's/glpat-[A-Za-z0-9_.-]+/<REDACTED_TOKEN>/g' \
+    -e 's/(npm|hf)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
+    -e 's/AIza[A-Za-z0-9_-]{30,}/<REDACTED_TOKEN>/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
+    -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
+    -e 's/xox[baprs]-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
+    -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
+    -e 's#(https?://)[^[:space:]]*hooks?[./][^[:space:]]*#\1<REDACTED>#gI' \
+    -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]+@#\1<REDACTED>@#g' \
+    -e "s|/Users/[^/: ]+|/Users/<USER>|g" \
+    -e "s|/home/[^/: ]+|/home/<USER>|g" \
     -e 's/=[A-Za-z0-9+\/._-]{40,}/=<REDACTED_TOKEN>/g' \
     -e 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP>/g' \
-    -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g' \
-    -e "s|/Users/[^/: ]+|/Users/<USER>|g" \
-    -e "s|/home/[^/: ]+|/home/<USER>|g"
+    -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g'
 }
 
 copy=false
-[[ "${1:-}" == "--copy" ]] && copy=true
-[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && usage
+for arg in "$@"; do
+  case "$arg" in
+    --copy) copy=true ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "censor-env: unknown option: $arg" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
 
-output=$(env | sort | censor)
+output=$(list_env | censor)
 
-echo "$output"
+printf '%s\n' "$output"
 
 if $copy && command -v pbcopy &>/dev/null; then
-  echo "$output" | pbcopy
+  printf '%s\n' "$output" | pbcopy
   echo -e "\n(Copied to clipboard)" >&2
 fi

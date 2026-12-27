@@ -24,11 +24,17 @@
 set -euo pipefail
 
 readonly SCRIPT_NAME="$(basename "$0")"
-readonly SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-readonly DOTFILES_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# :A resolves the symlink that symlinks.sh puts in ~/.local/bin
+readonly SCRIPT_DIR="${0:A:h}"
+readonly DOTFILES_DIR="${SCRIPT_DIR:h:h}"
 readonly TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 readonly REPORT_DIR="${DOTFILES_DIR}/bugreport_${TIMESTAMP}"
 readonly ARCHIVE_NAME="dotfiles_bugreport_${TIMESTAMP}.tar.gz"
+readonly CHECKHEALTH_FAILED="Neovim checkhealth timed out or failed after 30 seconds"
+readonly CUT_OFF="(incomplete: stopped at the time limit)"
+
+readonly CURRENT_USER="$(whoami 2>/dev/null)"
+readonly MAX_LOG_LINES=2000
 
 # Configuration
 DEBUG_MODE=0
@@ -48,9 +54,19 @@ fi
 
 # Remove a partial report dir if the run is interrupted or dies early.
 # create_archive sets ARCHIVE_DONE=1 right after a successful tar (the
-# happy path also removes the dir itself).
+# happy path also removes the dir itself). A zsh signal trap returns to the
+# script unless it exits, and an exit from one can skip the EXIT trap, so the
+# signal traps do both.
 ARCHIVE_DONE=0
-trap 'if [[ $ARCHIVE_DONE -eq 0 ]]; then rm -rf "$REPORT_DIR"; fi' EXIT INT TERM
+OMITTED_FILES=()  # filled by create_archive for the closing message
+cleanup_partial() {
+    if [[ $ARCHIVE_DONE -eq 0 ]]; then
+        rm -rf "$REPORT_DIR"
+    fi
+}
+trap cleanup_partial EXIT
+trap 'cleanup_partial; exit 130' INT
+trap 'cleanup_partial; exit 143' TERM
 
 #######################################
 # Display usage information
@@ -146,6 +162,13 @@ parse_args() {
             --test=*)
                 TEST_MODE=1
                 TEST_SIZE="${1#*=}"
+                case "$TEST_SIZE" in
+                    small|medium|large) ;;
+                    *)
+                        log ERROR "Unknown test size: '$TEST_SIZE' (use small, medium or large)"
+                        exit 1
+                        ;;
+                esac
                 shift
                 ;;
             --no-logs)
@@ -207,37 +230,74 @@ EOF
 # Sanitize sensitive information
 #######################################
 sanitize() {
-    # Accepts the text as $1 or on stdin (pipe-friendly)
-    local input="${1:-}"
-    if [[ -z "$input" && ! -t 0 ]]; then
+    # Accepts the text as $1 or on stdin. Pipe a file or the output of a command
+    # in one go: a call for each line starts a process for each line.
+    local input
+    if (( $# )); then
+        input="$1"
+    else
         input="$(cat)"
     fi
 
     if [[ $SANITIZE_OUTPUT -eq 0 ]]; then
-        echo "$input"
+        print -r -- "$input"
         return
     fi
 
-    # Vendor-specific key formats first (hyphen/underscore-delimited keys
+    # A file can go through here twice (its collector, then the final sweep),
+    # so no rule may take more text when it meets its own output again. BSD sed
+    # has no \b, and it rejects invalid UTF-8 unless the locale is C.
+    #
+    # secret: words that mark a setting as secret.
+    # quoted: a whole quoted value, also when the quotes are escaped (JSON in a
+    #         log line) or when the line is cut off before the closing quote.
+    # bare:   an unquoted value. Only whitespace ends it, as a password may
+    #         contain any other separator.
+    local secret='(api|access|private)[_-]?key|token|secret|password|passwd|passphrase'
+    local quoted='"([^"\\]|\\.)*("|$)|'"'([^'\\\\]|\\\\.)*('|\$)"'|\\+"[^"]*("|$)'
+    local bare='<[^[:space:]>]*>?|[^[:space:]"'"'"'<][^[:space:]]*'
+    local pem='[A-Z0-9 ]*PRIVATE KEY'
+
+    local -a user_rule=()
+    [[ -n "$CURRENT_USER" ]] && user_rule=(-e "s/$CURRENT_USER/<USER>/gI")
+
+    # Private keys first, as they span lines. The BEGIN and END lines stay, so
+    # that the sweep still finds a key that a collector sanitized line by line.
+    # Then vendor-specific key formats (hyphen/underscore-delimited keys
     # escape the generic 40-char rule below), then credentials embedded in
     # URLs (git remotes with PATs) and HTTP auth headers (scheme + credential,
     # e.g. "Authorization: Bearer x" / "token x"), then the generic patterns.
-    # Secret-named keys are redacted both as key=value / key: value and as
-    # line-leading space-separated config (kitty/tmux: "remote_control_password x").
-    echo "$input" | sed -E \
-        -e 's/sk-ant-[A-Za-z0-9_-]+/<REDACTED_TOKEN>/g' \
+    # Secret-named keys are redacted as key=value / "key": "value", as flags
+    # and netrc entries ("--token x", "password x"), and as line-leading
+    # space-separated config (kitty/tmux: "remote_control_password x").
+    print -r -- "$input" | LC_ALL=C sed -E \
+        -e "s/-----BEGIN $pem.*-----END $pem( BLOCK)?-----/<REDACTED_KEY>/g" \
+        -e "/-----BEGIN $pem/,/-----END $pem/{" \
+        -e "s/(-----BEGIN $pem( BLOCK)?-----).*/\1/" \
+        -e "s/.*(-----END $pem)/\1/" \
+        -e "/-----(BEGIN|END) $pem/!s/.*/<REDACTED_KEY>/" \
+        -e '}' \
+        -e 's/sk-(ant|proj|svcacct|admin)-[A-Za-z0-9_-]+/<REDACTED_TOKEN>/g' \
+        -e 's/(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}/\1<REDACTED_TOKEN>/g' \
         -e 's/gh[pousr]_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
+        -e 's/github_pat_[A-Za-z0-9_]{20,}/<REDACTED_TOKEN>/g' \
+        -e 's/glpat-[A-Za-z0-9_.-]{16,}/<REDACTED_TOKEN>/g' \
+        -e 's/(npm|hf)_[A-Za-z0-9]{20,}/<REDACTED_TOKEN>/g' \
+        -e 's/AIza[A-Za-z0-9_-]{30,}/<REDACTED_TOKEN>/g' \
+        -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){1,2}/<REDACTED_TOKEN>/g' \
         -e 's/AKIA[0-9A-Z]{16}/<REDACTED_TOKEN>/g' \
         -e 's/xox[baprs]-[A-Za-z0-9-]+/<REDACTED_TOKEN>/g' \
         -e 's/sk_(live|test)_[A-Za-z0-9]+/<REDACTED_TOKEN>/g' \
-        -e 's/(https?:\/\/)[^\/@[:space:]]+@/\1<REDACTED>@/g' \
-        -e 's/(Authorization:[[:space:]]*)[^[:space:]"]+([[:space:]]+[^[:space:]"]+)?/\1<REDACTED>/gi' \
+        -e 's/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\/"[:space:]]+@/\1<REDACTED>@/g' \
+        -e "s/(Authorization\\\\*[\"']?\]?[[:space:]]*[=:]+[[:space:]]*)($quoted|[^[:space:]\"']+([[:space:]]+[^[:space:]\"']+)?)/\1<REDACTED>/gI" \
         -e 's/Bearer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer <REDACTED>/g' \
         -e 's/[A-Za-z0-9+\/]{40,}/<REDACTED_TOKEN>/g' \
         -e 's/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/<IP_ADDRESS>/g' \
         -e 's/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/<EMAIL>/g' \
-        -e 's/(api[_-]?key|token|secret|password|passwd|pwd)[[:space:]]*[=:][[:space:]]*[^[:space:]]+/<REDACTED>/gi' \
-        -e 's/^([[:space:]]*[A-Za-z0-9_.@-]*(api[_-]?key|token|secret|password|passwd)[A-Za-z0-9_.@-]*[[:space:]]+)[^[:space:]].*$/\1<REDACTED>/gi' \
+        -e "s/((($secret)[A-Za-z0-9_-]*|pass|pwd)\\\\*[\"']?\]?[[:space:]]*[=:]+>?[[:space:]]*)($quoted|$bare)/\1<REDACTED>/gI" \
+        -e "s/((^|[[:space:]])(-u|--user)([[:space:]]+|=))(\"[^\":]*:[^\"]*(\"|$)|'[^':]*:[^']*('|$)|[^[:space:]:\"']+:[^[:space:]]+)/\1<REDACTED>/g" \
+        -e "s/((^|[[:space:]])(-[A-Za-z0-9-]*($secret)|[A-Za-z0-9-]*(password|passwd|passphrase))[[:space:]]+)($quoted|[^[:space:]=:\"'][^[:space:]]*)/\1<REDACTED>/gI" \
+        -e "s/^([[:space:]]*[A-Za-z0-9_.@-]*($secret)([_.@-][A-Za-z0-9_.@-]*)?[[:space:]]+)[^[:space:]=:].*$/\1<REDACTED>/gI" \
         -e 's/\/Users\/[^\/]+/\/Users\/<USER>/g' \
         -e 's/\/usr\/local\/google\/home\/[^\/]+/\/usr\/local\/google\/home\/<USER>/g' \
         -e 's/\/usr\/local\/google\/[^[:space:]]*/~<REDACTED_PATH>/g' \
@@ -245,29 +305,83 @@ sanitize() {
         -e 's/[a-zA-Z0-9_-]+\.c\.googlers\.com/<HOSTNAME>/g' \
         -e 's/[a-zA-Z0-9_-]+\.corp\.google\.com/<HOSTNAME>/g' \
         -e 's/[a-zA-Z0-9_-]+\.corp\.googleapis\.com/<HOSTNAME>/g' \
-        -e 's/\bcorp\.virt\.[^[:space:]]*/<INTERNAL_RPC>/g' \
-        -e 's/\b(pocketsand|cloudtoplifecycle)\b/<INTERNAL_SVC>/g' \
+        -e 's/corp\.virt\.[^[:space:]]*/<INTERNAL_RPC>/g' \
+        -e 's/(pocketsand|cloudtoplifecycle)/<INTERNAL_SVC>/g' \
         -e 's/googlesource\.com/<CODE_HOST>/g' \
         -e 's/\/google\/data\/[^[:space:]]*/<GOOGLE_DATA_PATH>/g' \
         -e 's/\/google\/src[^[:space:]]*/<GOOGLE_SRC_PATH>/g' \
         -e 's/\/google\/obj[^[:space:]]*/<GOOGLE_OBJ_PATH>/g' \
-        -e 's/\bgooglemachineidentity\b/<REDACTED>/g' \
-        -e 's/\b(loasdtmpfs|srcfsd|objfsd)\b/<INTERNAL_FS>/g' \
+        -e 's/googlemachineidentity/<REDACTED>/g' \
+        -e 's/(loasdtmpfs|srcfsd|objfsd)/<INTERNAL_FS>/g' \
         -e 's/\/var\/google\/[^[:space:]]*/<GOOGLE_VAR_PATH>/g' \
         -e 's/\/usr\/share\/vim\/google[^[:space:]]*/<VIM_GOOGLE_PATH>/g' \
         -e 's/\/usr\/lib\/google-[^[:space:]]*/<GOOGLE_LIB_PATH>/g' \
         -e 's/\/usr\/local\/buildtools\/[^[:space:]]*/<BUILDTOOLS_PATH>/g' \
-        -e 's/\bglinux[_-][^[:space:]]*/<LINUX_DISTRO>/g' \
+        -e 's/glinux[_-][^[:space:]]*/<LINUX_DISTRO>/g' \
         -e 's/rodete/<LINUX_DISTRO>/g' \
+        -e 's/((Serial Number[^:]*|Hardware UUID|Provisioning UDID):).*/\1 <REDACTED>/' \
+        -e 's/(^|[^0-9A-Fa-f:])([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}([^0-9A-Fa-f:]|$)/\1<MAC_ADDRESS>\3/g' \
+        -e 's/(^|[^0-9A-Za-z:])(([0-9A-Fa-f]{1,4}:){1,7}(:[0-9A-Fa-f]{1,4}){1,7}|([0-9A-Fa-f]{1,4}:){2,7}:)/\1<IPV6_ADDRESS>/g' \
         -e 's/\[?[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){4,}\]?(:[0-9]+)?/<IPV6_ADDRESS>/g' \
         -e 's/(MACHINE_TYPE|WORK_MACHINE)=[^[:space:]]+/\1=<REDACTED>/g' \
-        -e 's/\bgoogle3\b/<INTERNAL_REPO>/g' \
+        -e 's/google3/<INTERNAL_REPO>/g' \
         -e 's/\/\/depot\/[^[:space:]]*/<DEPOT_PATH>/g' \
-        -e 's/\b(Glug|googlespell|googlepaths|googlestyle|csimporter)\b/<REDACTED_PLUGIN>/g' \
-        -e "s/\b$(whoami)\b/<USER>/gI" \
+        -e 's/(Glug|googlespell|googlepaths|googlestyle|csimporter)/<REDACTED_PLUGIN>/g' \
         -e 's/<EMAIL>:[a-zA-Z0-9_-]+/<EMAIL>:<GITHUB_USER>/g' \
         -e 's/git@github\.com:[a-zA-Z0-9_-]*[a-zA-Z0-9_-]+/<GITHUB_USER>/g' \
-        -e "s/$(whoami)/<USER>/gI"
+        "${user_rule[@]}"
+}
+
+#######################################
+# Copy the end of a log into the report, sanitized
+# Usage: copy_log <log file> <path below logs/>
+#######################################
+copy_log() {
+    local target="$REPORT_DIR/logs/$2"
+    mkdir -p "${target:h}"
+    # Cutting the log can remove the BEGIN line of a private key, so sanitize
+    # more lines than are kept: the rest of such a key is dropped again.
+    tail -n $((MAX_LOG_LINES + 200)) "$1" 2>/dev/null | sanitize \
+        | tail -n "$MAX_LOG_LINES" > "$target"
+}
+
+#######################################
+# Print the first lines that a command prints, or a fallback when it prints
+# nothing. The exit status does not decide: some tools exit non-zero after good
+# output, and head ends the ones that print more.
+# Usage: show_output <lines> <fallback> <command> [argument ...]
+#######################################
+show_output() {
+    local lines="$1" fallback="$2" output rc=0
+    shift 2
+    output="$("$@" 2>/dev/null | head -n "$lines")" || rc=$?
+    print -r -- "${output:-$fallback}"
+    # 124 is the status of timeout when the time is up
+    if [[ $rc -eq 124 ]]; then
+        echo "$CUT_OFF"
+    fi
+}
+
+#######################################
+# Run a command with its errors in the output, where show_output keeps them
+# Usage: with_stderr <command> [argument ...]
+#######################################
+with_stderr() {
+    # Without this check the output would be the shell's own error message
+    command -v "$1" >/dev/null 2>&1 && "$@" 2>&1
+}
+
+#######################################
+# Print one line with the version of a tool
+# Usage: show_version <label> [command [argument ...]]
+#        The default command is: <label> --version
+#######################################
+show_version() {
+    local label="$1"
+    shift
+    (( $# )) || set -- "$label" --version
+    print -rn -- "$label: "
+    show_output 1 "not found" "$@"
 }
 
 #######################################
@@ -288,17 +402,16 @@ collect_system_info() {
             echo "Hostname: $(hostname)"
             echo "User: $(whoami)"
         fi
-        echo "$(sanitize "Home: $HOME")"
-        echo "$(sanitize "Shell: $SHELL")"
+        sanitize "Home: $HOME"
+        sanitize "Shell: $SHELL"
         echo "ZSH Version: $ZSH_VERSION"
         echo
         
         echo "=== Hardware Information ==="
         if [[ "$(uname)" == "Darwin" ]]; then
-            # Sanitize system profiler output line by line
-            system_profiler SPHardwareDataType 2>/dev/null | grep -E "Model|Processor|Memory|Serial" | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done
+            # The serial number identifies the machine, so it is not selected
+            system_profiler SPHardwareDataType 2>/dev/null \
+                | grep -E "Model|Processor|Memory" | sanitize
             echo
             echo "=== macOS Version ==="
             sw_vers
@@ -308,12 +421,10 @@ collect_system_info() {
         else
             echo "=== Linux System Info ==="
             sanitize "$(uname -a)"
-            { lsb_release -a 2>/dev/null || cat /etc/os-release 2>/dev/null || echo "Distribution info not available"; } | while IFS= read -r line; do
-                sanitize "$line"
-            done
+            { lsb_release -a 2>/dev/null || cat /etc/os-release 2>/dev/null || echo "Distribution info not available"; } | sanitize
             echo
             echo "=== CPU Info ==="
-            lscpu 2>/dev/null | head -20 || echo "CPU info not available"
+            show_output 20 "CPU info not available" lscpu
             echo
             echo "=== Memory Info ==="
             free -h 2>/dev/null || echo "Memory info not available"
@@ -321,21 +432,15 @@ collect_system_info() {
         
         echo
         echo "=== Disk Usage ==="
-        df -h | head -20 | while IFS= read -r line; do
-            sanitize "$line"
-        done
+        df -h | head -20 | sanitize
         
         echo
         echo "=== Network Interfaces ==="
         # Network interfaces with sanitization
         if command -v ifconfig >/dev/null 2>&1; then
-            ifconfig 2>/dev/null | grep -E "^[a-z]|inet" | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done
+            ifconfig 2>/dev/null | grep -E "^[a-z]|inet" | sanitize
         elif command -v ip >/dev/null 2>&1; then
-            ip addr 2>/dev/null | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done
+            ip addr 2>/dev/null | sanitize
         else
             echo "Network interface information not available"
         fi
@@ -353,27 +458,30 @@ collect_system_info() {
     # Collect environment variables (sanitized)
     {
         echo "=== Environment Variables (Sanitized) ==="
-        env | sort | grep -v -iE \
-            "TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|COOKIE|AUTH|ANTIGRAVITY|INVOKER|STREAMZ|CLOUDSDK|GOOGLE_|P4MERGE|P4CONFIG|X20_|SSH_AUTH" \
-            | while IFS= read -r line; do
-            echo "$(sanitize "$line")"
-        done
+        # NUL-separated, so that a value with newlines stays one record: sorting
+        # its lines on their own would print the inside of a private key.
+        # The first two patterns look at the name only; PAT has to be a whole
+        # word, because PATH is not a secret.
+        env -0 | while IFS= read -r -d '' entry; do
+            print -r -- "${entry//$'\n'/\\n}"
+        done | sort | grep -v -iE \
+            -e '^[^=]*(PASS|DSN|DATABASE_URL)' -e '^([^=]*_)?PAT=' \
+            -e "TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|COOKIE|AUTH|ANTIGRAVITY|INVOKER|STREAMZ|CLOUDSDK|GOOGLE_|P4MERGE|P4CONFIG|X20_|SSH_AUTH" \
+            | sanitize
     } > "$REPORT_DIR/system/environment.txt"
     
     # Collect PATH information
     {
         echo "=== PATH Analysis ==="
         echo "PATH entries:"
-        echo "$PATH" | tr ':' '\n' | while IFS= read -r dir; do
-            sanitize "$dir"
-        done | nl
+        echo "$PATH" | tr ':' '\n' | sanitize | nl
         echo
         echo "=== Executable Directories ==="
         echo "$PATH" | tr ':' '\n' | while read -r dir; do
             if [[ -d "$dir" ]]; then
-                echo "$(sanitize "$dir"): $(ls -1 "$dir" 2>/dev/null | wc -l) executables"
+                print -r -- "$dir: $(ls -1 "$dir" 2>/dev/null | wc -l) executables"
             fi
-        done
+        done | sanitize
     } > "$REPORT_DIR/system/path_info.txt"
     
     log SUCCESS "System information collected"
@@ -386,315 +494,177 @@ collect_software_versions() {
     log PROGRESS "Collecting software versions"
     
     local ver_file="$REPORT_DIR/system/versions.txt"
+    local python=python3 pip=pip3
+    command -v python3 >/dev/null 2>&1 || python=python
+    command -v pip3 >/dev/null 2>&1 || pip=pip
     
     {
         echo "=== Core Tools ==="
         
         # Shell
-        echo -n "zsh: "
-        zsh --version 2>/dev/null | head -1 || echo "not found"
-        
-        echo -n "bash: "
-        bash --version 2>/dev/null | head -1 || echo "not found"
+        show_version zsh
+        show_version bash
         
         # Editors
         echo
         echo "=== Editors ==="
         
-        echo -n "nvim: "
-        nvim --version 2>/dev/null | head -1 || echo "not found"
-        
-        echo -n "vim: "
-        vim --version 2>/dev/null | head -1 | cut -d' ' -f1-5 || echo "not found"
+        show_version nvim
+        show_version vim
         
         # Version control
         echo
         echo "=== Version Control ==="
         
-        echo -n "git: "
-        git --version 2>/dev/null || echo "not found"
-        
-        echo -n "gh: "
-        gh --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "git-lfs: "
-        git-lfs --version 2>/dev/null || echo "not found"
-
-        echo -n "gitleaks: "
-        gitleaks version 2>/dev/null || echo "not found"
-
-        echo -n "pre-commit: "
-        pre-commit --version 2>/dev/null || echo "not found"
+        show_version git
+        show_version gh
+        show_version git-lfs
+        show_version gitleaks gitleaks version
+        show_version pre-commit
         
         # Terminal multiplexers
         echo
         echo "=== Terminal Tools ==="
         
-        echo -n "tmux: "
-        tmux -V 2>/dev/null || echo "not found"
-        
-        echo -n "screen: "
-        screen --version 2>/dev/null | head -1 || echo "not found"
+        show_version tmux tmux -V
+        show_version screen
         
         # Package managers
         echo
         echo "=== Package Managers ==="
         
         if command -v brew >/dev/null 2>&1; then
-            echo -n "homebrew: "
-            brew --version 2>/dev/null | head -1
+            show_version homebrew brew --version
             echo "Homebrew packages: $(brew list 2>/dev/null | wc -l)"
         fi
         
         if command -v apt >/dev/null 2>&1; then
-            echo -n "apt: "
-            apt --version 2>/dev/null | head -1
+            show_version apt
         fi
         
         if command -v yum >/dev/null 2>&1; then
-            echo -n "yum: "
-            yum --version 2>/dev/null | head -1
+            show_version yum
         fi
         
         # Programming languages
         echo
         echo "=== Programming Languages ==="
         
-        echo -n "python: "
-        python3 --version 2>/dev/null || python --version 2>/dev/null || echo "not found"
-        
-        echo -n "node: "
-        node --version 2>/dev/null || echo "not found"
-        
-        echo -n "ruby: "
-        ruby --version 2>/dev/null || echo "not found"
-        
-        echo -n "go: "
-        go version 2>/dev/null || echo "not found"
-        
-        echo -n "rust: "
-        rustc --version 2>/dev/null || echo "not found"
-        
-        echo -n "java: "
-        java --version 2>&1 | head -1 || echo "not found"
+        show_version python "$python" --version
+        show_version node
+        show_version ruby
+        show_version go go version
+        show_version rust rustc --version
+        show_version java with_stderr java --version
         
         # Terminal emulators and shells
         echo
         echo "=== Terminal Emulators & Shells ==="
 
-        echo -n "alacritty: "
-        alacritty --version 2>/dev/null || echo "not found"
-
-        echo -n "wezterm: "
-        wezterm --version 2>/dev/null || echo "not found"
-
-        echo -n "kitty: "
-        kitty --version 2>/dev/null || echo "not found"
-
-        echo -n "starship: "
-        starship --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "fish: "
-        fish --version 2>/dev/null || echo "not found"
+        show_version alacritty
+        show_version wezterm
+        show_version kitty
+        show_version starship
+        show_version fish
 
         # Development tools
         echo
         echo "=== Development Tools ==="
 
-        echo -n "make: "
-        make --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "cmake: "
-        cmake --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "gcc: "
-        gcc --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "clang: "
-        clang --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "cargo: "
-        cargo --version 2>/dev/null || echo "not found"
-
-        echo -n "npm: "
-        npm --version 2>/dev/null || echo "not found"
-
-        echo -n "yarn: "
-        yarn --version 2>/dev/null || echo "not found"
-
-        echo -n "pnpm: "
-        pnpm --version 2>/dev/null || echo "not found"
-
-        echo -n "pip: "
-        pip3 --version 2>/dev/null || pip --version 2>/dev/null || echo "not found"
-
-        echo -n "poetry: "
-        poetry --version 2>/dev/null || echo "not found"
-
-        echo -n "pyenv: "
-        pyenv --version 2>/dev/null || echo "not found"
-
-        echo -n "rbenv: "
-        rbenv --version 2>/dev/null || echo "not found"
-
-        echo -n "nvm: "
-        nvm --version 2>/dev/null || echo "not found"
-
-        echo -n "rustup: "
-        rustup --version 2>/dev/null || echo "not found"
+        show_version make
+        show_version cmake
+        show_version gcc
+        show_version clang
+        show_version cargo
+        show_version npm
+        show_version yarn
+        show_version pnpm
+        show_version pip "$pip" --version
+        show_version poetry
+        show_version pyenv
+        show_version rbenv
+        show_version nvm
+        show_version rustup
 
         # Code quality tools
         echo
         echo "=== Code Quality Tools ==="
 
-        echo -n "shellcheck: "
-        shellcheck --version 2>/dev/null | grep version || echo "not found"
-
-        echo -n "stylua: "
-        stylua --version 2>/dev/null || echo "not found"
-
-        echo -n "ruff: "
-        ruff --version 2>/dev/null || echo "not found"
-
-        echo -n "black: "
-        black --version 2>/dev/null || echo "not found"
-
-        echo -n "prettier: "
-        prettier --version 2>/dev/null || echo "not found"
-
-        echo -n "eslint: "
-        eslint --version 2>/dev/null || echo "not found"
-
-        echo -n "shfmt: "
-        shfmt --version 2>/dev/null || echo "not found"
+        print -rn -- "shellcheck: "
+        show_output 2 "not found" shellcheck --version
+        show_version stylua
+        show_version ruff
+        show_version black
+        show_version prettier
+        show_version eslint
+        show_version shfmt
 
         # File utilities
         echo
         echo "=== File Utilities ==="
 
-        echo -n "fd: "
-        # Suppress Santa blocking messages on macOS
-        { fd --version 2>&1 | grep -v "Santa" | grep -v "blocked" | head -1; } 2>/dev/null || echo "not found"
-
-        echo -n "rg (ripgrep): "
-        rg --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "fzf: "
-        fzf --version 2>/dev/null || echo "not found"
-
-        echo -n "bat: "
-        bat --version 2>/dev/null || echo "not found"
-
-        echo -n "eza: "
-        eza --version 2>/dev/null || echo "not found"
-
-        echo -n "tree: "
-        tree --version 2>/dev/null || echo "not found"
-
-        echo -n "jq: "
-        jq --version 2>/dev/null || echo "not found"
-
-        echo -n "yq: "
-        yq --version 2>/dev/null || echo "not found"
+        show_version fd
+        show_version "rg (ripgrep)" rg --version
+        show_version fzf
+        show_version bat
+        print -rn -- "eza: "
+        # The version is on the second line
+        show_output 2 "not found" eza --version
+        show_version tree
+        show_version jq
+        show_version yq
 
         # Cloud tools
         echo
         echo "=== Cloud & Container Tools ==="
 
-        echo -n "docker: "
-        docker --version 2>/dev/null || echo "not found"
-
-        echo -n "docker-compose: "
-        docker-compose --version 2>/dev/null || echo "not found"
-
-        echo -n "kubectl: "
-        kubectl version --client 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "terraform: "
-        terraform version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "aws: "
-        aws --version 2>/dev/null || echo "not found"
-
-        echo -n "gcloud: "
-        gcloud --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "azure: "
-        az --version 2>/dev/null | head -1 || echo "not found"
+        show_version docker
+        show_version docker-compose
+        show_version kubectl kubectl version --client
+        show_version terraform terraform version
+        show_version aws
+        show_version gcloud
+        show_version azure az --version
 
         # Database clients
         echo
         echo "=== Database Clients ==="
 
-        echo -n "psql: "
-        psql --version 2>/dev/null || echo "not found"
-
-        echo -n "mysql: "
-        mysql --version 2>/dev/null || echo "not found"
-
-        echo -n "sqlite3: "
-        sqlite3 --version 2>/dev/null || echo "not found"
-
-        echo -n "redis-cli: "
-        redis-cli --version 2>/dev/null || echo "not found"
-
-        echo -n "mongosh: "
-        mongosh --version 2>/dev/null || echo "not found"
+        show_version psql
+        show_version mysql
+        show_version sqlite3
+        show_version redis-cli
+        show_version mongosh
 
         # AI/ML tools
         echo
         echo "=== AI/ML Tools ==="
 
-        echo -n "ollama: "
-        ollama --version 2>/dev/null || echo "not found"
-
-        echo -n "cortex: "
-        cortex --version 2>/dev/null || echo "not found"
-
-        echo -n "brain: "
-        brain --version 2>/dev/null || echo "not found"
+        show_version ollama
+        show_version cortex
+        show_version brain
 
         # System utilities
         echo
         echo "=== System Utilities ==="
 
-        echo -n "htop: "
-        htop --version 2>/dev/null || echo "not found"
-
-        echo -n "btop: "
-        btop --version 2>/dev/null || echo "not found"
-
-        echo -n "ncdu: "
-        ncdu --version 2>/dev/null || echo "not found"
-
-        echo -n "wget: "
-        wget --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "curl: "
-        curl --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "rsync: "
-        rsync --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "ssh: "
-        ssh -V 2>&1 || echo "not found"
-
-        echo -n "openssl: "
-        openssl version 2>/dev/null || echo "not found"
+        show_version htop
+        show_version btop
+        show_version ncdu
+        show_version wget
+        show_version curl
+        show_version rsync
+        show_version ssh with_stderr ssh -V
+        show_version openssl openssl version
 
         # macOS specific tools
         if [[ "$(uname)" == "Darwin" ]]; then
             echo
             echo "=== macOS Tools ==="
 
-            echo -n "xcode-select: "
-            xcode-select --version 2>/dev/null || echo "not found"
-
-            echo -n "xcrun: "
-            xcrun --version 2>/dev/null || echo "not found"
-
-            echo -n "mas: "
-            mas version 2>/dev/null || echo "not found"
+            show_version xcode-select
+            show_version xcrun
+            show_version mas mas version
 
             echo -n "defaults: "
             echo "$(defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light") mode"
@@ -704,54 +674,26 @@ collect_software_versions() {
         echo
         echo "=== Language Servers ==="
 
-        echo -n "pyright: "
-        pyright --version 2>/dev/null || echo "not found"
-
-        echo -n "typescript-language-server: "
-        typescript-language-server --version 2>/dev/null || echo "not found"
-
-        echo -n "rust-analyzer: "
-        rust-analyzer --version 2>/dev/null || echo "not found"
-
-        echo -n "gopls: "
-        gopls version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "clangd: "
-        clangd --version 2>/dev/null || echo "not found"
-
-        echo -n "lua-language-server: "
-        lua-language-server --version 2>/dev/null || echo "not found"
-
-        echo -n "yaml-language-server: "
-        yaml-language-server --version 2>/dev/null || echo "not found"
-
-        echo -n "vscode-json-language-server: "
-        vscode-json-language-server --version 2>/dev/null || echo "not found"
-
-        echo -n "bash-language-server: "
-        bash-language-server --version 2>/dev/null || echo "not found"
-
-        echo -n "dockerfile-language-server: "
-        docker-langserver --version 2>/dev/null || echo "not found"
+        show_version pyright
+        show_version typescript-language-server
+        show_version rust-analyzer
+        show_version gopls gopls version
+        show_version clangd
+        show_version lua-language-server
+        show_version yaml-language-server
+        show_version vscode-json-language-server
+        show_version bash-language-server
+        show_version dockerfile-language-server docker-langserver --version
 
         # Neovim related tools
         echo
         echo "=== Neovim Tools ==="
 
-        echo -n "neovide: "
-        neovide --version 2>/dev/null || echo "not found"
-
-        echo -n "nvim-qt: "
-        nvim-qt --version 2>/dev/null || echo "not found"
-
-        echo -n "luarocks: "
-        luarocks --version 2>/dev/null | head -1 || echo "not found"
-
-        echo -n "luajit: "
-        luajit -v 2>/dev/null || echo "not found"
-
-        echo -n "tree-sitter: "
-        tree-sitter --version 2>/dev/null || echo "not found"
+        show_version neovide
+        show_version nvim-qt
+        show_version luarocks
+        show_version luajit luajit -v
+        show_version tree-sitter
         
     } > "$ver_file"
     
@@ -787,21 +729,21 @@ collect_dotfiles_config() {
         echo "=== Git Repository Info ==="
         cd "$DOTFILES_DIR"
         # Sanitized: an HTTPS remote can embed a PAT (https://token@host/...)
-        echo "$(sanitize "Remote: $(git remote -v 2>/dev/null | head -1)")"
+        sanitize "Remote: $(git remote -v 2>/dev/null | head -1)"
         echo "Branch: $(git branch --show-current 2>/dev/null)"
         echo "Last commit: $(git log -1 --oneline 2>/dev/null)"
         echo "Status:"
         git status --short 2>/dev/null
         echo
         echo "=== Submodules ==="
-        git submodule status 2>/dev/null | while IFS= read -r line; do sanitize "$line"; done || echo "No submodules"
+        show_output 20 "No submodules" git submodule status | sanitize
     } > "$REPORT_DIR/config/git_info.txt"
 
     log DEBUG "Collecting directory structure"
     # Directory structure (with timeout)
     {
         echo "=== Dotfiles Structure ==="
-        timeout 3 tree -L 3 "$DOTFILES_DIR" 2>/dev/null | while IFS= read -r line; do sanitize "$line"; done || timeout 3 find "$DOTFILES_DIR" -maxdepth 3 -type d 2>/dev/null | sort | head -100 | while IFS= read -r line; do sanitize "$line"; done
+        timeout 3 tree -L 3 "$DOTFILES_DIR" 2>/dev/null | sanitize || timeout 3 find "$DOTFILES_DIR" -maxdepth 3 -type d 2>/dev/null | sort | head -100 | sanitize
     } > "$REPORT_DIR/config/structure.txt"
 
     log DEBUG "Collecting symlinks"
@@ -813,7 +755,7 @@ collect_dotfiles_config() {
             if [[ -L "$item" ]]; then
                 target=$(readlink "$item" 2>/dev/null)
                 if [[ "$target" == *"$DOTFILES_DIR"* ]]; then
-                    echo "$(sanitize "$item") -> $(sanitize "$target")"
+                    print -r -- "$(sanitize "$item") -> $(sanitize "$target")"
                 fi
             fi
         done
@@ -825,16 +767,41 @@ collect_dotfiles_config() {
         echo "=== Configuration Files ==="
         echo
         echo "Neovim config:"
-        ls -la "$DOTFILES_DIR/src/neovim/" 2>/dev/null | head -20 | while IFS= read -r line; do sanitize "$line"; done
+        ls -la "$DOTFILES_DIR/src/neovim/" 2>/dev/null | head -20 | sanitize
         echo
         echo "Zsh config:"
-        ls -la "$DOTFILES_DIR/src/zsh/" 2>/dev/null | head -20 | while IFS= read -r line; do sanitize "$line"; done
+        ls -la "$DOTFILES_DIR/src/zsh/" 2>/dev/null | head -20 | sanitize
         echo
         echo "Scripts:"
-        ls -la "$DOTFILES_DIR/src/scripts/" 2>/dev/null | while IFS= read -r line; do sanitize "$line"; done
+        ls -la "$DOTFILES_DIR/src/scripts/" 2>/dev/null | sanitize
     } > "$REPORT_DIR/config/files.txt"
     
     log SUCCESS "Dotfiles configuration collected"
+}
+
+#######################################
+# Collect the Neovim health report
+#######################################
+collect_checkhealth() {
+    local health_file="$REPORT_DIR/config/nvim_checkhealth.txt"
+    local timeout_cmd="timeout"
+    command -v gtimeout >/dev/null 2>&1 && timeout_cmd="gtimeout"
+
+    log DEBUG "Running Neovim checkhealth"
+    # The checks run asynchronously, and Neovim sets the filetype after the
+    # last one. cquit makes a wait that expires count as a failure.
+    # --foreground keeps nvim in our process group, so that Ctrl-C reaches it.
+    local wait_done="if not vim.wait(25000, function()"
+    wait_done+=" return vim.bo.filetype == 'checkhealth' end, 50) then vim.cmd('cquit') end"
+    $timeout_cmd --foreground 30 nvim --headless "+checkhealth" "+lua $wait_done" \
+        "+w! $health_file" "+qa!" >/dev/null 2>&1 || {
+        echo "$CHECKHEALTH_FAILED" > "$health_file"
+        echo "This is expected on some systems with many plugins." >> "$health_file"
+    }
+    # Neovim writes the file itself, so sanitize it afterwards
+    if [[ -f "$health_file" ]]; then
+        sanitize < "$health_file" > "$health_file.tmp" && mv "$health_file.tmp" "$health_file"
+    fi
 }
 
 #######################################
@@ -863,55 +830,37 @@ collect_nvim_diagnostics() {
         echo "Command: nvim -V9 --headless +qa!"
         echo
         # Run with maximum verbosity to capture all startup details
-        $timeout_cmd 10 nvim -V9 --headless +qa! 2>&1 | while IFS= read -r line; do
-            sanitize "$line"
-        done || {
+        $timeout_cmd 10 nvim -V9 --headless +qa! 2>&1 | sanitize || {
             echo "Verbose log generation timed out after 10 seconds"
         }
     } > "$REPORT_DIR/logs/nvim_verbose.log" 2>&1
 
     # Startup profiling
     log DEBUG "Profiling Neovim startup"
-    {
-        echo "=== Neovim Startup Profiling ==="
-        echo "Generated: $(date)"
-        echo
-        $timeout_cmd 10 nvim --startuptime "$REPORT_DIR/logs/nvim_startuptime.log" --headless +qa! 2>&1 || {
-            echo "Startup profiling timed out" > "$REPORT_DIR/logs/nvim_startuptime.log"
-        }
-    }
+    $timeout_cmd 10 nvim --startuptime "$REPORT_DIR/logs/nvim_startuptime.log" --headless +qa! \
+        >/dev/null 2>&1 \
+        || echo "Startup profiling failed or timed out" >> "$REPORT_DIR/logs/nvim_startuptime.log"
     # Post-process startuptime log to sanitize paths (Neovim writes directly)
     if [[ -f "$REPORT_DIR/logs/nvim_startuptime.log" ]]; then
         local tmpfile="$REPORT_DIR/logs/nvim_startuptime.tmp"
-        while IFS= read -r line; do sanitize "$line"; done < "$REPORT_DIR/logs/nvim_startuptime.log" > "$tmpfile"
+        sanitize < "$REPORT_DIR/logs/nvim_startuptime.log" > "$tmpfile"
         mv "$tmpfile" "$REPORT_DIR/logs/nvim_startuptime.log"
     fi
 
     # Capture any existing vimlog.txt files from user's directory
     if [[ -f ~/vimlog.txt ]]; then
         log DEBUG "Found existing vimlog.txt in home directory"
-        while IFS= read -r line; do sanitize "$line"; done < ~/vimlog.txt > "$REPORT_DIR/logs/nvim_vimlog_home.txt" 2>/dev/null
+        copy_log ~/vimlog.txt nvim_vimlog_home.txt
     fi
 
     # Capture vimlog from current directory if exists
     if [[ -f "$DOTFILES_DIR/vimlog.txt" ]]; then
         log DEBUG "Found existing vimlog.txt in dotfiles directory"
-        while IFS= read -r line; do sanitize "$line"; done < "$DOTFILES_DIR/vimlog.txt" > "$REPORT_DIR/logs/nvim_vimlog_dotfiles.txt" 2>/dev/null
+        copy_log "$DOTFILES_DIR/vimlog.txt" nvim_vimlog_dotfiles.txt
     fi
 
-    # Checkhealth (with timeout to prevent hanging)
-    log DEBUG "Running Neovim checkhealth"
-    $timeout_cmd 30 nvim --headless "+checkhealth" "+w! $REPORT_DIR/config/nvim_checkhealth.txt" "+qa!" 2>/dev/null || {
-        echo "Neovim checkhealth timed out or failed after 30 seconds" > "$REPORT_DIR/config/nvim_checkhealth.txt"
-        echo "This is expected on some systems with many plugins." >> "$REPORT_DIR/config/nvim_checkhealth.txt"
-    }
-    # Post-process checkhealth output to sanitize paths
-    if [[ -f "$REPORT_DIR/config/nvim_checkhealth.txt" ]]; then
-        local tmpfile="$REPORT_DIR/config/nvim_checkhealth.tmp"
-        while IFS= read -r line; do sanitize "$line"; done < "$REPORT_DIR/config/nvim_checkhealth.txt" > "$tmpfile"
-        mv "$tmpfile" "$REPORT_DIR/config/nvim_checkhealth.txt"
-    fi
-    
+    collect_checkhealth
+
     # Plugin list (with timeout and better error handling)
     {
         echo "=== Lazy.nvim Plugins ==="
@@ -921,17 +870,6 @@ collect_nvim_diagnostics() {
             timeout 5 nvim --headless +'redir @a | silent! Lazy | redir END | put a | w!' "$REPORT_DIR/config/nvim_plugins_fallback.txt" +qa! 2>/dev/null || echo "Plugin collection failed"
         }
     } > "$REPORT_DIR/config/nvim_plugins.txt"
-
-    # LSP servers (with timeout and better error handling)
-    {
-        echo "=== LSP Servers ==="
-        timeout 5 nvim --headless +'lua local clients = vim.lsp.get_clients(); if #clients > 0 then for _, client in ipairs(clients) do print("  - " .. client.name .. " (id: " .. client.id .. ")") end else print("No LSP clients active") end' +qa! 2>&1 || {
-            echo "Unable to get LSP info (timed out or error)"
-            # Try to at least get installed servers from Mason
-            echo "Checking Mason installed servers..."
-            timeout 5 nvim --headless +'lua local ok, mason = pcall(require, "mason-registry"); if ok then local installed = mason.get_installed_package_names(); for _, pkg in ipairs(installed) do print("  - " .. pkg) end else print("Mason not available") end' +qa! 2>/dev/null || echo "LSP collection failed"
-        }
-    } > "$REPORT_DIR/config/nvim_lsp.txt"
 
     # Critical Neovim health checks
     {
@@ -944,16 +882,15 @@ collect_nvim_diagnostics() {
             echo "Log last modified: $(date -r ~/.local/state/nvim/startup_errors.log 2>/dev/null || echo unknown)"
             # Filter out old vim plugin errors (Glug, maktaba, csimporter)
             # These are from system vim plugins and don't affect Neovim
+            # grep -c prints 0 itself when nothing matches, and then fails
             local error_count=$(tail -50 ~/.local/state/nvim/startup_errors.log 2>/dev/null | \
                 grep -v "csimporter\|Glug settings\|maktaba" | \
-                grep -c "ERROR\|Error" || echo 0)
+                grep -c "ERROR\|Error" || true)
 
-            if [[ "$error_count" -gt 0 ]]; then
+            if [[ "${error_count:-0}" -gt 0 ]]; then
                 echo "Found $error_count Neovim startup errors (check log mtime above - these may be historical; old vim plugin errors excluded):"
                 tail -50 ~/.local/state/nvim/startup_errors.log 2>/dev/null | \
-                    grep -v "csimporter\|Glug settings\|maktaba" | while IFS= read -r line; do
-                        sanitize "$line"
-                    done || echo "No relevant errors"
+                    grep -v "csimporter\|Glug settings\|maktaba" | sanitize || echo "No relevant errors"
             else
                 echo "No Neovim startup errors (old vim plugin errors excluded)"
             fi
@@ -985,9 +922,9 @@ collect_nvim_diagnostics() {
         echo "== Common Issues Check =="
         # Check for common Neovim issues
         echo "Swap files:"
-        find ~/.local/state/nvim/swap -name "*.swp" 2>/dev/null | wc -l || echo "0"
+        { find ~/.local/state/nvim/swap -name "*.swp" 2>/dev/null || true; } | wc -l
         echo "Shada file size:"
-        sanitize "$(du -h ~/.local/state/nvim/shada/main.shada 2>/dev/null)" || echo "No shada file"
+        show_output 1 "No shada file" du -h ~/.local/state/nvim/shada/main.shada | sanitize
         echo "Lazy.nvim lock file:"
         if [[ -f "$DOTFILES_DIR/src/neovim/lazy-lock.json" ]]; then
             echo "Present ($(wc -l < "$DOTFILES_DIR/src/neovim/lazy-lock.json") lines)"
@@ -997,6 +934,27 @@ collect_nvim_diagnostics() {
     } > "$REPORT_DIR/config/nvim_critical_checks.txt"
 
     log SUCCESS "Neovim diagnostics collected"
+}
+
+#######################################
+# Run code in an interactive zsh, which has loaded the user's configuration
+# Usage: probe_interactive_zsh <code>
+#######################################
+probe_interactive_zsh() {
+    # The code gets its own channel, as the configuration may print something.
+    # --foreground: in a background process group zsh stops when it finds the
+    # terminal. The variable keeps zshrc from downloading zinit.
+    DOTFILES_SKIP_ZINIT_INSTALL=1 timeout --foreground 5 zsh -ic "{ $1 } >&3" \
+        3>&1 >/dev/null 2>&1 </dev/null \
+        || echo "Unable to start an interactive zsh (timed out or failed)"
+}
+
+#######################################
+# Print how long a command takes
+# Usage: time_command <command> [argument ...]
+#######################################
+time_command() {
+    (time "$@") 2>&1 | grep -E "real|user|sys"
 }
 
 #######################################
@@ -1010,13 +968,13 @@ collect_shell_diagnostics() {
         echo "=== Zsh Configuration ==="
         echo "ZDOTDIR: ${ZDOTDIR:-not set}"
         echo "Config files:"
-        ls -la ~/.z* 2>/dev/null | grep -E "zsh|zprofile|zlogin" | while IFS= read -r line; do sanitize "$line"; done
+        ls -la ~/.z* 2>/dev/null | grep -E "zsh|zprofile|zlogin" | sanitize
         echo
-        echo "=== Zsh Modules ==="
-        zmodload 2>/dev/null || echo "Unable to list modules"
-        echo
-        echo "=== Zsh Options ==="
-        setopt 2>/dev/null | head -50
+        probe_interactive_zsh '
+            print "=== Zsh Modules ==="
+            zmodload
+            print "\n=== Zsh Options ==="
+            setopt'
     } > "$REPORT_DIR/config/zsh_config.txt"
     
     # Shell startup time (with timeout to prevent hanging on initialization)
@@ -1080,21 +1038,24 @@ collect_shell_diagnostics() {
         echo
         echo "=== Detailed Timing (using time command) ==="
         echo "Interactive shell:"
-        (time timeout 5 zsh -i -c exit) 2>&1 | grep -E "real|user|sys" || echo "Time command not available"
+        show_output 3 "Time command not available" time_command timeout 5 zsh -i -c exit
         echo
         echo "Non-interactive shell:"
-        (time timeout 2 zsh -c exit) 2>&1 | grep -E "real|user|sys" || echo "Time command not available"
+        show_output 3 "Time command not available" time_command timeout 2 zsh -c exit
     } > "$REPORT_DIR/debug/shell_performance.txt"
     
     # Aliases and functions count
     {
         echo "=== Shell Environment ==="
-        echo "Aliases: $(alias | wc -l)"
-        echo "Functions: $(functions | wc -l)"
-        echo "Completion functions: $(print -l "$fpath" | wc -l)"
+        probe_interactive_zsh '
+            print "Aliases: ${#aliases}"
+            print "Functions: ${#functions}"
+            print "Completion functions: ${#_comps}"'
         echo
         echo "=== Zinit Plugins ==="
-        local zinit_plugins="${ZINIT_HOME:-$HOME/.local/share/zinit}/plugins"
+        # ZINIT_HOME is the checkout of zinit itself; the plugins are next to it
+        local zinit_home="${ZINIT_HOME:-$HOME/.local/share/zinit/zinit.git}"
+        local zinit_plugins="${zinit_home:h}/plugins"
         if [[ -d "$zinit_plugins" ]]; then
             local plugin_dir
             for plugin_dir in "$zinit_plugins"/*(N/); do
@@ -1126,7 +1087,7 @@ collect_terminal_info() {
         echo
         echo "=== Terminal Capabilities ==="
         echo "Colors: $(tput colors)"
-        infocmp -1 2>/dev/null | head -20 || echo "Unable to get terminfo"
+        show_output 20 "Unable to get terminfo" infocmp -1
     } > "$REPORT_DIR/config/terminal.txt"
     
     # Alacritty config
@@ -1144,17 +1105,17 @@ collect_terminal_info() {
             echo "Sessions: $(tmux ls 2>/dev/null | wc -l)"
             echo
             echo "=== tmux Server Info ==="
-            tmux info 2>/dev/null | head -50 | while IFS= read -r line; do sanitize "$line"; done || echo "Unable to get tmux info"
+            show_output 50 "Unable to get tmux info" tmux info | sanitize
             echo
             echo "=== tmux Options (global) ==="
-            timeout 3 tmux show-options -g 2>/dev/null | head -60 || echo "No tmux server running"
+            show_output 60 "No tmux server running" timeout 3 tmux show-options -g
             echo
             echo "=== tmux Options (server: clipboard/terminal-features) ==="
             timeout 3 tmux show-options -s 2>/dev/null | grep -E "clipboard|copy-command|terminal-features|escape-time" || echo "No tmux server running"
             echo
             echo "=== tmux Plugins (if TPM installed) ==="
             if [[ -d ~/.tmux/plugins/tpm ]]; then
-                ls -la ~/.tmux/plugins/ 2>/dev/null | head -20 | while IFS= read -r line; do sanitize "$line"; done
+                ls -la ~/.tmux/plugins/ 2>/dev/null | head -20 | sanitize
             else
                 echo "TPM not installed (this repo intentionally uses zero tmux plugins)"
             fi
@@ -1189,7 +1150,7 @@ collect_terminal_info() {
             echo
             echo "=== WezTerm Config Location ==="
             echo "Config dir: ~/.config/wezterm/"
-            ls -la ~/.config/wezterm/ 2>/dev/null | head -10 || echo "Config directory not found"
+            show_output 10 "Config directory not found" ls -la ~/.config/wezterm/
         } > "$REPORT_DIR/config/wezterm_info.txt"
     fi
 
@@ -1214,10 +1175,10 @@ collect_terminal_info() {
             echo "=== Homebrew Doctor ==="
             # Full output: warning DETAIL lines (the affected formulae) don't
             # contain the word "Warning", so a grep filter loses the substance
-            timeout 15 brew doctor 2>&1 | head -80 || echo "brew doctor timed out"
+            show_output 80 "Unable to run brew doctor" with_stderr timeout 15 brew doctor
             echo
             echo "=== Homebrew Config ==="
-            brew config 2>&1 | head -30 || echo "Unable to get config"
+            show_output 30 "Unable to get config" with_stderr brew config
         } > "$REPORT_DIR/config/brew_health.txt"
     fi
 
@@ -1225,19 +1186,18 @@ collect_terminal_info() {
     {
         echo "=== Git Configuration Health ==="
         # Sanitized: user.email/user.name are PII
-        git config --list --show-origin 2>/dev/null | grep -E "user\.|core\.|push\." | head -30 | while IFS= read -r line; do
-            echo "$(sanitize "$line")"
-        done || echo "Unable to list git config"
+        show_output 30 "Unable to list git config" grep -E "user\.|core\.|push\." \
+            <(git config --list --show-origin 2>/dev/null) | sanitize
         echo
         echo "=== Git Hooks ==="
         if [[ -d "$DOTFILES_DIR/.git/hooks" ]]; then
-            ls -la "$DOTFILES_DIR/.git/hooks/" 2>/dev/null | grep -v sample | while IFS= read -r line; do sanitize "$line"; done
+            ls -la "$DOTFILES_DIR/.git/hooks/" 2>/dev/null | grep -v sample | sanitize
         else
             echo "No git hooks directory"
         fi
         echo
         echo "=== Git Aliases ==="
-        git config --get-regexp alias 2>/dev/null | head -20 || echo "No aliases found"
+        show_output 20 "No aliases found" git config --get-regexp alias
     } > "$REPORT_DIR/config/git_health.txt"
 
     # Python/pip health check
@@ -1248,7 +1208,7 @@ collect_terminal_info() {
             echo "Python path: $(which python3)"
             echo
             echo "=== Pip Check (Dependency Conflicts) ==="
-            timeout 5 python3 -m pip check 2>&1 || echo "Pip check failed or timed out"
+            show_output 50 "Unable to run pip check" with_stderr timeout 5 python3 -m pip check
             echo
             echo "=== Python Site Packages ==="
             python3 -c "import site; print('\n'.join(site.getsitepackages()))" 2>/dev/null || echo "Unable to get site packages"
@@ -1261,14 +1221,14 @@ collect_terminal_info() {
             echo "=== Node/NPM Health Check ==="
             node --version
             npm --version
-            echo "NPM prefix: $(sanitize "$(npm config get prefix 2>/dev/null)")"
+            print -r -- "NPM prefix: $(sanitize "$(npm config get prefix 2>/dev/null)")"
             echo
             echo "=== NPM Doctor ==="
-            timeout 10 npm doctor 2>&1 | head -50 || echo "NPM doctor timed out or failed"
+            show_output 50 "Unable to run npm doctor" with_stderr timeout 10 npm doctor
             echo
             echo "=== NPM Cache Verify ==="
-            timeout 5 npm cache verify 2>&1 || echo "Cache verify timed out"
-        } 2>&1 | while IFS= read -r line; do sanitize "$line"; done > "$REPORT_DIR/config/npm_health.txt"
+            show_output 20 "Unable to verify the cache" with_stderr timeout 5 npm cache verify
+        } 2>&1 | sanitize > "$REPORT_DIR/config/npm_health.txt"
     fi
 
     # Rust/Cargo health check
@@ -1279,10 +1239,10 @@ collect_terminal_info() {
             cargo --version
             echo
             echo "=== Rustup Show ==="
-            rustup show 2>/dev/null | head -30 | while IFS= read -r line; do sanitize "$line"; done || echo "rustup not available"
+            show_output 30 "rustup not available" rustup show | sanitize
             echo
             echo "=== Cargo Config ==="
-            cat ~/.cargo/config.toml 2>/dev/null | head -20 | while IFS= read -r line; do sanitize "$line"; done || echo "No cargo config found"
+            show_output 20 "No cargo config found" cat ~/.cargo/config.toml | sanitize
         } > "$REPORT_DIR/config/rust_health.txt"
     fi
 
@@ -1292,19 +1252,22 @@ collect_terminal_info() {
             echo "=== AI Tool Health Check ==="
             if command -v cortex >/dev/null 2>&1; then
                 echo "Tool: cortex"
-                cortex --version 2>/dev/null || echo "Version not available"
+                show_output 1 "Version not available" cortex --version
                 echo
                 echo "=== Cortex Status ==="
-                timeout 5 cortex status 2>&1 | while IFS= read -r line; do sanitize "$line"; done || echo "Status check timed out"
+                show_output 100 "Unable to get the status" with_stderr timeout 5 cortex status \
+                    | sanitize
                 echo
                 echo "=== Cortex Health ==="
-                timeout 5 cortex health -v 2>&1 | while IFS= read -r line; do sanitize "$line"; done || echo "Health check timed out"
+                show_output 100 "Unable to check the health" \
+                    with_stderr timeout 5 cortex health -v | sanitize
             elif command -v brain >/dev/null 2>&1; then
                 echo "Tool: brain"
-                brain --version 2>/dev/null || echo "Version not available"
+                show_output 1 "Version not available" brain --version
                 echo
                 echo "=== Brain Status ==="
-                timeout 5 brain status 2>&1 | while IFS= read -r line; do sanitize "$line"; done || echo "Status check timed out"
+                show_output 100 "Unable to get the status" with_stderr timeout 5 brain status \
+                    | sanitize
             fi
         } > "$REPORT_DIR/config/ai_tools_health.txt"
     fi
@@ -1313,31 +1276,34 @@ collect_terminal_info() {
     {
         echo "=== Zsh Completions Health ==="
         echo "Completion paths:"
-        echo "$fpath" | tr ' ' '\n' | head -20 | while IFS= read -r line; do sanitize "$line"; done
+        echo "$fpath" | tr ' ' '\n' | head -20 | sanitize
         echo
         echo "=== Completion Files Count ==="
         for dir in "${fpath[@]}"; do
             if [[ -d "$dir" ]]; then
-                echo "$(sanitize "$dir"): $(ls "$dir" 2>/dev/null | wc -l) files"
+                print -r -- "$dir: $(ls "$dir" 2>/dev/null | wc -l) files"
             fi
-        done 2>/dev/null | head -20
+        done 2>/dev/null | head -20 | sanitize
     } > "$REPORT_DIR/config/zsh_completions.txt"
 
     # LSP servers health check (via Neovim)
     if command -v nvim >/dev/null 2>&1; then
         {
             echo "=== LSP Servers Health Check ==="
-            sanitize "$(timeout 5 nvim --headless -c "lua print(vim.lsp.get_log_path())" -c "qa!" 2>&1)" || echo "Unable to get LSP log path"
-            echo
-            echo "=== Available LSP Configs ==="
-            timeout 5 nvim --headless -c "lua for k,_ in pairs(require('lspconfig').util.available_servers()) do print(k) end" -c "qa!" 2>&1 || echo "Unable to list LSP configs"
-            echo
-            echo "=== Mason Installed Servers ==="
-            if [[ -d ~/.local/share/nvim/mason/bin ]]; then
-                ls -la ~/.local/share/nvim/mason/bin/ 2>/dev/null | head -20 | while IFS= read -r line; do sanitize "$line"; done || echo "No Mason binaries found"
-            else
-                echo "Mason not installed or no binaries"
-            fi
+            local lsp_probe='
+                local function list(title, names)
+                  table.sort(names)
+                  io.stdout:write("\n=== " .. title .. " ===\n")
+                  for _, name in ipairs(names) do io.stdout:write("  - " .. name .. "\n") end
+                end
+                io.stdout:write("Log file: " .. vim.lsp.log.get_filename() .. "\n")
+                list("Enabled LSP Configs", vim.tbl_map(function(config) return config.name end,
+                  vim.lsp.get_configs({ enabled = true })))
+                local ok, mason = pcall(require, "mason-registry")
+                list("Mason Installed Packages",
+                  ok and mason.get_installed_package_names() or { "Mason not available" })'
+            timeout 5 nvim --headless -c "lua ${lsp_probe//$'\n'/ }" -c "qa!" 2>&1 | sanitize \
+                || echo "Unable to get LSP info (timed out or failed)"
         } > "$REPORT_DIR/config/lsp_health.txt"
     fi
 
@@ -1346,13 +1312,17 @@ collect_terminal_info() {
         echo "=== Font Configuration ==="
         if [[ "$(uname)" == "Darwin" ]]; then
             echo "Default terminal font:"
-            defaults read com.apple.Terminal "Default Window Settings" 2>/dev/null | grep -A2 Font | head -5 || echo "Unable to get terminal font"
+            show_output 5 "Unable to get terminal font" grep -A2 Font \
+                <(defaults read com.apple.Terminal "Default Window Settings" 2>/dev/null)
             echo
             echo "Installed Nerd Fonts:"
-            fc-list 2>/dev/null | grep -i "nerd" | head -10 || echo "fc-list not available"
+            show_output 10 "None found, or fc-list is not installed" \
+                grep -i "nerd" <(fc-list 2>/dev/null)
         else
             echo "Terminal fonts with ligatures:"
-            fc-list :spacing=mono 2>/dev/null | grep -E "Fira|JetBrains|Cascadia|Iosevka|Victor" | head -10 || echo "No ligature fonts found"
+            show_output 10 "No ligature fonts found" \
+                grep -E "Fira|JetBrains|Cascadia|Iosevka|Victor" \
+                <(fc-list :spacing=mono 2>/dev/null)
         fi
     } > "$REPORT_DIR/config/font_info.txt"
 
@@ -1361,15 +1331,14 @@ collect_terminal_info() {
         echo "=== Performance Metrics ==="
         echo "Current memory usage:"
         if [[ "$(uname)" == "Darwin" ]]; then
-            vm_stat 2>/dev/null | head -10 || echo "Unable to get memory stats"
+            show_output 10 "Unable to get memory stats" vm_stat
         else
             free -h 2>/dev/null || echo "Unable to get memory stats"
         fi
         echo
         echo "=== Top Memory Consumers ==="
-        ps aux | sort -rn -k 4 | head -10 2>/dev/null | while IFS= read -r line; do
-            sanitize "$line"
-        done || echo "Unable to get process memory usage"
+        show_output 10 "Unable to get process memory usage" \
+            sort -rn -k 4 <(ps aux 2>/dev/null) | sanitize
     } > "$REPORT_DIR/debug/performance_metrics.txt"
 
     log SUCCESS "Terminal information and health checks collected"
@@ -1413,7 +1382,7 @@ collect_theme_info() {
     if [[ $SANITIZE_OUTPUT -eq 1 ]]; then
         local sanitized
         sanitized="$(sanitize "$(cat "$theme_file")")"
-        echo "$sanitized" > "$theme_file"
+        print -r -- "$sanitized" > "$theme_file"
     fi
 
     log SUCCESS "Theme system state collected"
@@ -1432,47 +1401,35 @@ collect_logs() {
     
     # Dotfiles logs
     if [[ -d "$DOTFILES_DIR/test/logs" ]]; then
-        # Sanitize test logs during copy
         find "$DOTFILES_DIR/test/logs" -type f -print0 2>/dev/null | while IFS= read -r -d '' logfile; do
-            local relpath="${logfile#$DOTFILES_DIR/test/logs/}"
-            mkdir -p "$REPORT_DIR/logs/test_logs/$(dirname "$relpath")" 2>/dev/null
-            while IFS= read -r line; do sanitize "$line"; done < "$logfile" > "$REPORT_DIR/logs/test_logs/$relpath" 2>/dev/null
+            copy_log "$logfile" "test_logs/${logfile#$DOTFILES_DIR/test/logs/}"
         done
     fi
     
     # Neovim logs (comprehensive collection)
     if [[ -d ~/.local/state/nvim ]]; then
         log DEBUG "Collecting Neovim state logs"
-        find ~/.local/state/nvim -name "*.log" -type f -mtime -7 -print0 2>/dev/null | while IFS= read -r -d '' logfile; do
-            local bname=$(basename "$logfile")
-            while IFS= read -r line; do sanitize "$line"; done < "$logfile" > "$REPORT_DIR/logs/$bname" 2>/dev/null
+        # These two say something about the setup even when they are old
+        find ~/.local/state/nvim -name "*.log" -type f \
+            \( -mtime -7 -o -name startup_errors.log -o -name lazy.log \) -print0 2>/dev/null \
+            | while IFS= read -r -d '' logfile; do
+            copy_log "$logfile" "nvim_state/${logfile#$HOME/.local/state/nvim/}"
         done
-
-        # Copy startup_errors.log even if older
-        if [[ -f ~/.local/state/nvim/startup_errors.log ]]; then
-            while IFS= read -r line; do sanitize "$line"; done < ~/.local/state/nvim/startup_errors.log > "$REPORT_DIR/logs/nvim_startup_errors.log" 2>/dev/null
-        fi
     fi
 
     # Neovim cache logs
     if [[ -d ~/.cache/nvim ]]; then
         log DEBUG "Collecting Neovim cache logs"
-        find ~/.cache/nvim -name "*.log" -type f -mtime -7 -print0 2>/dev/null | while IFS= read -r -d '' logfile; do
-            local bname=$(basename "$logfile")
-            while IFS= read -r line; do sanitize "$line"; done < "$logfile" > "$REPORT_DIR/logs/$bname" 2>/dev/null
+        find ~/.cache/nvim -name "*.log" -type f -mtime -7 -print0 2>/dev/null \
+            | while IFS= read -r -d '' logfile; do
+            copy_log "$logfile" "nvim_cache/${logfile#$HOME/.cache/nvim/}"
         done
-    fi
-
-    # Lazy.nvim log (if exists)
-    if [[ -f ~/.local/state/nvim/lazy.log ]]; then
-        log DEBUG "Found Lazy.nvim log"
-        while IFS= read -r line; do sanitize "$line"; done < ~/.local/state/nvim/lazy.log > "$REPORT_DIR/logs/lazy.log" 2>/dev/null
     fi
 
     # Tree-sitter parser compilation logs
     if [[ -f ~/.local/share/nvim/tree-sitter.log ]]; then
         log DEBUG "Found Tree-sitter log"
-        while IFS= read -r line; do sanitize "$line"; done < ~/.local/share/nvim/tree-sitter.log > "$REPORT_DIR/logs/tree-sitter.log" 2>/dev/null
+        copy_log ~/.local/share/nvim/tree-sitter.log tree-sitter.log
     fi
 
     # nvim-debug script log (written by src/scripts/nvim-debug to the per-user
@@ -1481,27 +1438,27 @@ collect_logs() {
     local nvim_debug_log="${XDG_STATE_HOME:-$HOME/.local/state}/nvim-debug.log"
     if [[ -f "$nvim_debug_log" && ! -L "$nvim_debug_log" && -O "$nvim_debug_log" ]]; then
         log DEBUG "Found nvim-debug log"
-        sanitize < "$nvim_debug_log" > "$REPORT_DIR/logs/nvim-debug.log" 2>/dev/null
+        copy_log "$nvim_debug_log" nvim-debug.log
     fi
     
     # System logs (last 100 lines, sanitized)
     if [[ "$(uname)" == "Darwin" ]]; then
         log DEBUG "Collecting macOS system logs (limited to 5 seconds)"
-        timeout 5 log show --style syslog --last 5m 2>/dev/null | tail -100 | while IFS= read -r line; do
-            echo "$(sanitize "$line")"
-        done > "$REPORT_DIR/logs/system.log" || {
-            echo "System log collection timed out" > "$REPORT_DIR/logs/system.log"
-        }
+        local rc=0
+        timeout 5 log show --style syslog --last 5m 2>/dev/null | tail -100 | sanitize \
+            > "$REPORT_DIR/logs/system.log" || rc=$?
+        # Append: what log printed before it failed is still useful
+        if [[ $rc -eq 124 ]]; then
+            echo "$CUT_OFF" >> "$REPORT_DIR/logs/system.log"
+        elif [[ $rc -ne 0 ]]; then
+            echo "(the system log could not be read)" >> "$REPORT_DIR/logs/system.log"
+        fi
     else
         # Linux system logs
         if [[ -r /var/log/syslog ]]; then
-            tail -100 /var/log/syslog | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done > "$REPORT_DIR/logs/system.log" 2>/dev/null
+            tail -100 /var/log/syslog | sanitize > "$REPORT_DIR/logs/system.log" 2>/dev/null
         elif [[ -r /var/log/messages ]]; then
-            tail -100 /var/log/messages | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done > "$REPORT_DIR/logs/system.log" 2>/dev/null
+            tail -100 /var/log/messages | sanitize > "$REPORT_DIR/logs/system.log" 2>/dev/null
         fi
     fi
     
@@ -1538,7 +1495,7 @@ run_tests() {
     case "$TEST_SIZE" in
         small)  test_args=(--quick) ;;
         medium) test_args=(--full) ;;
-        *)      test_args=(--all) ;;
+        large)  test_args=(--all) ;;
     esac
     [[ $DEBUG_MODE -eq 1 ]] && test_args+=(--debug)
 
@@ -1567,13 +1524,13 @@ validate_configuration() {
         for link in ~/.zshrc ~/.zshenv ~/.tmux.conf ~/.gitconfig ~/.gitignore ~/.config/nvim; do
             if [[ -L "$link" ]]; then
                 if [[ ! -e "$link" ]]; then
-                    echo "BROKEN: $(sanitize "$link") -> $(sanitize "$(readlink "$link")")"
+                    print -r -- "BROKEN: $(sanitize "$link") -> $(sanitize "$(readlink "$link")")"
                     broken_links=$((broken_links + 1))
                 else
-                    echo "OK: $(sanitize "$link")"
+                    print -r -- "OK: $(sanitize "$link")"
                 fi
             elif [[ -e "$link" ]]; then
-                echo "WARNING: $(sanitize "$link") exists but is not a symlink"
+                print -r -- "WARNING: $(sanitize "$link") exists but is not a symlink"
             else
                 echo "MISSING: $link"
             fi
@@ -1584,9 +1541,9 @@ validate_configuration() {
         echo "== Required Directories =="
         for dir in ~/.config ~/.local/share/nvim ~/.local/state/nvim ~/.cache/nvim; do
             if [[ -d "$dir" ]]; then
-                echo "OK: $(sanitize "$dir")"
+                print -r -- "OK: $(sanitize "$dir")"
             else
-                echo "MISSING: $(sanitize "$dir")"
+                print -r -- "MISSING: $(sanitize "$dir")"
             fi
         done
 
@@ -1594,17 +1551,19 @@ validate_configuration() {
         echo "== Critical Files =="
         for file in "$DOTFILES_DIR/src/neovim/init.lua" "$DOTFILES_DIR/src/zsh/zshrc" "$DOTFILES_DIR/src/scripts/common.sh"; do
             if [[ -f "$file" ]]; then
-                echo "OK: $(sanitize "$file") ($(wc -l < "$file") lines)"
+                print -r -- "OK: $(sanitize "$file") ($(wc -l < "$file") lines)"
             else
-                echo "MISSING: $(sanitize "$file")"
+                print -r -- "MISSING: $(sanitize "$file")"
             fi
         done
 
         echo
         echo "== Known Issues from Healthcheck =="
         # Parse the checkhealth output for errors
-        if [[ -f "$REPORT_DIR/config/nvim_checkhealth.txt" ]]; then
-            grep -E "ERROR|FAIL|WARNING" "$REPORT_DIR/config/nvim_checkhealth.txt" | head -20 || echo "No issues found in checkhealth"
+        local health_file="$REPORT_DIR/config/nvim_checkhealth.txt"
+        if [[ -s "$health_file" ]] && ! grep -qF "$CHECKHEALTH_FAILED" "$health_file"; then
+            grep -m 20 -E "ERROR|FAIL|WARNING" "$health_file" \
+                || echo "No issues found in checkhealth"
         else
             echo "Checkhealth not available"
         fi
@@ -1612,7 +1571,8 @@ validate_configuration() {
         echo
         echo "== Git Repository Status =="
         cd "$DOTFILES_DIR"
-        git status --short | head -20 || echo "Unable to get git status"
+        # The branch line is there in a clean checkout too
+        show_output 21 "Unable to get git status" git status --short --branch
         echo "Uncommitted files: $(git status --short | wc -l)"
         echo "Untracked files: $(git ls-files --others --exclude-standard | wc -l)"
 
@@ -1624,7 +1584,7 @@ validate_configuration() {
                 # Skip documentation files
                 local basename=$(basename "$file")
                 if [[ "$basename" != "README.md" ]] && [[ "$basename" != "common.sh" ]] && [[ "$basename" != "*.txt" ]]; then
-                    echo "NOT EXECUTABLE: $(sanitize "$file")"
+                    print -r -- "NOT EXECUTABLE: $(sanitize "$file")"
                 fi
             fi
         done
@@ -1644,18 +1604,16 @@ collect_debug_info() {
     {
         echo "=== Process Tree ==="
         # Use ps aux on macOS (no -f flag), pstree if available
-        pstree 2>/dev/null | head -50 | while IFS= read -r line; do sanitize "$line"; done \
-            || ps aux 2>/dev/null | head -50 | while IFS= read -r line; do sanitize "$line"; done \
-            || echo "Unable to get process list"
+        local -a process_list=(ps aux)
+        command -v pstree >/dev/null 2>&1 && process_list=(pstree)
+        show_output 50 "Unable to get process list" "${process_list[@]}" | sanitize
     } > "$REPORT_DIR/debug/processes.txt"
 
     log DEBUG "Collecting open files"
     # Open files (with timeout - lsof can be very slow)
     {
         echo "=== Open Files (Sample) ==="
-        timeout 3 lsof 2>/dev/null | head -100 | while IFS= read -r line; do
-            echo "$(sanitize "$line")"
-        done || echo "lsof command timed out"
+        show_output 100 "Unable to list open files" timeout 3 lsof | sanitize
     } > "$REPORT_DIR/debug/open_files.txt"
 
     log DEBUG "Collecting network connections"
@@ -1664,13 +1622,9 @@ collect_debug_info() {
         echo "=== Network Connections ==="
         # Network connections with sanitization
         if command -v netstat >/dev/null 2>&1; then
-            timeout 2 netstat -an 2>/dev/null | head -50 | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done
+            timeout 2 netstat -an 2>/dev/null | head -50 | sanitize
         elif command -v ss >/dev/null 2>&1; then
-            timeout 2 ss -an 2>/dev/null | head -50 | while IFS= read -r line; do
-                echo "$(sanitize "$line")"
-            done
+            timeout 2 ss -an 2>/dev/null | head -50 | sanitize
         else
             echo "Network info collection timed out"
         fi
@@ -1698,7 +1652,6 @@ collect_debug_info() {
 # Create final archive
 #######################################
 create_archive() {
-    local FINAL_ERROR_COUNT="${1:-0}"
     log PROGRESS "Creating archive"
 
     # Create README
@@ -1718,8 +1671,8 @@ Contents:
   * nvim_verbose.log: Maximum verbosity Neovim startup (V9)
   * nvim_startuptime.log: Detailed startup profiling
   * nvim_vimlog_*.txt: Any existing vimlog.txt files
-  * lsp.log, mason.log, luasnip.log: Plugin-specific logs
-  * lazy.log, tree-sitter.log: Package manager logs
+  * nvim_state/, nvim_cache/: Logs of Neovim and its plugins (lsp.log, mason.log...)
+  * tree-sitter.log: Parser compilation log
   * system.log: Recent system log entries
 - tests/: Test results (if run)
 - debug/: Additional debug information and performance metrics
@@ -1737,17 +1690,14 @@ EOF
     if [[ $SANITIZE_OUTPUT -eq 1 ]]; then
         log DEBUG "Running final sanitize sweep over report files"
         local report_file
-        local current_user
-        current_user="$(whoami)"
-        for report_file in "$REPORT_DIR"/**/*.(txt|json|log)(N.); do
-            sanitize < "$report_file" > "${report_file}.sanitized" \
-                && mv "${report_file}.sanitized" "$report_file"
-            # Whole-word username scrub (ls -la owner columns aren't paths,
-            # so the /Users/<x> rule alone doesn't catch them)
-            if [[ -n "$current_user" ]]; then
-                sed -E "s/(^|[^A-Za-z0-9_])${current_user}([^A-Za-z0-9_]|$)/\1<USER>\2/g" \
-                    "$report_file" > "${report_file}.scrubbed" \
-                    && mv "${report_file}.scrubbed" "$report_file"
+        for report_file in "$REPORT_DIR"/**/*(DN.); do
+            if ! { sanitize < "$report_file" > "$report_file.sanitized" \
+                && mv "$report_file.sanitized" "$report_file" }; then
+                # Never ship a file that was not sanitized
+                rm -f "$report_file" "$report_file.sanitized"
+                print -r -- "<omitted: sanitizer failed>" > "$report_file"
+                OMITTED_FILES+=("${report_file#$REPORT_DIR/}")
+                log WARN "Omitted a file that could not be sanitized: ${OMITTED_FILES[-1]}"
             fi
         done
     fi
@@ -1760,14 +1710,11 @@ EOF
     # Calculate size and file count before cleanup
     local size=$(du -h "$ARCHIVE_NAME" | cut -f1)
     local file_count=$(find "$REPORT_DIR" -type f ! -path "*/test_logs/*" 2>/dev/null | wc -l | tr -d ' ')
-    # Use the pre-calculated error count from main() - avoids slow duplicate grep
-    local error_count="$FINAL_ERROR_COUNT"
 
-    # Store these values for main()'s summary. Plain assignment on purpose:
+    # Store the count for main()'s summary. Plain assignment on purpose:
     # readonly/export are typeset variants, and typeset inside a zsh
     # function creates a LOCAL - the summary would always read 0.
     _BUGREPORT_FILE_COUNT="$file_count"
-    _BUGREPORT_ERROR_COUNT="$error_count"
 
     # Clean up directory
     rm -rf "$REPORT_DIR"
@@ -1804,15 +1751,7 @@ main() {
     # Run tests if requested
     run_tests
 
-    # Calculate error count before summary (used in both summary and archive)
-    # Report 0 errors since all error counting has been moved to the detailed logs
-    # The bugreport captures everything for manual review - error count is informational only
     log PROGRESS "Finalizing report"
-    local FINAL_ERROR_COUNT="0"
-
-    # All diagnostic data is captured in logs for detailed review
-    # Automated error counting has proven unreliable, so we default to 0
-    # Users should review validation_report.txt and nvim_critical_checks.txt for details
 
     # Create summary of what was collected
     {
@@ -1826,27 +1765,35 @@ main() {
             echo "  - $(basename "$file"): ${lines} lines (${size})"
         done
         echo
-        echo "Errors and warnings found:"
-        echo "$FINAL_ERROR_COUNT"
+        echo "For errors see config/validation_report.txt and config/nvim_critical_checks.txt"
     } > "$REPORT_DIR/collection_summary.txt"
 
     # Create final archive
-    create_archive "$FINAL_ERROR_COUNT"
+    create_archive
 
     echo
     echo "${BOLD}═══════════════════════════════════════════════════════${NC}"
     echo "${GREEN}Report generation complete!${NC}"
     echo
-    echo "Archive: ${BOLD}${ARCHIVE_NAME}${NC}"
+    echo "Archive: ${BOLD}${DOTFILES_DIR}/${ARCHIVE_NAME}${NC}"
     echo "Size: $(du -h "$ARCHIVE_NAME" | cut -f1)"
     echo
     echo "Summary:"
     echo "  - System: $(uname -s) $(uname -r)"
     echo "  - Files collected: ${_BUGREPORT_FILE_COUNT:-0}"
-    echo "  - Errors/warnings found: ${_BUGREPORT_ERROR_COUNT:-0}"
+    echo "  - Errors: see validation_report.txt and nvim_critical_checks.txt in config/"
     echo
-    echo "You can now share this file for debugging purposes."
-    echo "All sensitive information has been sanitized."
+    if [[ $SANITIZE_OUTPUT -eq 1 ]]; then
+        echo "You can now share this file for debugging purposes."
+        echo "All sensitive information has been sanitized."
+        if (( ${#OMITTED_FILES} )); then
+            echo "${YELLOW}Omitted, because they could not be sanitized:${NC}"
+            printf '  - %s\n' "${OMITTED_FILES[@]}"
+        fi
+    else
+        echo "${RED}WARNING: --no-sanitize was used. This archive contains raw data," \
+            "which can include secrets: do not share it.${NC}"
+    fi
     echo "${BOLD}═══════════════════════════════════════════════════════${NC}"
 
     # Ensure we exit with success
