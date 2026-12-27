@@ -193,7 +193,21 @@ require("lazy").setup({
   {
     "folke/persistence.nvim",
     event = "BufReadPre",
-    opts = {},
+    config = function()
+      local persistence = require("persistence")
+      persistence.setup()
+      -- A script that runs Neovim on a file must not replace the session of the directory. This
+      -- is not asked at exit: there is no UI left when the terminal was closed.
+      if #vim.api.nvim_list_uis() == 0 then
+        persistence.stop()
+        vim.api.nvim_create_autocmd("UIEnter", {
+          once = true,
+          callback = function()
+            persistence.start()
+          end,
+        })
+      end
+    end,
   },
 
   -- UI/UX plugins
@@ -1237,7 +1251,7 @@ require("lazy").setup({
       {
         "<leader>dbl",
         function()
-          require("dap").list_breakpoints()
+          require("dap").list_breakpoints(true) -- true opens the quickfix window
         end,
         desc = "List Breakpoints",
       },
@@ -1539,9 +1553,8 @@ require("lazy").setup({
       require("plugins.snippets").setup()
     end,
     keys = {
-      -- Tab/S-Tab handled by blink.cmp to avoid conflicts
+      -- <Tab>, <S-Tab> and <C-k> (previous choice) belong to blink.cmp: plugins/completion.lua
       { "<C-j>", mode = { "i", "s" }, desc = "Next choice in snippet" },
-      { "<C-k>", mode = { "i", "s" }, desc = "Previous choice in snippet" },
       { "<C-l>", mode = { "i", "s" }, desc = "Expand/Jump in snippet" },
       { "<C-h>", mode = { "i", "s" }, desc = "Jump back in snippet" },
       { "<leader>sl", desc = "Show available snippets" },

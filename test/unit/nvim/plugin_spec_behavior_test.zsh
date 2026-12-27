@@ -539,6 +539,12 @@ press("<Space>db")
 out("text_after_toggle", text())
 local breakpoints = require("dap.breakpoints").get()[vim.api.nvim_get_current_buf()] or {}
 out("breakpoints", #breakpoints)
+press("<Space>dbl")
+out("breakpoint_list", ("%d listed, window %s"):format(
+  #vim.fn.getqflist(),
+  vim.fn.getqflist({ winid = 0 }).winid ~= 0 and "open" or "closed"
+))
+vim.cmd("cclose")
 press("<Space>db")
 out("text_after_second_toggle", text())
 
@@ -659,6 +665,7 @@ expect_fact "Opening a Python file does not load the debugger" dap_after_python 
 expect_fact "Drawing the statusline does not load the debugger" dap_after_statusline false
 expect_fact "<leader>db in a text file leaves the text alone" text_after_toggle "hello world foo"
 expect_fact "<leader>db sets a breakpoint" breakpoints 1
+expect_fact "<leader>dbl shows the breakpoints" breakpoint_list "1 listed, window open"
 expect_fact "<leader>db still works once the debugger is loaded" \
   text_after_second_toggle "hello world foo"
 expect_fact "Every debug key calls its function" wrong_debug_keys ""
@@ -1589,6 +1596,63 @@ for order in first second; do
   expect_fact "The $order TeX buffer has VimTeX's syntax" ${order}_syntax tex
   expect_fact "VimTeX finds math in the $order TeX buffer" ${order}_math 1
 done
+
+# =============================================================================
+# SESSIONS
+# =============================================================================
+
+# The dashboard restores the session of the directory, which Neovim saves when it ends.
+for name in headless attached quit closed; do
+  mkdir -p "$SANDBOX/projects/$name"
+  print text >"$SANDBOX/projects/$name/notes.txt"
+done
+probe personal <<'LUA'
+local function project(name)
+  return vim.env.SANDBOX .. "/projects/" .. name
+end
+local function wait_for(path)
+  return (vim.wait(20000, function()
+    return vim.uv.fs_stat(path) ~= nil
+  end, 5))
+end
+-- Starts Neovim on the file of a project.
+local function start(name, options, ...)
+  local setup = "luafile " .. vim.env.SANDBOX .. "/before.lua"
+  local command = { vim.v.progpath, "-i", "NONE", "--cmd", setup, ... }
+  table.insert(command, "notes.txt") -- last: Neovim ignores a file that comes before --headless
+  return vim.fn.jobstart(command, vim.tbl_extend("error", options, { cwd = project(name) }))
+end
+local function session(name)
+  return vim.fn.stdpath("state") .. "/sessions/" .. project(name):gsub("/", "%%") .. ".vim"
+end
+
+local job = start("headless", { stdin = "null" }, "--headless", "-c", "qall!")
+out("headless_exit", vim.fn.jobwait({ job }, 20000)[1])
+out("headless", vim.uv.fs_stat(session("headless")) ~= nil)
+
+-- With a terminal the job is only the UI: the Neovim behind it may take a moment longer.
+start("quit", { pty = true }, "-c", "qall!")
+out("quit", wait_for(session("quit")))
+
+job = start("closed", { pty = true }, "-c", "call writefile([], 'ready')")
+wait_for(project("closed") .. "/ready")
+vim.fn.chanclose(job)
+out("closed", wait_for(session("closed")))
+
+job = start("attached", { rpc = true }, "--headless", "--embed")
+vim.wait(20000, function()
+  return vim.rpcrequest(job, "nvim_get_vvar", "vim_did_enter") == 1
+end, 5)
+vim.rpcrequest(job, "nvim_ui_attach", 80, 24, vim.empty_dict())
+vim.rpcnotify(job, "nvim_command", "qall!")
+out("attached", wait_for(session("attached")))
+LUA
+
+expect_fact "Neovim without a UI ends without an error" headless_exit 0
+expect_fact "It leaves the session of the directory alone" headless false
+expect_fact "Quitting saves the session" quit true
+expect_fact "So does closing the terminal" closed true
+expect_fact "So does quitting a server that got its UI after it started" attached true
 
 # =============================================================================
 # WORK PLUGINS
