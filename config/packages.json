@@ -154,6 +154,8 @@
   "pacman": [
     "base-devel",
     "git",
+    "openssh",
+    "less",
     "curl",
     "wget",
     "tmux",
