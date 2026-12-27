@@ -101,7 +101,7 @@ sd old new file.txt
 ```bash
 bat file.py            # With colors and line numbers
 bat -n file.py         # Without the frame and the file name
-bat --diff file.py     # Only the lines that changed since the last commit
+bat --diff file.py     # Only the changed lines that are not staged yet
 ```
 
 ### System Information

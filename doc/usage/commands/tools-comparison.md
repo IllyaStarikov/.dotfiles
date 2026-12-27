@@ -50,7 +50,7 @@ These names run a modern tool, which takes other arguments:
 | `cat -v file`    | Error: bat has no `-v`                              | `command cat -v file`    |
 | `ps aux`         | Lists only the processes that have `aux` in them    | `command ps aux`         |
 | `ps -ef`         | Error: procs has no `-e`                            | `command ps -ef`         |
-| `top -o cpu`     | Error: htop has no `-o`                             | `cpu`                    |
+| `top -o cpu`     | Error: htop has no `-o`                             | `cpu` (macOS)            |
 | `ping -c 3 host` | Does not stop after 3: the `-c` of gping is a color | `command ping -c 3 host` |
 
 In a pipe, `cat` prints a file as it is. Colors, line numbers and paging are for the terminal only.

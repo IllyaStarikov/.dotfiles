@@ -6,6 +6,7 @@
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
+source "$TEST_DIR/lib/markdown.zsh"
 
 readonly PAGES="$DOTFILES_DIR/doc/usage/commands"
 
@@ -21,8 +22,8 @@ typeset -A KNOWN    # every command -> 1
 
 # Print a line for each code span in the first column of some tables: the span, a tab, and the
 # second column. The tables are the ones whose first title is the given one, or whose first two
-# titles are. Usage: table_rows "<title>[ | <title>]" <file>...
-table_rows() {
+# titles are. Usage: titled_rows "<title>[ | <title>]" <file>...
+titled_rows() {
   awk -v titles="$1" '
     FNR == 1 || !/^\|/ { row = 0 }
     !/^\|/ { next }
@@ -37,30 +38,6 @@ table_rows() {
       for (i = 2; i <= parts; i += 2) print part[i] "\t" cell[3]
     }
   ' "${@[2,-1]}"
-}
-
-# Print the shell commands in the code blocks of a page. Usage: code_lines <file>
-code_lines() {
-  awk '/^```/ { code = /^```bash$/; next } code' "$1"
-}
-
-# Print the words of a command line that are the name of a command. Usage: command_words <line>
-command_words() {
-  local word
-  local -i first=1
-  for word in ${(Z+C+)1}; do
-    if [[ "$word" == *'$('*')'* ]]; then
-      command_words "${${word#*\$\(}%\)*}"
-    elif [[ "$word" == ('|'|'||'|'&&'|';') ]]; then
-      first=1
-      continue
-    elif (( first )) && [[ "$word" == *=* ]]; then
-      continue
-    elif (( first )); then
-      print -r -- "${word#\\}"
-    fi
-    first=0
-  done
 }
 
 # Fill ALIASES and KNOWN from a shell that has loaded zshrc.
@@ -91,8 +68,8 @@ test_documented_commands_exist() {
   local page line word
   local -i checked=0
   for page in "$PAGES"/*.md; do
-    for line in ${(f)"$(table_rows Command "$page" | cut -f1; code_lines "$page")"}; do
-      for word in ${(f)"$(command_words "$line")"}; do
+    for line in ${(f)"$(titled_rows Command "$page" | cut -f1; code_in bash <"$page")"}; do
+      for word in ${(f)"$(commands_in "$line")"}; do
         checked+=1
         (( ${+KNOWN[$word]} )) || fail "${page:t}: there is no command $word, as in: $line"
       done
@@ -104,7 +81,7 @@ test_documented_commands_exist() {
 test_directory_aliases_go_where_the_page_says() {
   local name directory
   local -i checked=0
-  table_rows "Command | Directory" "$PAGES/shell.md" | while IFS=$'\t' read -r name directory; do
+  titled_rows "Command | Directory" "$PAGES/shell.md" | while IFS=$'\t' read -r name directory; do
     [[ "$directory" == \`\~/*\` ]] || continue
     directory="$SANDBOX/${${directory#\`\~/}%\`}"
     mkdir -p "$directory"
@@ -120,7 +97,7 @@ test_directory_aliases_go_where_the_page_says() {
 test_quick_edits_open_the_file_that_the_page_says() {
   local name file
   local -i checked=0
-  table_rows "Command | Opens" "$PAGES/shell.md" | while IFS=$'\t' read -r name file; do
+  titled_rows "Command | Opens" "$PAGES/shell.md" | while IFS=$'\t' read -r name file; do
     checked+=1
     file="${${file#\`}%\`}"
     assert_equals "${ALIASES[$name]:-}" "nvim ${file/#src\//\$DOTFILES/src/}" "$name"
@@ -135,7 +112,7 @@ test_servers_are_open_to_whom_the_page_says() {
   new_sandbox docs_servers
   make_stub "$STUBS/python3" ''
   mkdir "$SANDBOX/project"
-  table_rows Command "$PAGES/shell.md" | while IFS=$'\t' read -r name text; do
+  titled_rows Command "$PAGES/shell.md" | while IFS=$'\t' read -r name text; do
     [[ "$name" == (serve|share)\ * ]] || continue
     checked+=1
     : >"$SANDBOX/log"
@@ -157,17 +134,34 @@ test_servers_are_open_to_whom_the_page_says() {
 test_aliases_run_what_the_page_says() {
   local name runs
   local -i checked=0
-  table_rows "You type | It runs" "$PAGES/modern-cli.md" | while IFS=$'\t' read -r name runs; do
+  titled_rows "You type | It runs" "$PAGES/modern-cli.md" | while IFS=$'\t' read -r name runs; do
     checked+=1
     assert_equals "\`${ALIASES[$name]:-}\`" "$runs" "$name"
   done
   assert_greater_than $checked 5 "the aliases should be found"
 }
 
+# Run the example in a repository whose only change is staged, and once more after another change.
+test_bat_diff_shows_the_changes_that_the_page_says() {
+  [[ -n "${commands[bat]}" ]] || { skip "bat is not installed"; return; }
+  local SANDBOX STUBS SANDBOX_PATH="$PATH" line file
+  new_sandbox docs_bat_diff
+  line="$(code_in bash <"$PAGES/modern-cli.md" | grep '^bat --diff ')"
+  file="${${=line}[3]}"
+  assert_not_empty "$file" "the example should be found" || return
+  git init -q "$SANDBOX"
+  print staged >"$SANDBOX/$file"
+  git -C "$SANDBOX" add "$file"
+  assert_empty "$(cd "$SANDBOX" && sandbox_zsh -f -c "$line")" "bat should skip what is staged"
+  print unstaged >>"$SANDBOX/$file"
+  assert_contains "$(cd "$SANDBOX" && sandbox_zsh -f -c "$line")" unstaged
+  assert_contains "$line" "not staged"
+}
+
 # The list of what to install by hand
 test_manual_installs_are_not_installed_by_the_setup() {
   [[ -n "${commands[jq]}" ]] || { skip "jq is not installed"; return; }
-  local -a by_hand=(${=$(code_lines "$PAGES/modern-cli.md" | sed -n 's/^brew install //p')})
+  local -a by_hand=(${=$(code_in bash <"$PAGES/modern-cli.md" | sed -n 's/^brew install //p')})
   local -a by_setup=(${(f)"$(jq -r '.brew[][]' "$DOTFILES_DIR/config/packages.json")"})
   assert_not_empty "$by_hand"
   assert_not_empty "$by_setup"
@@ -206,7 +200,7 @@ test_documented_aliases_keep_their_arguments() {
   local page line
   local -i checked=0
   for page in "$PAGES"/*.md; do
-    for line in ${(f)"$(code_lines "$page" | grep -E '(^|&& *)alias ')"}; do
+    for line in ${(f)"$(code_in bash <"$page" | grep -E '(^|&& *)alias ')"}; do
       checked+=1
       : >"$SANDBOX/log"
       # The stand-ins and this handler write down what they are called with.
@@ -280,7 +274,7 @@ test_changed_arguments_are_errors_where_the_page_says() {
   local SANDBOX_PATH="$PATH"
   local -i checked=0 ran=0
   print text >"$SANDBOX/file"
-  table_rows "You type | What happens" "$PAGES/tools-comparison.md" \
+  titled_rows "You type | What happens" "$PAGES/tools-comparison.md" \
     | while IFS=$'\t' read -r typed happens; do
       line=(${=typed})
       checked+=1
@@ -300,7 +294,7 @@ test_theme_without_arguments_opens_the_picker() {
   [[ -n "${commands[jq]}" ]] || { skip "jq is not installed"; return; }
   sandbox_theme
   assert_match "$(switcher --help)" "\(no args\) +Interactive picker"
-  assert_match "$(table_rows Command "$PAGES/shell.md" \
+  assert_match "$(titled_rows Command "$PAGES/shell.md" \
     | grep "^theme"$'\t')" "[Pp]ick"
 }
 
@@ -326,7 +320,7 @@ test_documented_variables_are_set() {
   sandbox_theme
   mkdir -p "$SANDBOX/.config/theme"
   switcher --shell dark >"$SANDBOX/.config/theme/current-theme.sh"
-  local -a names=(${(f)"$(table_rows "Variable | Description" "$PAGES/shell.md" | cut -f1)"})
+  local -a names=(${(f)"$(titled_rows "Variable | Description" "$PAGES/shell.md" | cut -f1)"})
   assert_greater_than ${#names} 5 "the variables should be found"
   assert_equals "$(sandbox_zsh -f -c 'source "$HOME/.zshenv"
     source "$HOME/.zshrc"
