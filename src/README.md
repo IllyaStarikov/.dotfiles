@@ -142,7 +142,7 @@ Version control configuration and utilities:
 - `gitignore` - Global ignore patterns
 - `gitmessage` - Commit template
 - `install-git-hooks` - Hook installer
-- `pre-commit-hook` - Quality checks
+- `pre-commit-hook` - Gitleaks secret scan
 - `setup-git-signing` - Commit signing with an SSH key
 
 ### /neovim
@@ -183,7 +183,8 @@ Dynamic theme synchronization:
 
 - `switch-theme.sh` - Main switcher
 - `generate-theme.sh`, `regenerate-all.sh` - Build the theme files from `templates/`
-- `validate-themes.sh` - Theme validator
+- `validate-themes.sh` - Checks that every theme is complete and readable
+- `check-contrast.lua` - The contrast rules that `validate-themes.sh` applies
 - `tokyonight/` and the other families - One directory per variant, such as `tokyonight/day/`
 - Syncs: Alacritty, WezTerm, Kitty, tmux, Neovim, Starship, bat, delta
 - < 500ms switching time
