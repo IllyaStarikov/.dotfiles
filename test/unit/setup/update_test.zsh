@@ -42,10 +42,8 @@ new_sandbox() {
 
 # Usage: stub <command> [shell code to run after the call is recorded]
 stub() {
-  print -r -- "#!/bin/sh
-echo \"$1 \$*\" >>'$SANDBOX/calls'
-${2:-}" >"$SANDBOX/stubs/$1"
-  chmod +x "$SANDBOX/stubs/$1"
+  stand_in "$SANDBOX/stubs/$1" <<<"echo \"$1 \$*\" >>'$SANDBOX/calls'
+${2:-}"
 }
 
 # The script asks `which` where npm and ruby come from.
@@ -348,8 +346,7 @@ test_failures_in_fzf_and_ollama_reach_the_summary() {
     pull) [ "$2" = llama ] && exit 1 ;;
   esac
   exit 0'
-  print '#!/bin/sh' >"$SANDBOX/home/.fzf/install"
-  chmod +x "$SANDBOX/home/.fzf/install"
+  stand_in "$SANDBOX/home/.fzf/install" <<<'exit 0'
   run_update "${ONLY_TOOLS[@]}"
   assert_equals "$RC" 1
   assert_contains "$OUTPUT" "⚠ fzf update"

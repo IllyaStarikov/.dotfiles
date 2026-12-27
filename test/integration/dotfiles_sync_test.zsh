@@ -49,14 +49,11 @@ new_sandbox() {
     dirname basename date uname tr; do
     ln -s "$(whence -p "$tool")" "$SANDBOX/bin/$tool"
   done
-  print -l '#!/bin/sh' 'exit 0' >"$SANDBOX/bin/du"
-  cp "$SANDBOX/bin/du" "$SANDBOX/bin/df"
-  cat >"$SANDBOX/bin/nvim" <<STUB
-#!/bin/sh
+  for tool in du df; do stand_in "$SANDBOX/bin/$tool" <<<'exit 0'; done
+  stand_in "$SANDBOX/bin/nvim" <<STUB
 git -C '$CLONE' rev-parse HEAD >>'$SANDBOX/head_at_plugin_sync'
 echo plugin >>'$CLONE/$LOCK'
 STUB
-  chmod +x "$SANDBOX"/bin/{du,df,nvim}
 }
 
 # Usage: in_sandbox <script below the clone> [arguments]
