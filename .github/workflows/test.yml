@@ -275,8 +275,7 @@ jobs:
           # Test symlink creation (script requires zsh)
           zsh src/setup/symlinks.sh
 
-          # Verify critical symlinks — these MUST fail the job when missing
-          # (the old `|| echo ERROR` pattern made every assertion pass).
+          # Verify critical symlinks
           test -L "$HOME/.zshrc" || { echo "ERROR: .zshrc symlink missing"; exit 1; }
           test -L "$HOME/.gitconfig" || { echo "ERROR: .gitconfig symlink missing"; exit 1; }
           test -L "$HOME/.tmux.conf" || { echo "ERROR: .tmux.conf symlink missing"; exit 1; }
@@ -284,9 +283,12 @@ jobs:
 
       - name: test theme switcher
         run: |
-          mkdir -p ~/.config/{alacritty,tmux,theme}
-          zsh src/theme/switch-theme.sh || echo "WARNING: Theme switcher test failed"
-          test -f ~/.config/theme/current-theme.sh || echo "ERROR: Theme file not created"
+          # Ubuntu runners set XDG_CONFIG_HOME, which the switcher prefers to HOME.
+          export HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" THEME_TTY=/dev/null
+          for theme in tokyonight_storm tokyonight_day; do
+            zsh src/theme/switch-theme.sh "$theme"
+            grep -x "export MACOS_THEME=\"$theme\"" "$XDG_CONFIG_HOME/theme/current-theme.sh"
+          done
 
       - name: validate configurations
         run: |
@@ -296,8 +298,11 @@ jobs:
           # Validate git config (blocking)
           git config --file=src/git/gitconfig --list > /dev/null || { echo "ERROR: Git config validation failed"; exit 1; }
 
-          # Check for hardcoded paths
-          ! grep -r "/Users/[^/]*/\|/home/[^/]*/" src/ || echo "WARNING: Hardcoded paths found"
+          # The path of a home directory is right on one machine only.
+          # git grep ends with 1 when it finds none, and with more when it could not look.
+          status=0
+          git grep -nE '/(Users|home)/[A-Za-z0-9_]' -- src || status=$?
+          test "$status" -eq 1 || { echo "ERROR: Hardcoded home directory"; exit 1; }
 
   test-status:
     name: test status summary

@@ -162,51 +162,6 @@ jobs:
           rg --version
           nvim --version
 
-  script-validation:
-    name: validate scripts
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    timeout-minutes: 5
-
-    steps:
-      - name: checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-
-      - name: validate scripts are executable
-        run: |
-          echo "Checking script permissions..."
-          for script in $(find . -name "*.sh" -o -name "*.zsh"); do
-            if [ -f "$script" ]; then
-              if [ ! -x "$script" ]; then
-                echo "Warning: $script is not executable"
-              fi
-            fi
-          done
-
-      - name: check for syntax errors
-        run: |
-          echo "Checking shell script syntax..."
-          for script in $(find . -name "*.sh"); do
-            if [ -f "$script" ]; then
-              bash -n "$script" || echo "Syntax error in $script"
-            fi
-          done
-
-          for script in $(find . -name "*.zsh"); do
-            if [ -f "$script" ]; then
-              zsh -n "$script" || echo "Syntax error in $script"
-            fi
-          done
-
-      - name: verify docker files
-        run: |
-          echo "Checking E2E test files exist..."
-          [ -f "test/e2e/docker-e2e-test.zsh" ] || exit 1
-          [ -f "test/runner.zsh" ] || exit 1
-          echo "All required files present"
-
   test-summary:
     name: test result summary
     runs-on: ubuntu-latest

@@ -13,8 +13,11 @@ CI/CD pipelines for testing, linting, security, and deployment.
 
 `../actions/` holds the steps that several jobs share: `setup-neovim` installs the Neovim release
 named in `config/urls.json`, and `verify-setup` checks what `install.sh` left behind.
+`../release/install.sh` is the installer inside a release archive.
 
-`test/unit/config/workflow_steps_test.zsh` runs the scripts of these jobs against fake commands.
+`test/unit/config/workflow_{lint,release,steps}_test.zsh` run the scripts of these jobs against fake
+commands. A step that checks something must fail the job when it finds something: a step that only
+prints a warning on a green run is read by nobody.
 
 ## Action Pinning
 
@@ -39,11 +42,20 @@ Behaviour to keep in mind with the current majors (all run on Node 24):
   unless `allow-unsafe-pr-checkout` is set.
 - `actions/github-script` v9: `require('@actions/github')` fails (ESM-only). Use the injected
   `getOctokit`, and never redeclare it with `const`/`let`.
-- `anchore/scan-action` v6+ writes reports to a temp dir; read `steps.<id>.outputs.sarif`
-  rather than a file in the workspace.
 - `softprops/action-gh-release` v2.5+ creates the release as a draft and publishes it after
   the assets upload; with `generate_release_notes: true` a rerun replaces the notes, keeping
   `body_path` as the intro.
+
+## Tool Versions
+
+The linters in `lint.yml` and gitleaks in `security.yml` are pinned to the versions that Homebrew
+and pyenv have installed locally, so that a file that is clean there is clean here. Dependabot does
+not see these pins. When a local tool is updated, change them by hand:
+
+- the version in the `env` block of the workflow (for gitleaks, of the step)
+- for a download, the checksum: `gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
+  '.assets[] | [.name, .digest] | @tsv'`, or the checksum of the downloaded file for a release that
+  has no digest, such as taplo 0.10.0
 
 ## Key Workflows
 
@@ -66,20 +78,24 @@ and no treesitter parsers besides those of Neovim.
 
 ### Linting (`lint.yml`)
 
-Parallel checks for code quality:
+One job for each kind of file, and every job is blocking:
 
-- ShellCheck for shell scripts
-- Stylua for Lua
-- Ruff for Python
-- Markdownlint for docs
+- the syntax of all shell scripts, each with its own shell (`test/lib/check_shell_syntax.zsh`)
+- the syntax of the Lua files, and their formatting with StyLua
+- ruff for Python, and the tests of cortex
+- taplo for TOML, markdownlint for Markdown, and a parser for YAML and JSON
+- trailing whitespace, tabs and Windows line endings
 
 ### Security (`security.yml`)
 
-Daily scans + every push:
+Runs on every push and pull request, and weekly. gitleaks scans the whole history, because a secret
+that a later commit deletes is published all the same. `.gitleaksignore` lists the findings in old
+commits that are no secrets.
 
-- Gitleaks for secrets
-- Dependency vulnerabilities
-- SAST analysis
+### Release (`release.yml`)
+
+Runs for a `v*` tag. The archives hold the repository as `git archive` writes it, without the
+styleguide submodule, plus `install.sh` in the root.
 
 ### E2E (`e2e.yml`)
 

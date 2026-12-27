@@ -1,239 +1,11 @@
 #!/usr/bin/env zsh
 # Unit tests for the scripts inside .github/workflows and .github/actions
 #
-# Runs the `run` steps of a job in order, as GitHub does, in a throwaway checkout. The PATH holds
-# only fake commands and an explicit list of harmless tools, so a step cannot install, download
-# or change anything. Steps that use a published action are left out.
+# See test/lib/workflow_sandbox.zsh for how they run. The jobs of lint.yml and release.yml have
+# tests of their own: workflow_lint_test.zsh and workflow_release_test.zsh.
 
 source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
-
-readonly GITHUB_DIR="$DOTFILES_DIR/.github"
-readonly TOOLS=(
-  awk basename bash cat chmod cp cut date dirname env find git grep gzip head id jq ln ls mkdir
-  mktemp mv readlink rm sed sh sort tail tar tr uname wc xargs
-)
-
-# The expressions that run_script can evaluate
-readonly OS_EXPRESSION='${{ runner.os }}'
-readonly WORKSPACE_EXPRESSION='${{ github.workspace }}'
-
-# Print the path of a file below .github, converted to JSON.
-github_json() {
-  local json="$TEST_TMP_DIR/json/${1//\//-}.json"
-  if [[ ! -f "$json" ]]; then
-    mkdir -p "${json:h}"
-    if [[ "$YAML_READER" == python3 ]]; then
-      python3 -c 'import json, sys, yaml
-with open(sys.argv[1]) as f:
-    json.dump(yaml.safe_load(f), sys.stdout)' "$GITHUB_DIR/$1" >"$json"
-    else
-      ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_file(ARGV[0]))' "$GITHUB_DIR/$1" >"$json"
-    fi
-  fi
-  print -r -- "$json"
-}
-
-command -v jq >/dev/null || skip_file "jq is not installed"
-if python3 -c 'import yaml' 2>/dev/null; then
-  readonly YAML_READER=python3
-elif command -v ruby >/dev/null; then
-  readonly YAML_READER=ruby
-else
-  skip_file "neither PyYAML nor ruby is installed, so the workflows cannot be read"
-fi
-
-# What a working setup does, as far as the workflows check it.
-readonly LINKS='mkdir -p "$HOME/.config"
-ln -sfn "$PWD/src/zsh/zshrc" "$HOME/.zshrc"
-ln -sfn "$PWD/src/git/gitconfig" "$HOME/.gitconfig"
-ln -sfn "$PWD/src/tmux.conf" "$HOME/.tmux.conf"
-ln -sfn "$PWD/src/neovim" "$HOME/.config/nvim"'
-
-readonly BOX="${TEST_TMP_DIR:A}/runner"
-readonly WORKSPACE="$BOX/workspace"
-readonly CALLS="$BOX/calls" # The calls of fake commands, one per line
-
-# Start with a new runner: an empty home directory, a committed checkout and no fake commands.
-new_runner() {
-  local template="${BOX:h}/template"
-  [[ -d "$template" ]] || { create_runner && mv "$BOX" "$template"; }
-  rm -rf "$BOX"
-  cp -R "$template" "$BOX"
-}
-
-create_runner() {
-  local tool
-  mkdir -p "$BOX"/{home,temp,bin,tools}
-  : >"$CALLS"
-  : >"$BOX/github_path"
-  : >"$BOX/github_env"
-  for tool in "${TOOLS[@]}"; do
-    ln -s "$(whence -p "$tool")" "$BOX/tools/$tool"
-  done
-  # The sha256sum of macOS has no --check.
-  if whence -p shasum >/dev/null; then
-    print -r -- "#!/bin/sh
-exec $(whence -p shasum) -a 256 \"\$@\"" >"$BOX/tools/sha256sum"
-    chmod +x "$BOX/tools/sha256sum"
-  else
-    ln -s "$(whence -p sha256sum)" "$BOX/tools/"
-  fi
-
-  mkdir -p "$WORKSPACE"/{src/{zsh,git,neovim,setup},config,test}
-  print zshrc >"$WORKSPACE/src/zsh/zshrc"
-  print '# gitconfig' >"$WORKSPACE/src/git/gitconfig"
-  print tmux >"$WORKSPACE/src/tmux.conf"
-  print '{ "lazy.nvim": { "commit": "abc123" }, "x.nvim": { "commit": "def456" } }' \
-    >"$WORKSPACE/src/neovim/lazy-lock.json"
-  cp "$DOTFILES_DIR/config/urls.json" "$WORKSPACE/config/"
-  script src/setup/install.sh "$LINKS"
-  script src/setup/bootstrap.sh "$LINKS"
-  # Writes its report only when asked, like the real one.
-  script test/runner.zsh 'for option; do
-  [ "$option" = --junit ] && : >"$(dirname "$0")/test-results.xml"
-done
-exit 0'
-  print test/test-results.xml >"$WORKSPACE/.gitignore"
-  git -C "$WORKSPACE" init -q --template=
-  commit
-}
-
-commit() {
-  git -C "$WORKSPACE" add -A
-  git -C "$WORKSPACE" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
-    -c core.hooksPath=/dev/null commit -q --allow-empty -m test
-}
-
-# Write a script into the checkout that records its calls. Usage: script <path> <sh code>
-script() {
-  print -r -- "#!/bin/sh
-printf '%s\n' \"${1:t} \$*\" >>'$CALLS'
-$2" >"$WORKSPACE/$1"
-  chmod +x "$WORKSPACE/$1"
-}
-
-# Put a command into the PATH that records its calls. Usage: fake <name> [sh code]
-fake() {
-  print -r -- "#!/bin/sh
-printf '%s\n' \"$1 \$*\" >>'$CALLS'
-${2:-:}" >"$BOX/bin/$1"
-  chmod +x "$BOX/bin/$1"
-}
-
-# Run the script of a step, given as JSON. Sets RC and OUT.
-# Usage: run_script <step> [VAR=value]...
-run_script() {
-  local code
-  local -a flags=(-e) variables search
-  # The script, its shell and its variables, separated by null characters
-  variables=("${(@0)$(jq -j '[.run, .shell // "", (.env // {} | to_entries[] | "\(.key)=\(.value)")]
-    | join("\u0000")' <<<"$1")}")
-  code="$variables[1]"
-  [[ "$variables[2]" == bash ]] && flags=(--noprofile --norc -eo pipefail)
-  shift 2 variables
-  shift
-  code="${code//$OS_EXPRESSION/$RUNNER_OS}"
-  code="${code//$WORKSPACE_EXPRESSION/$WORKSPACE}"
-  if [[ "$code" == *'${{'* ]]; then
-    fail "This test cannot evaluate the expression in: $code"
-    RC=1
-    return
-  fi
-  print -r -- "$code" >"$BOX/step.sh"
-
-  search=(${(f)"$(<"$BOX/github_path")"} "$BOX/bin" "$BOX/tools")
-  RC=0
-  OUT="$(cd "$WORKSPACE" && env -i HOME="$BOX/home" CI=true GITHUB_ACTIONS=true \
-    PATH="${(j.:.)search}" \
-    RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$BOX/temp" GITHUB_WORKSPACE="$WORKSPACE" \
-    GITHUB_PATH="$BOX/github_path" GITHUB_ENV="$BOX/github_env" \
-    "${variables[@]}" "$@" bash "${flags[@]}" "$BOX/step.sh" </dev/null 2>&1)" || RC=$?
-}
-
-# Print the steps of a job or of a composite action, one JSON object per line.
-steps_of() {
-  if [[ "$1" == actions/* ]]; then
-    jq -c '.runs.steps[]' "$(github_json "$1/action.yml")"
-  else
-    jq -c --arg job "$2" '.jobs[$job] | .defaults.run.shell as $shell | .steps[]
-      | if $shell then .shell //= $shell else . end' "$(github_json "workflows/$1.yml")"
-  fi
-}
-
-# Print the inputs of the step that uses an action. Usage: uses_of <workflow> <job> <action>
-uses_of() {
-  steps_of "$1" "$2" | jq -c --arg action "$3@" 'select(.uses // "" | startswith($action)) | .with'
-}
-
-# Run one named step, on Linux.
-# Usage: run_step <workflow> <job> <step name> [VAR=value]...
-#        run_step actions/<name> "" <step name> [VAR=value]...
-run_step() {
-  local step RUNNER_OS=Linux
-  step="$(steps_of "$1" "$2" | jq -c --arg name "$3" 'select(.name == $name)')"
-  if [[ -z "$step" ]]; then
-    fail "$1 $2 has no step named '$3'"
-    RC=1 OUT=""
-    return
-  fi
-  run_script "$step" "${@:4}"
-}
-
-# Run the steps of a job until one fails. Sets RC and OUT.
-# Usage: run_job <workflow> <job> <Linux or macOS>
-run_job() {
-  local condition uses step inner RUNNER_OS="$3"
-  local -a steps
-  RC=0 OUT=""
-  steps=("${(@f)$(steps_of "$1" "$2" | jq -r '.if // "", .uses // "", tojson')}")
-  for condition uses step in "${steps[@]}"; do
-    case "$condition" in
-      "" | "always()" | "runner.os == '$RUNNER_OS'") ;;
-      "runner.os == '"*) continue ;;
-      *)
-        fail "This test cannot evaluate the condition: $condition"
-        RC=1
-        return
-        ;;
-    esac
-    if [[ "$uses" == ./.github/actions/* ]]; then
-      for inner in "${(@f)$(steps_of "${uses#./.github/}")}"; do
-        run_script "$inner"
-        (( RC == 0 )) || return 0
-      done
-    elif [[ -z "$uses" ]]; then
-      run_script "$step"
-      (( RC == 0 )) || return 0
-    fi
-  done
-}
-
-# Fake commands for the jobs of test.yml: package managers, and a git that clones nothing.
-fake_packages() {
-  fake sudo
-  fake brew
-  fake git 'for last; do :; done
-case "$1" in
-  clone) mkdir -p "$last"; exit ;;
-  -C) case "$3" in checkout) exit ;; esac ;;
-esac
-exec "'"$BOX"'/tools/git" "$@"'
-}
-
-# A curl that "downloads" an archive with one program in it. Sets SHA256 to its checksum.
-# Usage: fake_download <path of the program in the archive>
-fake_download() {
-  mkdir -p "$BOX/release/$1:h"
-  print '#!/bin/sh' >"$BOX/release/$1"
-  chmod +x "$BOX/release/$1"
-  tar -czf "$BOX/release.tar.gz" -C "$BOX/release" "${1%%/*}"
-  fake curl 'while [ $# -gt 0 ]; do
-  [ "$1" = -o ] && cp "'"$BOX"'/release.tar.gz" "$2"
-  shift
-done'
-  SHA256="$("$BOX/tools/sha256sum" "$BOX/release.tar.gz")"
-  SHA256="${SHA256%% *}"
-}
+source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
 
 # ── Setup ───────────────────────────────────────────────────────────────────
 
@@ -439,43 +211,167 @@ test_plugin_job_does_not_skip() {
   assert_equals "$(jq '.jobs["test-status"].needs | index("neovim-plugins") != null' "$json")" true
 }
 
-# ── Other jobs ──────────────────────────────────────────────────────────────
+# ── Integration ─────────────────────────────────────────────────────────────
 
-test_python_job_has_zsh_before_the_cortex_tests() {
-  local installed=0 tested=0
-  new_runner
-  mkdir -p "$WORKSPACE/src/cortex"
-  fake sudo
-  fake pip
-  fake ruff
-  fake mypy
-  fake python
-  run_job lint python Linux
-  assert_equals "$RC" 0 "$OUT"
-  local -a calls=("${(@f)$(<"$CALLS")}")
-  installed="${calls[(i)sudo apt-get install *zsh*]}"
-  tested="${calls[(i)python -m pytest *]}"
-  assert_less_than "$tested" $((${#calls} + 1)) "pytest was not run"
-  assert_less_than "$installed" "$tested" "zsh is not installed before pytest: ${(j:; :)calls}"
-}
-
-test_gitleaks_is_installed_only_with_its_checksum() {
-  local checksum
-  for checksum in right wrong; do
+test_theme_step_fails_unless_both_themes_are_applied() {
+  local behaviour
+  local apply='mkdir -p "$XDG_CONFIG_HOME/theme"
+echo "export MACOS_THEME=\"$1\"" >"$XDG_CONFIG_HOME/theme/current-theme.sh"'
+  local -A switchers=(
+    "works" "$apply"
+    "fails" "$apply; exit 1"
+    "writes nothing" ':'
+    "always applies the same theme" "set -- tokyonight_storm; $apply"
+  )
+  for behaviour in "${(@k)switchers}"; do
     new_runner
-    fake sudo
-    fake_download gitleaks
-    [[ $checksum == wrong ]] && SHA256="${(l:64::0:)}"
-    run_step security scan "install gitleaks" GITLEAKS_SHA256="$SHA256"
-    if [[ $checksum == right ]]; then
+    mkdir -p "$WORKSPACE/src/theme"
+    script src/theme/switch-theme.sh "$switchers[$behaviour]"
+    fake zsh 'exec "$@"'
+    # GitHub sets XDG_CONFIG_HOME on Ubuntu.
+    run_step test integration-tests "test theme switcher" \
+      TEST_HOME="$BOX/temp/home" XDG_CONFIG_HOME="$BOX/home/.config"
+    if [[ "$behaviour" == works ]]; then
       assert_equals "$RC" 0 "$OUT"
-      assert_contains "$(<"$CALLS")" "/usr/local/bin"
+      assert_file_exists "$BOX/temp/home/.config/theme/current-theme.sh"
     else
-      assert_not_equals "$RC" 0 "a wrong checksum"
-      assert_not_contains "$(<"$CALLS")" "/usr/local/bin"
+      assert_not_equals "$RC" 0 "a switcher that $behaviour"
     fi
   done
 }
+
+test_a_path_into_a_home_directory_is_an_error() {
+  local line
+  local -a check=(test integration-tests "validate configurations")
+  new_runner
+  fake zsh
+  # The patterns that censor-env looks for are not paths.
+  print -r -- 's|/Users/[^/: ]+|/Users/<USER>|g; s|/home/[^/: ]+|/home/<USER>|g' \
+    >"$WORKSPACE/src/setup/censor.sh"
+  commit
+  run_step "${check[@]}"
+  assert_equals "$RC" 0 "$OUT"
+
+  for line in 'cd /Users/someone/x' 'cd /home/someone'; do
+    print -r -- "$line" >"$WORKSPACE/src/setup/x.sh"
+    commit
+    run_step "${check[@]}"
+    assert_not_equals "$RC" 0 "$line"
+    assert_contains "$OUT" "src/setup/x.sh:1:" "the place is not shown"
+  done
+
+  rm -rf "$WORKSPACE/.git"
+  run_step "${check[@]}"
+  assert_not_equals "$RC" 0 "a git that fails"
+}
+
+# ── Versions ────────────────────────────────────────────────────────────────
+
+test_downloaded_tools_are_pinned_and_verified() {
+  local workflow job tool checksum
+  for workflow job tool in security scan gitleaks lint lua stylua lint toml taplo; do
+    for checksum in right wrong; do
+      new_runner
+      fake sudo
+      fake unzip
+      fake_download $tool
+      [[ $checksum == wrong ]] && SHA256="${(l:64::0:)}"
+      run_step $workflow $job "install $tool" \
+        ${(U)tool}_SHA256="$SHA256" ${(U)tool}_VERSION=98.7.6
+      assert_match "$(grep '^curl' "$CALLS")" 'https://[^ ]*/releases/download/v?98\.7\.6/' "$tool"
+      if [[ $checksum == right ]]; then
+        assert_equals "$RC" 0 "$tool: $OUT"
+        assert_match "$(<"$CALLS")" 'sudo [^'$'\n'']*/usr/local/bin' "$tool"
+      else
+        assert_not_equals "$RC" 0 "$tool: a wrong checksum"
+        assert_not_contains "$(<"$CALLS")" "/usr/local/bin" "$tool"
+      fi
+    done
+  done
+}
+
+# A new release of a linter must not be able to turn a commit red that was green before.
+test_no_workflow_installs_the_latest_release_of_a_tool() {
+  local scripts="$(scripts_of_all_steps)"
+  assert_not_empty "$scripts" || return
+  assert_empty "$(grep -E 'releases/latest|npm install -g +[^@]*$' <<<"$scripts")"
+  assert_empty "$(grep -E 'pip install .*(ruff|mypy|yapf|black)' <<<"$scripts" | grep -v '==')"
+}
+
+# ── Checks ──────────────────────────────────────────────────────────────────
+
+# Print every line of the scripts of all steps but comments, after "workflow/job/step: ".
+scripts_of_all_steps() {
+  local file
+  for file in "$GITHUB_DIR"/workflows/*.yml(:t:r); do
+    jq -r --arg file "$file" '.jobs | to_entries[] | .key as $job | .value.steps[]
+      | select(.run) | .name as $name | .run | split("\n")[] | select(test("^ *#") | not)
+      | "\($file)/\($job)/\($name): \(.)"' \
+      "$(github_json "workflows/$file.yml")"
+  done
+}
+
+test_no_check_hides_its_failure() {
+  local scripts="$(scripts_of_all_steps)"
+  assert_not_empty "$scripts" || return
+  assert_empty "$(grep -iE '^[^:]*(check|validate|lint|scan|detect|verify|test)[^:/]*: ' \
+    <<<"$scripts" | grep -E '\|\| *(echo|true|:)|: +exit 0')"
+}
+
+# ── Security ────────────────────────────────────────────────────────────────
+
+test_secret_scan_reads_the_whole_history() {
+  local depth remote="$BOX/temp/remote" token="gh""p_k7Qz9RtVx2LmP4wYb8NcJ5hG3dFs6CaEr1Vo"
+  whence -p gitleaks >/dev/null || { skip "gitleaks is not installed"; return; }
+  depth="$(uses_of security scan actions/checkout | jq -r '.["fetch-depth"] // 1')"
+
+  # A secret that a later commit deletes
+  new_runner
+  cp "$DOTFILES_DIR/.gitleaks.toml" "$WORKSPACE/"
+  commit
+  print -r -- "token = \"$token\"" >"$WORKSPACE/leaked.sh"
+  commit
+  rm "$WORKSPACE/leaked.sh"
+  commit
+  mv "$WORKSPACE" "$remote"
+
+  # What actions/checkout does. Its fetch-depth 0 stands for the whole history.
+  clone() {
+    rm -rf "$WORKSPACE"
+    git clone -q ${1:#0*} "file://$remote" "$WORKSPACE"
+    git -C "$WORKSPACE" remote set-url origin https://github.com/user/repo
+    real gitleaks
+  }
+  [[ "$depth" == 0 ]] && clone || clone --depth="$depth"
+  run_step security scan "secret detection"
+  assert_not_equals "$RC" 0 "$OUT"
+  assert_contains "$OUT" "leaked.sh"
+  assert_not_contains "$OUT" "$token" "the log of a public repository"
+
+  # Without the commit that added it, there is nothing to find.
+  clone --depth=1
+  run_step security scan "secret detection"
+  assert_not_equals "$RC" 0 "a shallow clone: $OUT"
+
+  # gitleaks itself ends with 0 when git fails.
+  new_runner
+  cp "$DOTFILES_DIR/.gitleaks.toml" "$WORKSPACE/"
+  commit
+  git -C "$WORKSPACE" remote add origin https://github.com/user/repo
+  real gitleaks
+  run_step security scan "secret detection"
+  assert_equals "$RC" 0 "a clean repository: $OUT"
+  fake git 'case "$*" in *log*) echo "fatal: broken" >&2; exit 128 ;; esac
+exec "'"$BOX"'/tools/git" "$@"'
+  run_step security scan "secret detection"
+  assert_not_equals "$RC" 0 "a git that fails: $OUT"
+}
+
+test_security_workflow_can_only_read() {
+  assert_equals "$(jq -r '.permissions[]' "$(github_json workflows/security.yml)")" read
+}
+
+# ── License ─────────────────────────────────────────────────────────────────
 
 test_license_year_is_extended() {
   local before after

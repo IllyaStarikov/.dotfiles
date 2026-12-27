@@ -10,13 +10,25 @@ on:
 permissions:
   contents: read
 
+# The versions that are installed locally, so that a file that is clean there is clean here.
+# Nothing updates these: see "Tool versions" in README.md.
+env:
+  # keep-sorted start
+  MARKDOWNLINT_CLI_VERSION: 0.50.1
+  RUFF_VERSION: 0.15.13
+  STYLUA_SHA256: 0614b17b21f02f8ac6f39723c5a2f1920c3421ecefa4e5a79e0e7a871d821849
+  STYLUA_VERSION: 2.7.0
+  TAPLO_SHA256: 8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
+  TAPLO_VERSION: 0.10.0
+  # keep-sorted end
+
 concurrency:
   group: lint-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  zsh:
-    name: zsh syntax
+  shell:
+    name: shell syntax
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -29,34 +41,8 @@ jobs:
       - name: install zsh
         run: sudo apt-get update -qq && sudo apt-get install -y zsh
 
-      - name: validate zsh syntax
-        run: |
-          echo "::group::Checking Zsh syntax"
-          errors=0
-
-          # Check .zsh files
-          while IFS= read -r -d '' file; do
-            if ! zsh -n "$file" 2>/dev/null; then
-              echo "❌ Syntax error: $file"
-              errors=$((errors + 1))
-            fi
-          done < <(find src test -name "*.zsh" -type f -print0 2>/dev/null)
-
-          # Check scripts with zsh shebang
-          while IFS= read -r file; do
-            if ! zsh -n "$file" 2>/dev/null; then
-              echo "❌ Syntax error: $file"
-              errors=$((errors + 1))
-            fi
-          done < <(grep -rl '^#!/usr/bin/env zsh' src/scripts 2>/dev/null || true)
-
-          echo "::endgroup::"
-
-          if [[ $errors -gt 0 ]]; then
-            echo "❌ Found $errors Zsh syntax errors"
-            exit 1
-          fi
-          echo "✅ All Zsh files pass syntax validation"
+      - name: check shell syntax
+        run: zsh test/lib/check_shell_syntax.zsh
 
   lua:
     name: lua files
@@ -94,20 +80,16 @@ jobs:
           fi
           echo "✅ All Lua files pass syntax validation"
 
-      - name: cache stylua
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/bin/stylua
-          key: ${{ runner.os }}-stylua-v0.19.1
+      - name: install stylua
+        run: |
+          archive="$RUNNER_TEMP/stylua.zip"
+          release="https://github.com/JohnnyMorganz/StyLua/releases/download/v$STYLUA_VERSION"
+          curl -fsSL --retry 3 -o "$archive" "$release/stylua-linux-x86_64.zip"
+          echo "$STYLUA_SHA256  $archive" | sha256sum --check
+          sudo unzip -qo "$archive" stylua -d /usr/local/bin
 
       - name: check lua formatting
         run: |
-          # Install stylua if not cached
-          if ! command -v stylua &> /dev/null; then
-            wget -qO stylua.zip https://github.com/JohnnyMorganz/StyLua/releases/download/v0.19.1/stylua-linux-x86_64.zip
-            unzip -q stylua.zip && chmod +x stylua && sudo mv stylua /usr/local/bin/
-          fi
-
           echo "::group::Checking Lua formatting"
           stylua --check src/neovim src/wezterm --config-path src/language/stylua.toml
           echo "::endgroup::"
@@ -130,32 +112,25 @@ jobs:
           python-version: '3.12'
 
       - name: install ruff
-        run: pip install ruff
+        run: pip install "ruff==$RUFF_VERSION"
 
+      # The two steps name all Python files but doc/assets/sample.py and test/fixtures/sample.py,
+      # which are broken on purpose. src/scripts/wifi-debug has no extension.
       - name: lint python
         run: |
           echo "::group::Checking Python linting"
-          ruff check src/cortex --config src/language/ruff.toml
+          ruff check --config src/language/ruff.toml src/cortex \
+            src/scripts/wifi-debug test/unit/scripts/wifi_debug_checks.py
           echo "::endgroup::"
           echo "✅ All Python files pass linting"
 
       - name: check python formatting
         run: |
           echo "::group::Checking Python formatting"
-          ruff format --check src/cortex --config src/language/ruff.toml
+          ruff format --check --config src/language/ruff.toml src/cortex \
+            src/scripts/wifi-debug test/unit/scripts/wifi_debug_checks.py
           echo "::endgroup::"
           echo "✅ All Python files are properly formatted"
-
-      - name: type check python
-        run: |
-          pip install mypy types-pyyaml types-requests
-          echo "::group::Type checking Python"
-          mypy src/cortex --ignore-missing-imports --no-error-summary || {
-            echo "⚠️ Type checking warnings (non-blocking)"
-            exit 0
-          }
-          echo "::endgroup::"
-          echo "✅ Python type checking complete"
 
       # The cortex command is a zsh script. Its tests are skipped where there is no zsh.
       - name: install zsh
@@ -182,41 +157,17 @@ jobs:
         with:
           submodules: true
 
-      - name: cache taplo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/bin/taplo
-          key: ${{ runner.os }}-taplo-v0.8.1
-
-      - name: validate toml
+      - name: install taplo
         run: |
-          # Install taplo if not cached (using latest binary release format)
-          if ! command -v taplo &> /dev/null; then
-            echo "Installing taplo..."
-            curl -fsSL https://github.com/tamasfe/taplo/releases/latest/download/taplo-linux-x86_64.gz \
-              | gzip -d - | sudo install -m 755 /dev/stdin /usr/local/bin/taplo || {
-              echo "⚠️ Failed to download taplo, skipping TOML validation"
-              exit 0
-            }
-          fi
+          archive="$RUNNER_TEMP/taplo.gz"
+          release="https://github.com/tamasfe/taplo/releases/download/$TAPLO_VERSION"
+          curl -fsSL --retry 3 -o "$archive" "$release/taplo-linux-x86_64.gz"
+          echo "$TAPLO_SHA256  $archive" | sha256sum --check
+          gzip -dc "$archive" >"$RUNNER_TEMP/taplo"
+          sudo install -m 755 "$RUNNER_TEMP/taplo" /usr/local/bin/
 
-          echo "::group::Checking TOML files"
-          errors=0
-          while IFS= read -r file; do
-            echo "Validating: $file"
-            if ! taplo format --check "$file" 2>/dev/null; then
-              errors=$((errors + 1))
-            fi
-          done < <(find . -name "*.toml" -type f -not -path "./.git/*" -not -path "./styleguide/*" -not -path "./.dotfiles.private/*")
-          echo "::endgroup::"
-
-          if [[ $errors -gt 0 ]]; then
-            echo "⚠️ Found $errors TOML formatting issues (run 'taplo format' locally)"
-            # Non-blocking for now since taplo may have false positives
-            exit 0
-          else
-            echo "✅ All TOML files are valid"
-          fi
+      - name: check toml syntax and formatting
+        run: git ls-files -z '*.toml' | xargs -0 taplo format --check
 
   markdown:
     name: markdown
@@ -229,13 +180,14 @@ jobs:
         with:
           submodules: true
 
+      - name: install markdownlint
+        run: npm install -g "markdownlint-cli@$MARKDOWNLINT_CLI_VERSION" --silent
+
+      # test/fixtures/sample.md breaks the rules on purpose.
       - name: lint markdown
         run: |
-          npm install -g markdownlint-cli --silent
-
-          echo "::group::Checking markdown files"
-          markdownlint --config src/language/markdownlint.json '**/*.md' --ignore node_modules --ignore .github --ignore styleguide --ignore .dotfiles.private
-          echo "::endgroup::"
+          git ls-files -z '*.md' ':!test/fixtures' \
+            | xargs -0 markdownlint --config src/language/markdownlint.json
 
   yaml:
     name: yaml files
@@ -315,67 +267,37 @@ jobs:
 
       - name: check code quality
         run: |
-          echo "::group::Checking for code quality issues"
-          errors=0
+          failed=0
+          # Print the lines that match, and fail unless there are none.
+          # Usage: reject <problem> <arguments of git grep>
+          reject() {
+            local problem="$1" status=0
+            shift
+            git grep -nI "$@" || status=$?
+            # git grep ends with 1 when nothing matches, and with more when it could not look.
+            if [[ $status -ne 1 ]]; then
+              echo "::error::$problem"
+              failed=1
+            fi
+          }
 
-          # Check for trailing whitespace
-          echo "Checking for trailing whitespace..."
-          if grep -r '[[:space:]]$' src/ test/ --include="*.sh" --include="*.lua" --include="*.py" --include="*.zsh" 2>/dev/null; then
-            echo "⚠️ Trailing whitespace found"
-            errors=$((errors + 1))
-          fi
+          reject "Trailing whitespace" -E '[[:space:]]$' -- '*.sh' '*.zsh' '*.lua' '*.py'
+          reject "Tabs in a file that is indented with spaces" -F $'\t' -- \
+            '*.lua' '*.yml' '*.yaml' '*.json'
+          reject "Windows line endings" -F $'\r'
 
-          # Check for tabs in space-only files
-          echo "Checking for tabs in space-only files..."
-          if grep -r $'\t' src/ --include="*.lua" --include="*.yml" --include="*.yaml" --include="*.json" 2>/dev/null; then
-            echo "⚠️ Tabs found in space-only files"
-            errors=$((errors + 1))
-          fi
-
-          # Check for CRLF line endings
-          echo "Checking for Windows line endings..."
-          if find src/ test/ -type f -exec file {} \; 2>/dev/null | grep -q CRLF; then
-            echo "⚠️ Windows line endings found"
-            errors=$((errors + 1))
-          fi
-
-          # Check for large files
-          echo "Checking for large files..."
-          find . -type f -size +1M -not -path "./.git/*" -exec ls -lh {} \; | awk '{print "⚠️ Large file:", $9, "(" $5 ")"}'
-
-          echo "::endgroup::"
-
-          if [[ $errors -gt 0 ]]; then
-            echo "⚠️ Found $errors code quality issues (non-blocking)"
-          else
-            echo "✅ No code quality issues found"
-          fi
+          exit "$failed"
 
   lint-status:
     name: lint status
     if: always()
-    needs: [zsh, lua, python, toml, markdown, yaml, json, code-quality]
+    needs: [shell, lua, python, toml, markdown, yaml, json, code-quality]
     runs-on: ubuntu-latest
 
     steps:
       - name: check lint results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "Zsh: ${{ needs.zsh.result }}"
-          echo "Lua: ${{ needs.lua.result }}"
-          echo "Python: ${{ needs.python.result }}"
-          echo "TOML: ${{ needs.toml.result }}"
-          echo "Markdown: ${{ needs.markdown.result }}"
-          echo "YAML: ${{ needs.yaml.result }}"
-          echo "JSON: ${{ needs.json.result }}"
-          echo "Code Quality: ${{ needs.code-quality.result }}"
-
-          # Check for blocking failures
-          if [[ "${{ needs.zsh.result }}" == "failure" ]] || \
-             [[ "${{ needs.lua.result }}" == "failure" ]] || \
-             [[ "${{ needs.python.result }}" == "failure" ]] || \
-             [[ "${{ needs.json.result }}" == "failure" ]]; then
-            echo "❌ Blocking lint checks failed"
-            exit 1
-          fi
-
-          echo "✅ All blocking lint checks passed"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null

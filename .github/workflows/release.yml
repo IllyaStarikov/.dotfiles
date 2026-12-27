@@ -24,7 +24,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          submodules: true
 
       - name: determine version
         id: version
@@ -73,86 +72,17 @@ jobs:
 
           cat CHANGELOG.md
 
+      # The whole repository but the styleguide submodule, and an installer in its root
       - name: create release assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # VERSION must be assigned BEFORE any use — with it unset, mkdir
-          # created "release/dotfiles-" and cp then flattened src/ into the
-          # archive root, shipping a tarball whose installer can't run.
-          VERSION="${{ steps.version.outputs.version }}"
-          mkdir -p release/dotfiles-${VERSION}
-
-          # Copy essential files
-          cp -r src release/dotfiles-${VERSION}/
-          cp -r template release/dotfiles-${VERSION}/
-          cp -r test release/dotfiles-${VERSION}/
-          cp README.md CLAUDE.md release/dotfiles-${VERSION}/
-          cp .gitleaks.toml release/dotfiles-${VERSION}/ 2>/dev/null || true
-
-          # Create install script
-          cat > release/dotfiles-${VERSION}/install.sh << 'EOF'
-          #!/bin/bash
-          set -euo pipefail
-
-          echo "🚀 Dotfiles Installer"
-          echo "===================="
-
-          # Detect OS
-          case "$(uname -s)" in
-              Darwin*) OS="macos" ;;
-              Linux*)  OS="linux" ;;
-              *)       echo "❌ Unsupported OS"; exit 1 ;;
-          esac
-
-          # Install location
-          DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
-          echo "📁 Installing to: $DOTFILES_DIR"
-
-          # Backup existing
-          if [[ -d "$DOTFILES_DIR" ]]; then
-              echo "📦 Backing up existing dotfiles..."
-              mv "$DOTFILES_DIR" "$DOTFILES_DIR.backup.$(date +%Y%m%d_%H%M%S)"
-          fi
-
-          # Copy files
-          echo "📋 Copying files..."
-          mkdir -p "$DOTFILES_DIR"
-          cp -r * "$DOTFILES_DIR/" 2>/dev/null || true
-
-          # Set permissions
-          echo "🔧 Setting permissions..."
-          find "$DOTFILES_DIR/src/scripts" -type f -exec chmod +x {} \;
-          chmod +x "$DOTFILES_DIR/src/setup/"*.sh 2>/dev/null || true
-          chmod +x "$DOTFILES_DIR/src/theme/"*.sh 2>/dev/null || true
-
-          # Run setup (requires zsh for symlinks.sh)
-          echo "🔗 Creating symlinks..."
-          if ! command -v zsh &>/dev/null; then
-              echo "⚠️  zsh not found. Please install zsh first, then run:"
-              echo "   zsh $DOTFILES_DIR/src/setup/symlinks.sh"
-          elif [[ -f "$DOTFILES_DIR/src/setup/symlinks.sh" ]]; then
-              zsh "$DOTFILES_DIR/src/setup/symlinks.sh"
-          fi
-
-          echo "✅ Installation complete!"
-          echo ""
-          echo "Next steps:"
-          echo "  1. Restart your terminal"
-          echo "  2. Run 'nvim' to install plugins"
-          echo "  3. Run 'theme' to set your theme"
-          EOF
-          chmod +x release/dotfiles-${VERSION}/install.sh
-
-          # Smoke-check the archive layout before packaging: the bundled
-          # installer depends on src/scripts existing inside the versioned dir.
-          test -d "release/dotfiles-${VERSION}/src/scripts"
-
-          # Create archives
-          cd release
-          tar -czf dotfiles-${VERSION}.tar.gz dotfiles-${VERSION}
-          zip -qr dotfiles-${VERSION}.zip dotfiles-${VERSION}
-
-          echo "📦 Release assets created:"
-          ls -lh dotfiles-${VERSION}.*
+          mkdir release
+          for format in tar.gz zip; do
+            git archive --format="$format" --output="release/dotfiles-$VERSION.$format" \
+              --prefix="dotfiles-$VERSION/" --add-file=.github/release/install.sh HEAD
+          done
+          ls -lh release
 
       - name: create github release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6

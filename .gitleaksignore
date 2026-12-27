@@ -1,0 +1,19 @@
+# Findings of `gitleaks git` in old commits that are no secrets, by fingerprint. The rest of the
+# history is scanned by .github/workflows/security.yml. A false finding in a new commit needs no
+# line here: mark it with a `gitleaks:allow` comment before the commit.
+
+# The alphabet and the digits, to test that censor-env hides a long value
+c5c252f04422bcc44ca0ee17e9036994112a2940:test/unit/scripts/censor_env_test.zsh:generic-api-key:105
+
+# A made-up token, to test that bugreport hides it
+53a2b14e92488e60c1e69d94300fadafce5079bf:test/unit/scripts/bugreport_test.sh:generic-api-key:34
+97e92add0c931d1010c37454f5f22d3b6b01a18f:test/unit/scripts/bugreport_test.zsh:generic-api-key:34
+
+# A made-up key in a file that is there to trigger gitleaks
+2068407884389f562357d8bfc9f8c27b0c36c57b:test/examples/test_workflow_integration.zsh:generic-api-key:39
+
+# The header lines of private keys, which this script searched for
+657e33f151997cabcb47fac427adc56933c60795:test/security/vulnerability_scan.zsh:private-key:47
+67b5067331cd9b09a2b37c9f9ab06abcfe5b2f0c:test/security/vulnerability_scan.zsh:private-key:47
+97e92add0c931d1010c37454f5f22d3b6b01a18f:test/security/vulnerability_scan.zsh:private-key:47
+e1c72bee7e43e98542dafbe74acd0afc9efb7122:test/security/vulnerability_scan.zsh:private-key:47

@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   scan:
@@ -22,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
+          fetch-depth: 0 # A secret that a later commit deletes is published all the same.
 
       - name: install gitleaks
         env:
@@ -32,98 +31,25 @@ jobs:
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
           release="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION"
-          curl -fsSL --retry 3 -o "$archive" "$release/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "$release/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "$GITLEAKS_SHA256  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           sudo mv "$RUNNER_TEMP/gitleaks" /usr/local/bin/
 
+      # .gitleaksignore lists the findings that are none. The log is public, hence --redact.
       - name: secret detection
+        shell: bash # with pipefail
         run: |
-          echo "::group::Run gitleaks"
-          if [[ -f ".gitleaks.toml" ]]; then
-            echo "Using custom gitleaks configuration"
-            gitleaks detect --source . --config .gitleaks.toml --verbose --exit-code 1 || {
-              echo "⚠️ Potential secrets detected. Please review."
-              exit 1
-            }
-          else
-            echo "Using default gitleaks configuration"
-            gitleaks detect --source . --verbose --exit-code 1 || {
-              echo "⚠️ Potential secrets detected. Please review."
-              exit 1
-            }
+          # gitleaks calls a history clean that it could read only in part, or not at all.
+          if [[ "$(git rev-parse --is-shallow-repository)" != false ]]; then
+            echo "::error::The history is incomplete"
+            exit 1
           fi
-          echo "::endgroup::"
-
-      - name: dependency scan
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        continue-on-error: true
-        with:
-          path: '.'
-          fail-build: false
-          severity-cutoff: high
-
-      - name: sast scan
-        run: |
-          echo "::group::Static Analysis"
-          # Check for common security issues in scripts
-
-          # Check for unsafe bash practices
-          echo "Checking for unsafe bash practices..."
-          # NOTE: literal-pipe patterns need ERE with an escaped `|` — in BRE,
-          # `\|` is alternation, which made the old pattern match every line
-          # containing the word "bash" (including shebangs).
-          ! grep -r 'eval.*\$' src/ --include="*.sh" || echo "⚠️ Unsafe eval usage found"
-          ! grep -rE 'curl[^|]*\|\s*(ba)?sh' src/ --include="*.sh" || echo "⚠️ Curl pipe to bash found"
-          ! grep -rE 'wget[^|]*\|\s*(ba|z)?sh' src/ --include="*.sh" || echo "⚠️ Wget pipe to shell found"
-
-          # Check for hardcoded credentials patterns
-          echo "Checking for hardcoded credentials..."
-          ! grep -rE '(password|passwd|pwd|secret|api_key|apikey|token).*=.*["\x27][^"\x27]+["\x27]' src/ \
-            --include="*.sh" --include="*.lua" --include="*.py" | \
-            grep -v -E '(example|sample|test|placeholder|your_|<.*>|\$\{.*\})' || \
-            echo "⚠️ Potential hardcoded credentials found"
-
-          # Check for unsafe file permissions
-          echo "Checking file permissions..."
-          find src/ -type f -name "*.sh" -exec ls -l {} \; | grep -E '^-rwxrwxrwx' && \
-            echo "⚠️ World-writable scripts found" || echo "✅ No world-writable scripts"
-
-          echo "::endgroup::"
-
-      - name: license scan
-        run: |
-          echo "::group::License Compliance"
-          # Basic license check
-          if [[ -f "LICENSE" ]]; then
-            echo "✅ LICENSE file exists"
-            head -n 1 LICENSE
-          else
-            echo "⚠️ No LICENSE file found"
+          log="$RUNNER_TEMP/gitleaks.log"
+          gitleaks git . --config .gitleaks.toml --redact --no-banner --no-color --verbose 2>&1 \
+            | tee "$log"
+          if grep -E ' ERR |[^0-9]0 commits scanned' "$log"; then
+            echo "::error::gitleaks could not read the history"
+            exit 1
           fi
-
-          # Check for license headers in key files
-          for file in src/setup/*.sh src/scripts/*; do
-            if [[ -f "$file" ]]; then
-              if head -n 10 "$file" | grep -qi "license\|copyright"; then
-                echo "✅ License header found in $(basename $file)"
-              else
-                echo "ℹ️ No license header in $(basename $file)"
-              fi
-            fi
-          done
-          echo "::endgroup::"
-
-      - name: security report
-        if: always()
-        run: |
-          echo "## 🔒 Security Scan Summary"
-          echo ""
-          echo "| Check | Status |"
-          echo "|-------|--------|"
-          echo "| Secret Detection | ✅ Completed |"
-          echo "| Dependency Scan | ✅ Completed |"
-          echo "| SAST Scan | ✅ Completed |"
-          echo "| License Check | ✅ Completed |"
-          echo ""
-          echo "Review any warnings above for potential security issues."

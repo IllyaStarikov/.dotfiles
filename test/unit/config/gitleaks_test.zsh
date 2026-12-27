@@ -1,9 +1,9 @@
 #!/usr/bin/env zsh
-# Unit tests for .gitleaks.toml
+# Unit tests for .gitleaks.toml and .gitleaksignore
 #
 # Scans generated keys with the repo's configuration, in the kinds of file where a real one
-# could end up, and then the committed tree. The keys are put together at run time, so that no
-# scanner finds one in this file.
+# could end up, and then the committed tree and the old commits in .gitleaksignore. The keys are
+# put together at run time, so that no scanner finds one in this file.
 
 source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
 
@@ -77,6 +77,26 @@ test_committed_tree_has_no_finding() {
 
   scan "$tree" || { fail "The scan did not run: $OUTPUT"; return; }
   assert_empty "$FOUND" "Findings in the commit. Mark a false one with gitleaks:allow"
+}
+
+# An entry hides one line of one commit. Without a finding it is a typing error, or left over.
+test_every_ignored_finding_exists() {
+  local commit report="$TEST_TMP_DIR/ignored.json"
+  local -a listed
+  local -aU commits
+  listed=("${(@f)$(grep -v -e '^#' -e '^$' "$DOTFILES_DIR/.gitleaksignore")}")
+  commits=("${(@)listed%%:*}")
+  for commit in "${commits[@]}"; do
+    git -C "$DOTFILES_DIR" cat-file -e "$commit^{commit}" 2>/dev/null \
+      || { skip "the history is not here"; return; }
+  done
+
+  # gitleaks reads the ignore file of the scanned directory too, whatever the option says. All
+  # directories of the checkout have the same history.
+  gitleaks git "$DOTFILES_DIR/src" --gitleaks-ignore-path "$TEST_TMP_DIR" --config "$CONFIG" \
+    --log-opts="--no-walk $commits" --log-level error --no-banner --redact --exit-code 0 \
+    --report-format json --report-path "$report" || { fail "The scan did not run"; return; }
+  assert_equals "$(jq -r '.[].Fingerprint' "$report" | sort)" "${(F)${(@o)listed}}"
 }
 
 run_test_functions
