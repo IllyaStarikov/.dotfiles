@@ -228,6 +228,38 @@ expect_fact "SnipRun starts no process until code is run" sniprun_jobs 0
 expect_fact "Telescope brings its symbol sources along" symbols_loaded true
 expect_fact "The emoji source is found" emoji_source 1
 
+probe personal <<'LUA'
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
+require("lazy").load({ plugins = { "sniprun" } })
+local ranges = {}
+vim.api.nvim_create_user_command("SnipRun", function(command)
+  ranges[#ranges + 1] = command.line1 .. "-" .. command.line2
+end, { range = true })
+
+open("run.lua", { "local a = 1", "local b = 2", "local c = 3" })
+press("jVj<Space>cr")
+out("selection", table.concat(ranges, " "))
+
+-- Select mode is where a snippet waits for the text of a placeholder, which may start with a
+-- space.
+open("placeholder.lua", { "placeholder" })
+press("viw<C-g><Space>creates")
+out("typed_over", text())
+out("runs", #ranges)
+local taken = {}
+for _, map in ipairs(vim.api.nvim_get_keymap("s")) do
+  if vim.startswith(map.lhs, " ") then
+    taken[#taken + 1] = map.lhs
+  end
+end
+out("select_mode_maps", table.concat(taken, ","))
+LUA
+
+expect_fact "<leader>cr runs the selected lines" selection 2-3
+expect_fact "Text with a leading space replaces a placeholder" typed_over " creates"
+expect_fact "Typing it runs no code" runs 1
+expect_fact "No leader key takes typed text in Select mode" select_mode_maps ""
+
 # For these plugins the stubs and the commands the plugin defines must agree in both directions.
 probe personal <<'LUA'
 local function commands()
@@ -601,6 +633,19 @@ end
 table.sort(wrong)
 out("wrong_debug_keys", table.concat(wrong, "; "))
 
+-- What the prompts return when they are cancelled
+vim.fn.input = function()
+  return ""
+end
+vim.ui.input = function(_, on_confirm)
+  on_confirm(nil)
+end
+calls = {}
+for _, keys in ipairs({ "<Space>dB", "<Space>dlp", "<Space>dE" }) do
+  press(keys)
+end
+out("calls_after_cancel", table.concat(calls, " "))
+
 -- The statusline shows the session once there is one.
 dap.session = function()
   return { config = { name = "Launch acme" } }
@@ -617,6 +662,7 @@ expect_fact "<leader>db sets a breakpoint" breakpoints 1
 expect_fact "<leader>db still works once the debugger is loaded" \
   text_after_second_toggle "hello world foo"
 expect_fact "Every debug key calls its function" wrong_debug_keys ""
+expect_fact "A debug key does nothing when its prompt is cancelled" calls_after_cancel ""
 expect_fact "The statusline names a running debug session" session_in_statusline true
 
 # A debug adapter that accepts every request and starts no program.
@@ -1298,7 +1344,10 @@ local function plugin_file(name, path)
 end
 local which_key = plugin_file("which-key.nvim", "which-key/config.lua")
 which_key.setup({})
+local aerial = plugin_file("aerial.nvim", "aerial/config.lua")
+aerial.setup({})
 local defaults = {
+  ["aerial.nvim"] = aerial,
   ["which-key.nvim"] = which_key.options,
   ["sniprun"] = plugin_file("sniprun", "sniprun.lua").config_values,
   ["typr"] = plugin_file("typr", "typr/state.lua").config,
@@ -1310,7 +1359,12 @@ local function compare(path, options, known, nested)
     if type(key) == "string" then
       if known[key] == nil then
         unknown[#unknown + 1] = path .. "." .. key
-      elseif not nested and type(value) == "table" and next(known[key]) then
+      elseif
+        not nested
+        and type(value) == "table"
+        and type(known[key]) == "table"
+        and next(known[key])
+      then
         compare(path .. "." .. key, value, known[key], true)
       end
     end
@@ -1490,6 +1544,17 @@ for _, name in ipairs({ "first/Makefile", "second/Makefile" }) do
 end
 local lua = open("b.lua", { "local a = 1" })
 out("lua_treesitter", vim.treesitter.highlighter.active[lua] ~= nil)
+
+-- One buffer before and after its file grows. The file has a hole, so that it takes no space.
+-- Not a Lua buffer: Neovim itself starts treesitter there.
+local python = open("large.py", { "a = 1" })
+out("small_treesitter", vim.treesitter.highlighter.active[python] ~= nil)
+vim.treesitter.stop(python)
+local file = assert(vim.uv.fs_open(vim.api.nvim_buf_get_name(python), "r+", 0))
+assert(vim.uv.fs_ftruncate(file, 11 * 1024 * 1024))
+vim.uv.fs_close(file)
+vim.bo[python].filetype = "python"
+out("large_treesitter", vim.treesitter.highlighter.active[python] ~= nil)
 LUA
 
 for order in first second; do
@@ -1499,6 +1564,8 @@ for order in first second; do
   expect_fact "The $order such file keeps its regex highlighting" ${order}_syntax make
 done
 expect_fact "Treesitter highlights a language with a highlights query" lua_treesitter true
+expect_fact "Treesitter highlights a small Python file" small_treesitter true
+expect_fact "Treesitter leaves a file of more than 10 MB alone" large_treesitter false
 
 # VimTeX finds math and conceals macros with its own syntax rules. The first file and later ones
 # take different paths here too.

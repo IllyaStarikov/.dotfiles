@@ -5,8 +5,7 @@
 
 -- Bootstrap lazy.nvim
 local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
----@diagnostic disable-next-line: undefined-field
-if not (vim.uv or vim.loop).fs_stat(lazypath) then
+if not vim.uv.fs_stat(lazypath) then
   local lazyrepo = "https://github.com/folke/lazy.nvim.git"
   local out = vim.fn.system({
     "git",
@@ -960,12 +959,6 @@ require("lazy").setup({
     },
     opts = {
       backends = { "treesitter", "lsp", "markdown", "man" },
-
-      -- Markdown-specific settings
-      markdown = {
-        include_yaml_front_matter = false,
-      },
-
       layout = {
         max_width = { 40, 0.2 },
         width = nil,
@@ -1217,14 +1210,20 @@ require("lazy").setup({
       {
         "<leader>dB",
         function()
-          require("dap").set_breakpoint(vim.fn.input("Breakpoint condition: "))
+          local condition = vim.fn.input("Breakpoint condition: ")
+          if condition ~= "" then -- which is also what a cancelled prompt returns
+            require("dap").set_breakpoint(condition)
+          end
         end,
         desc = "Set Conditional Breakpoint",
       },
       {
         "<leader>dlp",
         function()
-          require("dap").set_breakpoint(nil, nil, vim.fn.input("Log point message: "))
+          local message = vim.fn.input("Log point message: ")
+          if message ~= "" then
+            require("dap").set_breakpoint(nil, nil, message)
+          end
         end,
         desc = "Set Log Point",
       },
@@ -1568,10 +1567,9 @@ require("lazy").setup({
     end,
   },
 
-  -- AI Code Companion (requires Neovim 0.12+, disabled on work machines)
+  -- AI Code Companion (disabled on work machines)
   {
     "olimorris/codecompanion.nvim",
-    enabled = vim.fn.has("nvim-0.12") == 1,
     cond = function()
       return (vim.g.work_profile or "personal") == "personal"
     end,
@@ -1681,9 +1679,8 @@ require("lazy").setup({
           local buf = args.buf
           -- Skip huge files: a full parse is slower than regex highlighting.
           local max_filesize = 10 * 1024 * 1024 -- 10 MB
-          ---@diagnostic disable-next-line: undefined-field
-          local ok, stats = pcall((vim.uv or vim.loop).fs_stat, vim.api.nvim_buf_get_name(buf))
-          if ok and stats and stats.size > max_filesize then
+          local stats = vim.uv.fs_stat(vim.api.nvim_buf_get_name(buf))
+          if stats and stats.size > max_filesize then
             return
           end
           -- Escape hatch for pathological markdown buffers (see :TSReset).
@@ -1825,7 +1822,8 @@ require("lazy").setup({
         end,
         desc = "Run file",
       },
-      { "<leader>cr", ":SnipRun<cr>", mode = "v", desc = "Run selection" },
+      -- Not mode "v": that includes Select mode, where a typed space replaces a placeholder
+      { "<leader>cr", ":SnipRun<cr>", mode = "x", desc = "Run selection" },
       { "<leader>cl", "<cmd>SnipRun<cr>", desc = "Run line" },
       { "<leader>cc", "<cmd>SnipClose<cr>", desc = "Clear output" },
       { "<leader>cR", "<cmd>SnipReset<cr>", desc = "Reset runner" },
