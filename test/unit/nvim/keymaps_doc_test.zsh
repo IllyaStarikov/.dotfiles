@@ -85,6 +85,15 @@ local function collect(maps)
   end
 end
 
+-- One spelling for a key and its mode: "n <C-S>", "x gs"
+local function name_of(mode, key)
+  key = vim.api.nvim_replace_termcodes(key:gsub("<leader>", "<Space>"), true, true, true)
+  return mode .. " " .. vim.fn.keytrans(key)
+end
+
+-- The mappings of a Markdown buffer
+local in_markdown = {}
+
 local function compare()
   vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
   for file, attached in pairs({
@@ -99,6 +108,13 @@ local function compare()
     for _, mode in ipairs({ "n", "x" }) do
       collect(vim.api.nvim_buf_get_keymap(0, mode))
       collect(vim.api.nvim_get_keymap(mode))
+    end
+    if file == "note.md" then
+      for _, mode in ipairs({ "n", "x", "i" }) do
+        for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, mode)) do
+          in_markdown[mode .. " " .. vim.fn.keytrans(map.lhsraw)] = map
+        end
+      end
     end
   end
 
@@ -116,10 +132,12 @@ local function compare()
 
   -- Documented keys. In a section titled "Name (`<leader>x`)" the keys omit <leader>.
   local documented, prefix, prefixes = {}, nil, {}
+  local markdown_table, for_markdown = {}, false
   for line in io.lines(vim.env.KEYMAP_DOCS .. "/KEYMAPS.md") do
     local title = line:match("^##+ (.*)$")
     if title then
       prefix = title:match("^.-`<leader>(%l+)`")
+      for_markdown = vim.startswith(title, "Markdown")
     end
     local group = line:match("^| `(%l)` +|")
     if group and not prefix then
@@ -134,6 +152,9 @@ local function compare()
         end
       elseif prefix and vim.startswith(key, prefix) and key ~= prefix then
         documented["<leader>" .. key] = true
+      elseif for_markdown then
+        local mode = cell:find("(visual)", 1, true) and "x" or cell:find("(i)", 1, true) and "i"
+        markdown_table[name_of(mode or "n", key)] = true
       end
     end
     for key in line:gsub("\\|", "|"):gmatch("`(<leader>[^`]+)`") do
@@ -159,6 +180,23 @@ local function compare()
       prefixes[group] = true
     end
   end
+
+  for key in vim.spairs(markdown_table) do
+    if not in_markdown[key] then
+      say("KEYMAPS.md lists", key, "for Markdown, which does not exist")
+    end
+  end
+  local styles = 0
+  for key, map in vim.spairs(in_markdown) do
+    -- The leader keys are compared above.
+    if vim.startswith(map.rhs or "", "<Plug>(markdown_") and not key:find("<Space>", 1, true) then
+      styles = styles + 1
+      if not markdown_table[key] then
+        say("KEYMAPS.md lacks", key, "for Markdown", "(" .. (map.desc or map.rhs) .. ")")
+      end
+    end
+  end
+  assert(styles > 0, "markdown.nvim mapped no key")
 
   -- A buffer-local gr that does not wait hides Neovim's own keys that start with it.
   local reference = io.open(vim.env.KEYMAP_DOCS .. "/KEYMAPS.md"):read("*a")

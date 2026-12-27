@@ -135,6 +135,37 @@ test_no_select_mode_mapping_starts_with_a_printable_key() {
 LUA
 }
 
+test_every_mapping_has_a_description() {
+  run_lua <<'LUA'
+    -- "mode key" of each mapping -> whether it has a description
+    local function described()
+      local found = {}
+      for _, mode in ipairs({ "n", "x", "s", "o", "i", "c", "t" }) do
+        local maps = vim.api.nvim_get_keymap(mode)
+        for _, map in ipairs(vim.list_extend(maps, vim.api.nvim_buf_get_keymap(0, mode))) do
+          found[mode .. " " .. map.lhs] = (map.desc or "") ~= ""
+        end
+      end
+      return found
+    end
+    local before = described()
+    require("keymaps")
+    buffer({ "" }, "tex")
+    local nameless, added = {}, 0
+    for key, has_description in vim.spairs(described()) do
+      if before[key] == nil then
+        added = added + 1
+      end
+      -- Neovim's own mappings without one stay as they are.
+      if not has_description and before[key] ~= false then
+        table.insert(nameless, key)
+      end
+    end
+    check("the mappings were added", added > 100, true)
+    check("mappings without a description", nameless, {})
+LUA
+}
+
 test_visual_paste_replaces_the_selection_in_place() {
   run_lua <<'LUA'
     require("keymaps")

@@ -227,24 +227,28 @@ VimTeX adds its own keys, such as `]]` and `[[` for the next and previous sectio
 
 ### Markdown (`<leader>lm` and motions)
 
-| Key         | Action                        |
-| ----------- | ----------------------------- |
-| `lmp`       | Toggle rendering              |
-| `lmP`       | Toggle browser preview        |
-| `lmx`       | Toggle checkbox               |
-| `lmt`       | Insert TOC                    |
-| `lml`       | Add link                      |
-| `lmn`       | New list item below           |
-| `lmN`       | New list item above           |
-| `]]`        | Next heading                  |
-| `[[`        | Previous heading              |
-| `gsb`       | Toggle bold                   |
-| `gsi`       | Toggle italic                 |
-| `gsc`       | Toggle inline code            |
-| `gsd`       | Delete emphasis (then b/i/c/s) |
-| `gsr`       | Change emphasis (then b/i/c/s) |
-| `<C-s>` (i) | Fix last typo, stay in insert |
-| `<leader>z` | Fix last typo                 |
+| Key           | Action                                                      |
+| ------------- | ----------------------------------------------------------- |
+| `lmp`         | Toggle rendering                                            |
+| `lmP`         | Toggle browser preview                                      |
+| `lmx`         | Toggle checkbox                                             |
+| `lmt`         | Insert TOC                                                  |
+| `lml`         | Add link                                                    |
+| `lmn`         | New list item below                                         |
+| `lmN`         | New list item above                                         |
+| `]]`          | Next heading                                                |
+| `[[`          | Previous heading                                            |
+| `gs`          | Toggle a style over a motion: `gsiwb` makes a word bold     |
+| `gs` (visual) | Toggle a style on the selection: `gsc` makes it code        |
+| `gss`         | Toggle a style on the line: `gssi` makes it italic          |
+| `gsd`         | Delete a style around the cursor: `gsdb` deletes bold       |
+| `gsr`         | Change one style to another: `gsrbi` makes bold text italic |
+| `gx`          | Follow the link under the cursor                            |
+| `<C-s>` (i)   | Fix last typo, stay in insert                               |
+| `<leader>z`   | Fix last typo                                               |
+
+The style comes last: `b` bold, `i` italic, `c` code, `s` strikethrough. In Markdown, `gs` does not
+open the file under the cursor.
 
 ## Notes (`<leader>n`)
 

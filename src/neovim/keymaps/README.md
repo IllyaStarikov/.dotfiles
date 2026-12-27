@@ -32,10 +32,11 @@ Mappings also live next to the feature they need:
   loads, and a shorter mapping may then run.
 - Use mode `x` for Visual mappings. `v` also covers Select mode, where typed text has to replace a
   snippet placeholder.
-- Give it a `desc`: which-key and `:Telescope keymaps` show it.
+- Give it a `desc`: which-key and `:Telescope keymaps` show it. A test fails without one.
 - Check that the key is free with `:verbose map <key>`, and that it is not the start of a longer
   one: Neovim then waits for `timeoutlen` (500 ms).
-- Add a row to KEYMAPS.md. A test compares its leader keys with the live mappings, both ways.
+- Add a row to KEYMAPS.md. A test compares its leader keys and its Markdown table with the live
+  mappings, both ways.
 
 ## Tests
 

@@ -4,24 +4,23 @@
 --
 
 local map = vim.keymap.set
-local opts = { noremap = true, silent = true }
 
 -- Better indenting (stay in visual mode)
-map("x", "<", "<gv", opts)
-map("x", ">", ">gv", opts)
+map("x", "<", "<gv", { silent = true, desc = "Indent left and keep the selection" })
+map("x", ">", ">gv", { silent = true, desc = "Indent right and keep the selection" })
 
 -- Move lines up and down
-map("n", "<A-j>", ":m .+1<CR>==", opts)
-map("n", "<A-k>", ":m .-2<CR>==", opts)
-map("x", "<A-j>", ":m '>+1<CR>gv=gv", opts)
-map("x", "<A-k>", ":m '<-2<CR>gv=gv", opts)
+map("n", "<A-j>", ":m .+1<CR>==", { silent = true, desc = "Move line down" })
+map("n", "<A-k>", ":m .-2<CR>==", { silent = true, desc = "Move line up" })
+map("x", "<A-j>", ":m '>+1<CR>gv=gv", { silent = true, desc = "Move selection down" })
+map("x", "<A-k>", ":m '<-2<CR>gv=gv", { silent = true, desc = "Move selection up" })
 
 -- Move lines with J and K in visual mode
-map("x", "J", ":m '>+1<CR>gv=gv", opts)
-map("x", "K", ":m '<-2<CR>gv=gv", opts)
+map("x", "J", ":m '>+1<CR>gv=gv", { silent = true, desc = "Move selection down" })
+map("x", "K", ":m '<-2<CR>gv=gv", { silent = true, desc = "Move selection up" })
 
 -- Paste without yanking in visual mode
-map("x", "p", "P", opts)
+map("x", "p", "P", { silent = true, desc = "Paste without yanking" })
 
 -- Select to end of line
-map("n", "<leader><leader>", "v$h", opts)
+map("n", "<leader><leader>", "v$h", { silent = true, desc = "Select to end of line" })

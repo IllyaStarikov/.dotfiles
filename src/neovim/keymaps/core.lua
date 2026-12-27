@@ -4,7 +4,6 @@
 --
 
 local map = vim.keymap.set
-local opts = { noremap = true, silent = true }
 
 -- Visual maps use mode "x", not "v": "v" also covers Select mode, where typed text has to
 -- replace a snippet placeholder.
@@ -30,18 +29,18 @@ for _, name in ipairs({ "Q", "Qa", "Wa", "Wqa" }) do
 end
 
 -- Quick save
-map({ "n", "i" }, "<C-s>", "<Cmd>write<CR>", opts)
-map("x", "<C-s>", "<Cmd>write<CR><Esc>", opts)
+map({ "n", "i" }, "<C-s>", "<Cmd>write<CR>", { silent = true, desc = "Save file" })
+map("x", "<C-s>", "<Cmd>write<CR><Esc>", { silent = true, desc = "Save file" })
 
 -- Select all
-map("n", "<C-a>", "ggVG", opts)
+map("n", "<C-a>", "ggVG", { silent = true, desc = "Select all" })
 
 -- Clear search highlight
-map("n", "<Esc>", ":noh<CR>", opts)
+map("n", "<Esc>", ":noh<CR>", { silent = true, desc = "Clear search highlight" })
 
 -- Delete without yanking
-map("n", "<leader>d", '"_d', opts)
-map("x", "<leader>d", '"_d', opts)
+map("n", "<leader>d", '"_d', { silent = true, desc = "Delete without yanking" })
+map("x", "<leader>d", '"_d', { silent = true, desc = "Delete without yanking" })
 -- The same operator off the debug prefix: <leader>di, dt, db and others are debug keys, so
 -- motions that start with those letters need this one.
 map({ "n", "x" }, "<leader>D", '"_d', { desc = "Delete without yanking" })
@@ -66,17 +65,37 @@ map("n", "J", function()
 end, { desc = "Join lines" })
 
 -- Wrapped line navigation. Without 'wrap', g0 and g$ would stop at the edge of the window.
-map("n", "k", "v:count == 0 ? 'gk' : 'k'", { expr = true, silent = true })
-map("n", "j", "v:count == 0 ? 'gj' : 'j'", { expr = true, silent = true })
-map("n", "0", "&wrap ? 'g0' : '0'", { expr = true, silent = true })
-map("n", "$", "v:count == 0 && &wrap ? 'g$' : '$'", { expr = true, silent = true })
+map(
+  "n",
+  "k",
+  "v:count == 0 ? 'gk' : 'k'",
+  { expr = true, silent = true, desc = "Up, by screen line" }
+)
+map(
+  "n",
+  "j",
+  "v:count == 0 ? 'gj' : 'j'",
+  { expr = true, silent = true, desc = "Down, by screen line" }
+)
+map(
+  "n",
+  "0",
+  "&wrap ? 'g0' : '0'",
+  { expr = true, silent = true, desc = "Start of the screen line" }
+)
+map(
+  "n",
+  "$",
+  "v:count == 0 && &wrap ? 'g$' : '$'",
+  { expr = true, silent = true, desc = "End of the screen line" }
+)
 
 -- Quick macro playback
 map("n", "Q", "@q", { desc = "Play macro q" })
 map("x", "Q", ":norm @q<CR>", { desc = "Play macro q on selection" })
 
 -- Terminal escape
-map("t", "<Esc>", "<C-\\><C-n>", opts)
+map("t", "<Esc>", "<C-\\><C-n>", { silent = true, desc = "Leave Terminal mode" })
 
 -- Copy filename/path
 map("n", ",cs", ":let @+=expand('%')<CR>", { desc = "Copy relative path" })

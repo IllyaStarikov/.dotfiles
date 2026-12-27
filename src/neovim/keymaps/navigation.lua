@@ -4,29 +4,28 @@
 --
 
 local map = vim.keymap.set
-local opts = { noremap = true, silent = true }
 
 -- ============================================================================
 -- WINDOW NAVIGATION (Ctrl + hjkl)
 -- ============================================================================
-map("n", "<C-h>", "<C-w>h", opts)
-map("n", "<C-j>", "<C-w>j", opts)
-map("n", "<C-k>", "<C-w>k", opts)
-map("n", "<C-l>", "<C-w>l", opts)
+map("n", "<C-h>", "<C-w>h", { silent = true, desc = "Go to left window" })
+map("n", "<C-j>", "<C-w>j", { silent = true, desc = "Go to lower window" })
+map("n", "<C-k>", "<C-w>k", { silent = true, desc = "Go to upper window" })
+map("n", "<C-l>", "<C-w>l", { silent = true, desc = "Go to right window" })
 
 -- Arrow keys also work
-map("n", "<up>", "<C-w><up>", opts)
-map("n", "<down>", "<C-w><down>", opts)
-map("n", "<left>", "<C-w><left>", opts)
-map("n", "<right>", "<C-w><right>", opts)
+map("n", "<up>", "<C-w><up>", { silent = true, desc = "Go to upper window" })
+map("n", "<down>", "<C-w><down>", { silent = true, desc = "Go to lower window" })
+map("n", "<left>", "<C-w><left>", { silent = true, desc = "Go to left window" })
+map("n", "<right>", "<C-w><right>", { silent = true, desc = "Go to right window" })
 
 -- ============================================================================
 -- WINDOW RESIZING (Shift + arrows)
 -- ============================================================================
-map("n", "<S-Up>", ":resize +2<CR>", opts)
-map("n", "<S-Down>", ":resize -2<CR>", opts)
-map("n", "<S-Left>", ":vertical resize -2<CR>", opts)
-map("n", "<S-Right>", ":vertical resize +2<CR>", opts)
+map("n", "<S-Up>", ":resize +2<CR>", { silent = true, desc = "Increase window height" })
+map("n", "<S-Down>", ":resize -2<CR>", { silent = true, desc = "Decrease window height" })
+map("n", "<S-Left>", ":vertical resize -2<CR>", { silent = true, desc = "Decrease window width" })
+map("n", "<S-Right>", ":vertical resize +2<CR>", { silent = true, desc = "Increase window width" })
 
 -- ============================================================================
 -- BUFFER NAVIGATION (Shift+HL, brackets, Tab)
@@ -46,14 +45,14 @@ map("n", "]l", ":lnext<CR>", { desc = "Next Location" })
 -- ============================================================================
 -- SCROLL CENTERING
 -- ============================================================================
-map("n", "<C-d>", "<C-d>zz", opts)
-map("n", "<C-u>", "<C-u>zz", opts)
-map("n", "n", "nzzzv", opts)
-map("n", "N", "Nzzzv", opts)
-map("n", "*", "*zz", opts)
-map("n", "#", "#zz", opts)
-map("n", "g*", "g*zz", opts)
-map("n", "g#", "g#zz", opts)
+map("n", "<C-d>", "<C-d>zz", { silent = true, desc = "Scroll down and center" })
+map("n", "<C-u>", "<C-u>zz", { silent = true, desc = "Scroll up and center" })
+map("n", "n", "nzzzv", { silent = true, desc = "Next match, centered" })
+map("n", "N", "Nzzzv", { silent = true, desc = "Previous match, centered" })
+map("n", "*", "*zz", { silent = true, desc = "Search word forward" })
+map("n", "#", "#zz", { silent = true, desc = "Search word backward" })
+map("n", "g*", "g*zz", { silent = true, desc = "Search partial word forward" })
+map("n", "g#", "g#zz", { silent = true, desc = "Search partial word backward" })
 
 -- ============================================================================
 -- FILE NAVIGATION (gf enhanced with vim-fetch)
