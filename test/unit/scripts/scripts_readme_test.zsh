@@ -81,6 +81,14 @@ test_the_examples_show_what_update_can_leave_out_or_add() {
   assert_shown update ${=options}
 }
 
+# The file to check when a theme does not switch has to say something about the last switch
+test_the_advice_for_a_failed_theme_switch_names_a_useful_file() {
+  local advice="$(grep -F '**theme not switching**' "$README")" output
+  local file="${(e)${advice#*\`}%%\`*}"
+  output="$("${COMMANDS[theme]}" tokyonight_day 2>&1 </dev/null)"
+  assert_contains "$(<"$file")" tokyonight_day "'$file' does not name the theme: $output"
+}
+
 test_the_test_commands_match_test_files() {
   local line name
   local -a files names=()

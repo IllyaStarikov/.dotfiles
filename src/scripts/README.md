@@ -209,7 +209,7 @@ extract archive.tar.gz # Extract files
 
 **fixy not formatting**: Check formatter installed with `which <formatter>`
 
-**theme not switching**: Check lockfile `${XDG_CACHE_HOME:-$HOME/.cache}/theme/theme-switch.lock`
+**theme not switching**: Check the log `${XDG_CACHE_HOME:-$HOME/.cache}/theme/theme-switch.log`
 
 **update failing**: Verify network and credentials
 

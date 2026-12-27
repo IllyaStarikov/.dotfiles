@@ -33,14 +33,14 @@ test_execute_first_available_command() {
   local output
   # Use commands we know exist
   output=$("$FALLBACK" echo printf -- "test" 2>&1)
-  assert_equals "test" "$output"
+  assert_equals "$output" "test"
 }
 
 test_fall_back_to_second_command_if_first_not_found() {
   local output
   # Use a non-existent command followed by echo
   output=$("$FALLBACK" nonexistentcmd123 echo -- "fallback worked" 2>&1)
-  assert_equals "fallback worked" "$output"
+  assert_equals "$output" "fallback worked"
 }
 
 test_handle_verbose_mode() {
@@ -66,7 +66,7 @@ test_returns_the_status_of_the_command() {
 test_pass_multiple_arguments_correctly() {
   local output
   output=$("$FALLBACK" echo -- "arg1" "arg2" "arg3" 2>&1)
-  assert_equals "arg1 arg2 arg3" "$output"
+  assert_equals "$output" "arg1 arg2 arg3"
 }
 
 test_stops_when_the_library_does_not_load() {
