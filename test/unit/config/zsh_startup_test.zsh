@@ -250,6 +250,37 @@ test_nested_and_reloaded_shells_have_one_fnm_directory() {
   assert_equals "${sizes[2]}" "${sizes[1]}" "a reload changed the size of PATH or fpath"
 }
 
+# --- Prompt -----------------------------------------------------------------
+
+test_drawing_the_prompt_starts_starship_once() {
+  new_sandbox prompt
+  # Like the real one, which sets commands that run whenever the prompt is drawn.
+  cat >"$SANDBOX/init.zsh" <<'INIT'
+setopt promptsubst
+PROMPT='$(starship prompt)'
+RPROMPT='$(starship prompt --right)'
+INIT
+  make_stub "$STUBS/starship" '
+    if [[ "$1" == init ]]; then cat "$HOME/init.zsh"; else print -r -- "<$*>"; fi'
+  assert_contains "$(sandbox_zsh -ic 'print -rP -- "RESULT $PROMPT$RPROMPT"')" "RESULT <prompt>"
+  assert_equals "$(logged '^starship prompt$')" 1 "the prompt of starship is gone"
+  assert_equals "$(logged '^starship prompt --right')" 0 "a program ran for an empty right prompt"
+}
+
+test_no_theme_has_a_right_prompt() {
+  (( ${+commands[starship]} )) || { skip "starship is not installed"; return; }
+  # zshrc does not ask starship for one.
+  local -a configs=("$DOTFILES_DIR"/src/theme/*/*/starship.toml(N)) SANDBOX_ENV
+  local config
+  assert_greater_than "${#configs}" 0 || return
+  new_sandbox prompt_right
+  for config in "$DOTFILES_DIR/src/theme/templates/starship.toml" "${configs[@]}"; do
+    SANDBOX_ENV=(STARSHIP_CONFIG="$config")
+    assert_empty "$(sandbox_env "${commands[starship]}" prompt --right)" \
+      "${config#$DOTFILES_DIR/}"
+  done
+}
+
 # --- Completion -------------------------------------------------------------
 
 test_zshenv_turns_off_the_global_compinit() {
@@ -414,6 +445,20 @@ zsh_at_the_prompt() {
     print -r -- "switch() { ( $functions[write_theme] ) }"
     cat
   } | sandbox_env "$ZSH_BIN" -is 2>"$SANDBOX/stderr"
+}
+
+test_theme_is_read_from_the_directory_that_the_switcher_writes_to() {
+  new_sandbox theme_xdg
+  write_theme light New
+  mv "$SANDBOX/.config" "$SANDBOX/xdg"
+  # A leftover from the time before XDG_CONFIG_HOME was set.
+  write_theme dark Old
+
+  local probe='print -r -- "RESULT $BAT_THEME $FZF_COLOR"'
+  local -a SANDBOX_ENV=(XDG_CONFIG_HOME="$SANDBOX/xdg")
+  assert_contains "$(sandbox_zsh -ic "$probe")" "RESULT New light"
+  SANDBOX_ENV=(XDG_CONFIG_HOME=)
+  assert_contains "$(sandbox_zsh -ic "$probe")" "RESULT Old dark" "an empty value counts as unset"
 }
 
 test_open_shells_follow_a_theme_switch() {

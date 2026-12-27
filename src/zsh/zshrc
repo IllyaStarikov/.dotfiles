@@ -34,10 +34,19 @@ SAVEHIST=100000  # Default: 10000
 # DOTFILES_SKIP_ZINIT_INSTALL=1 skips the network bootstrap (tests/CI source
 # this file under a sandboxed HOME and must not clone plugins mid-test). Then
 # zinit is only used when its plugins are there: it would download them.
-if [[ ! -d "$ZINIT_HOME" && -z "${DOTFILES_SKIP_ZINIT_INSTALL:-}" ]]; then
+if [[ ! -f "$ZINIT_HOME/zinit.zsh" && -z "${DOTFILES_SKIP_ZINIT_INSTALL:-}" ]]; then
     print -P "%F{33}▓▒░ Installing zinit...%f"
     command mkdir -p "$(dirname "$ZINIT_HOME")"
-    command git clone https://github.com/zdharma-continuum/zinit.git "$ZINIT_HOME"
+    # Clone next to the final place and rename at the end: an interrupted clone must
+    # not look like zinit, and another shell may be doing the same right now.
+    if command git clone https://github.com/zdharma-continuum/zinit.git "$ZINIT_HOME.$$"; then
+        if [[ -f "$ZINIT_HOME/zinit.zsh" ]]; then
+            command rm -rf "$ZINIT_HOME.$$"
+        else
+            [[ -e "$ZINIT_HOME" ]] && command mv "$ZINIT_HOME" "$ZINIT_HOME.incomplete.$$"
+            command mv "$ZINIT_HOME.$$" "$ZINIT_HOME"
+        fi
+    fi
 fi
 _zinit_plugins="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/plugins"
 if [[ -f "${ZINIT_HOME}/zinit.zsh" ]] && [[ -z "${DOTFILES_SKIP_ZINIT_INSTALL:-}" \
@@ -161,7 +170,7 @@ zmodload -F zsh/stat b:zstat
 typeset -g _dotfiles_theme_version=""
 _dotfiles_load_theme() {
     [[ "$_dotfiles_theme_version" == local ]] && return
-    local theme_file="$HOME/.config/theme/current-theme.sh"
+    local theme_file="${XDG_CONFIG_HOME:-$HOME/.config}/theme/current-theme.sh"
     local -A file_info
     zstat -H file_info "$theme_file" 2>/dev/null || return 0
     # A switch replaces the file, so the inode tells apart two in one second.
@@ -332,6 +341,9 @@ export ZLE_RPROMPT_INDENT=0
 
 if command -v starship &>/dev/null; then
     _zsh_cache_source starship starship starship init zsh
+    # Every theme leaves the right prompt empty. Do not start a program for it each
+    # time the prompt is drawn or the vi mode changes.
+    unset RPROMPT
 fi
 
 # Vi-mode cursor shape: beam in insert mode, block in normal mode (DECSCUSR).

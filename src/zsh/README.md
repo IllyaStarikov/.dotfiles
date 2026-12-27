@@ -52,6 +52,9 @@ zinit light agkozak/zsh-z                      # Deferred
 # No OMZ plugins — curated aliases in aliases.zsh instead
 ```
 
+The first interactive shell installs Zinit. A directory that an interrupted install left
+behind is renamed to `~/.local/share/zinit/zinit.git.incomplete.*`; you can delete it.
+
 ## Common Aliases
 
 ```zsh
@@ -90,6 +93,9 @@ alias py="python3"
   the tool's real path and its arguments, so an upgrade or a changed flag refreshes it;
   otherwise it lasts 7 days. Never cache output that belongs to one shell (`fnm env`).
 - The full completion check runs once a day; other shells use `compinit -C`
+- `zshrc` unsets `RPROMPT`, because `right_format` is empty in every Starship theme and
+  asking for it would start a program at each prompt. Delete that line if you give the
+  template a right prompt.
 
 ## Lessons Learned
 

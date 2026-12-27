@@ -60,5 +60,13 @@ test_current_theme_and_local_settings_are_loaded() {
   assert_contains "$output" "RESULT marker local-gs"
 }
 
+test_sandboxed_shells_cannot_reach_the_live_tmux_server() {
+  (( ${+commands[tmux]} )) || { skip "tmux is not installed"; return; }
+  new_sandbox zshrc_tmux
+  # Only look the command up: without the guard, tmux would answer from the live server.
+  assert_contains "$(source_zshrc 'print -r -- "RESULT $commands[tmux]"')" \
+    "RESULT $DOTFILES_DIR/test/lib/guard/tmux"
+}
+
 run_test_functions
 run_tests

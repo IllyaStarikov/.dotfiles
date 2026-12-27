@@ -1,7 +1,9 @@
 #!/usr/bin/env zsh
 # Test: the completion system, its styles and the plugins that zshrc asks for.
 #
-# zsh_startup_test.zsh checks when the completion dump is refreshed.
+# zsh_startup_test.zsh checks when the completion dump is refreshed. What Tab offers
+# after `theme` and the other scripts is in theme_completion_test.zsh and
+# unit/scripts/script_completions_test.zsh.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -102,6 +104,130 @@ test_no_plugin_is_downloaded_when_that_is_turned_off() {
     "RESULT $zinit"
   assert_empty "$(<"$SANDBOX/stderr")"
   assert_empty "$(<"$SANDBOX/log")" "zinit would clone these plugins"
+}
+
+# --- The first start on a new machine ---------------------------------------
+
+# Prepare a sandbox where zshrc may install zinit, with a git that makes a local one.
+# Sets DATA, the directory of zinit. Extra zsh code runs before git clones.
+# Usage: new_zinit_sandbox <name> [code]
+new_zinit_sandbox() {
+  new_sandbox "$1"
+  DATA="$SANDBOX/.local/share/zinit"
+  make_zinit_stub "$SANDBOX/upstream"
+  # Like the real one, it does not clone into a directory that has something in it.
+  make_stub "$STUBS/git" "${2:-}"'
+    [[ "$1" == clone ]] || exit 0
+    contents=("$argv[-1]"/*(ND))
+    (( $#contents )) && exit 128
+    mkdir -p "$argv[-1]" && cp "$HOME/upstream/zinit.zsh" "$argv[-1]"'
+}
+
+# Start a shell that installs zinit when it is missing.
+start_installing_zsh() {
+  local -a SANDBOX_ENV=(DOTFILES_SKIP_ZINIT_INSTALL=)
+  sandbox_zsh -ic : >/dev/null
+}
+
+clones() {
+  grep -c '^git clone' "$SANDBOX/log"
+  return 0
+}
+
+test_first_shell_installs_zinit() {
+  new_zinit_sandbox zinit_new
+  start_installing_zsh
+  assert_file_contains "$SANDBOX/log" "^zinit light zsh-users/zsh-completions"
+  start_installing_zsh
+  assert_equals "$(clones)" 1 "the second shell installed zinit again"
+  assert_equals "$(ls -A "$DATA")" zinit.git
+}
+
+test_incomplete_zinit_is_replaced() {
+  new_zinit_sandbox zinit_incomplete
+  # What an interrupted clone leaves behind: a directory without zinit.zsh.
+  mkdir -p "$DATA/zinit.git/.git"
+  start_installing_zsh
+  assert_file_contains "$SANDBOX/log" "^zinit light zsh-users/zsh-completions"
+  assert_file_exists "$DATA/zinit.git/zinit.zsh"
+  local -a kept=("$DATA"/zinit.git.incomplete.*/.git(N))
+  assert_equals "${#kept}" 1 "the old directory was deleted"
+}
+
+test_failed_zinit_install_changes_nothing() {
+  new_zinit_sandbox zinit_offline 'exit 128;'
+  mkdir -p "$DATA/zinit.git/.git"
+  start_installing_zsh
+  assert_equals "$(clones)" 1
+  assert_empty "$(sandbox_errors)"
+  local -a entries=("$DATA"/**/*(ND))
+  entries=("${(@)entries#$DATA/}")
+  assert_equals "$entries" "zinit.git zinit.git/.git"
+}
+
+test_shells_that_start_together_install_one_zinit() {
+  # Another shell completes its installation while this one is still cloning.
+  new_zinit_sandbox zinit_race '
+    installed="$HOME/.local/share/zinit/zinit.git"
+    mkdir -p "$installed"
+    print -r -- "source \$HOME/upstream/zinit.zsh; zinit from-the-other-shell" \
+      >"$installed/zinit.zsh"'
+  start_installing_zsh
+  assert_file_contains "$SANDBOX/log" "^zinit from-the-other-shell"
+  assert_equals "$(ls -A "$DATA")" zinit.git
+}
+
+# --- Tab --------------------------------------------------------------------
+
+# Press Tab after a command line, in a shell with our zshrc on a terminal of its own.
+# Sets OFFERED to the words that zsh shows. Needs a sandbox.
+press_tab() {
+  setopt local_options extended_glob
+  local chunk output=""
+  # .zshrc.local is read last. The shell types the line, shows the choices and exits.
+  cat >"$SANDBOX/.zshrc.local" <<'LOCAL'
+stty rows 100 columns 200
+cd ~
+zle-line-init() {
+  BUFFER="$TAB_LINE" CURSOR=$#TAB_LINE
+  zle list-choices
+  BUFFER=exit
+  zle accept-line
+}
+zle -N zle-line-init
+LOCAL
+  # TMOUT ends a shell that waits for input all the same.
+  local -a SANDBOX_ENV=(TAB_LINE="$1" TMOUT=30)
+  zpty tab sandbox_env "$ZSH_BIN" -i
+  while zpty -r tab chunk; do
+    output+="$chunk"
+  done
+  zpty -d tab
+  output="${output//$'\e['[0-9;?]#[a-zA-Z]/ }"  # terminal control sequences
+  OFFERED=(${=${output//$'\r'/ }})
+}
+
+test_tab_after_wifi_debug() {
+  zmodload zsh/zpty || { skip "this zsh has no zsh/zpty module"; return; }
+  local python
+  python="$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null)" ||
+    { skip "python3 is not installed"; return; }
+  local -a OFFERED offered documented
+  new_sandbox tab_wifi_debug
+  documented=($("$python" "$DOTFILES_DIR/src/scripts/wifi-debug" --help |
+    sed -nE 's/^  (-h, )?(--[a-z-]+).*/\2/p' | sort))
+  assert_contains "$documented" "--help" || return
+
+  press_tab "wifi-debug --"
+  offered=(${(ou)${(M)OFFERED:#--[a-z]*}})
+  assert_equals "$offered" "$documented"
+  press_tab "wifi-debug --lan-only --"
+  assert_contains "$OFFERED" "--minutes"
+  assert_not_contains "$OFFERED" "--internet-speed" "the two options exclude each other"
+  press_tab "wifi-debug "
+  assert_not_equals "${OFFERED[(Ie)serve]}" 0 "serve is not offered"
+  press_tab "wifi-debug --minutes "
+  assert_contains "$OFFERED" "10 30 5 60"
 }
 
 run_test_functions

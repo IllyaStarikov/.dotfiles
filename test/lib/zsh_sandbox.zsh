@@ -14,6 +14,9 @@
 readonly ZSH_BIN="${commands[zsh]}"
 readonly BREW_BIN=/opt/homebrew/bin
 readonly SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Keeps tmux away from the live server. Left out where tmux is not installed, as in
+# test_helpers.zsh. In a login shell Homebrew comes first: do not run tmux in one.
+readonly TMUX_GUARD="${commands[tmux]:+$DOTFILES_DIR/test/lib/guard:}"
 
 # More variables for sandbox_zsh, as NAME=value.
 typeset -a SANDBOX_ENV=()
@@ -45,7 +48,7 @@ sandbox_zsh() {
 # Run a command with the environment of sandbox_zsh. Usage: sandbox_env <command>
 sandbox_env() {
   env -i HOME="$SANDBOX" TERM=xterm-256color STUB_LOG="$SANDBOX/log" \
-    PATH="${SANDBOX_PATH:-$STUBS:$BREW_BIN:/usr/local/bin:$SYSTEM_PATH}" \
+    PATH="${SANDBOX_PATH:-$STUBS:$TMUX_GUARD$BREW_BIN:/usr/local/bin:$SYSTEM_PATH}" \
     DOTFILES_SKIP_ZINIT_INSTALL=1 "${SANDBOX_ENV[@]}" "$@"
 }
 
