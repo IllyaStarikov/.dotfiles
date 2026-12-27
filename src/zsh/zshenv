@@ -6,22 +6,20 @@
 # on corporate machines. This allows Homebrew to use its default Cellar location.
 unset HOMEBREW_CELLAR
 
-# Basic PATH setup - User binaries take precedence
-export PATH=$HOME/bin:$HOME/.local/bin:$PATH
+# Add our directories to PATH, the last one first. This file also runs for every
+# zsh script, so a directory that is already in PATH stays where it is: moving it
+# would put Homebrew ahead of the pyenv and fnm directories that zshrc adds, and
+# scripts would run other tools than the prompt.
+typeset -U path PATH
+for _dir in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
+    [[ -d "$_dir" ]] && (( ! ${path[(Ie)$_dir]} )) && path=("$_dir" $path)
+done
+unset _dir
+export PATH
 
-# Add platform-specific paths
-case "$OSTYPE" in
-    darwin*)
-        # macOS paths
-        [[ -d "/usr/local/bin" ]] && export PATH="/usr/local/bin:$PATH"
-        [[ -d "/opt/homebrew/bin" ]] && export PATH="/opt/homebrew/bin:$PATH"
-        ;;
-    linux*)
-        # Linux paths
-        [[ -d "/usr/local/bin" ]] && export PATH="/usr/local/bin:$PATH"
-        ;;
-esac
-
+# Ubuntu's /etc/zsh/zshrc runs compinit unless this is set here: it runs before
+# ~/.zshrc, which starts the completion system itself.
+skip_global_compinit=1
 
 # Zinit configuration
 export ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
@@ -38,9 +36,19 @@ export RIPGREP_CONFIG_PATH="$HOME/.ripgreprc"
 # Rust configuration
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 
-# Symlink SSH agent socket to a static path for tmux persistence (only if valid)
-if [ -n "$SSH_AUTH_SOCK" ] && [ "$SSH_AUTH_SOCK" != "$HOME/.ssh/ssh_auth_sock" ] && [ -S "$SSH_AUTH_SOCK" ]; then
-    ln -sf "$SSH_AUTH_SOCK" "$HOME/.ssh/ssh_auth_sock"
+# Give the ssh agent socket a fixed path, so that shells in tmux still find the
+# agent after a new login. Terminals move the link to their agent. A script may
+# have an agent of its own, which must not outlive it here: it only replaces a
+# dead link, and otherwise keeps the agent it was given.
+_agent_link="$HOME/.ssh/ssh_auth_sock"
+if [[ -S "$SSH_AUTH_SOCK" && ! "$SSH_AUTH_SOCK" -ef "$_agent_link" ]] \
+    && [[ -o interactive || ! -S "$_agent_link" ]]; then
+    [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh" 2>/dev/null
+    # Shells that start together may race here. The checks below settle it.
+    ln -sfn "$SSH_AUTH_SOCK" "$_agent_link" 2>/dev/null
 fi
-export SSH_AUTH_SOCK="$HOME/.ssh/ssh_auth_sock"
-
+if [[ -S "$_agent_link" ]] \
+    && [[ ! -S "$SSH_AUTH_SOCK" || "$SSH_AUTH_SOCK" -ef "$_agent_link" ]]; then
+    export SSH_AUTH_SOCK="$_agent_link"
+fi
+unset _agent_link

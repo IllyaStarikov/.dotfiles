@@ -201,7 +201,7 @@ if [[ "$OSTYPE" == darwin* ]]; then
 else
   alias localip="hostname -I | awk '{print \$1}'"
 fi
-alias ips="ifconfig -a | grep -o 'inet6\? \(addr:\)\?\s\?\(\(\([0-9]\+\.\)\{3\}[0-9]\+\)\|[a-fA-F0-9:]\+\)' | awk '{ sub(/inet6? (addr:)? ?/, ""); print }'"
+alias ips="ifconfig -a | awk '/inet6? /{print \$2}'"
 # Install speedtest-cli safely: brew install speedtest-cli
 alias speedtest="speedtest-cli"
 
@@ -235,6 +235,8 @@ alias light="theme light"
 # Usage: theme-local day  OR  theme-local moon
 theme-local() {
   source <("$DOTFILES/src/theme/switch-theme.sh" --shell "$@")
+  # From zshrc. This file can also be loaded without it.
+  if (( ${+functions[_dotfiles_fzf_color]} )); then _dotfiles_fzf_color; fi
 }
 
 # Development Tools
@@ -259,9 +261,8 @@ if command -v docker &>/dev/null; then
   alias di="docker images"
   alias dlog="docker logs"
   alias dps="docker ps"
-  # Use single quotes to prevent command substitution at alias definition time
-  # Guard against the empty-arg case (`docker stop` with no IDs is an error).
-  alias dstop='ids=$(docker ps -q 2>/dev/null); [[ -n $ids ]] && docker stop $ids'
+  # xargs -r: `docker stop` without a container is an error
+  alias dstop='docker ps -q 2>/dev/null | xargs -r docker stop'
   # keep-sorted end
 
   # Function to safely run docker commands only when daemon is running
@@ -340,7 +341,7 @@ alias reload="source ~/.zshrc"
 
 # System maintenance
 alias update='$DOTFILES/src/setup/update.sh' # Update packages and plugins
-alias updateall="update && npm update -g && pip3 list --outdated --format=freeze | grep -v '^\\-e' | cut -d = -f 1 | xargs -n1 pip3 install -U"
+alias updateall='update' # The same: update.sh covers npm, and leaves pip packages alone
 alias update-dotfiles='$DOTFILES/src/setup/update.sh' # Pull latest dotfiles changes
 alias dotfiles-setup='$DOTFILES/src/setup/install.sh'           # Re-run setup
 alias dotfiles-symlinks='$DOTFILES/src/setup/symlinks.sh'     # Re-create symlinks
@@ -352,17 +353,19 @@ alias dotfiles-test-debug='$DOTFILES/test/runner.zsh --debug' # Run tests with d
 # Monitoring & Diagnostics
 
 # Process monitoring
-alias psg="ps aux | grep"
+# `command` skips the aliases and functions that replace top, ps and du with tools
+# that take other flags.
+alias psg='command ps aux | grep'
 
 # Disk usage (GNU du uses --max-depth, macOS du uses -d)
 if [[ "$OSTYPE" == darwin* ]]; then
-  alias cpu='top -o cpu'
-  alias mem='top -o mem'
-  alias disk='du -h -d 1 | sort -hr'
-  alias biggest='du -h -d 1 | sort -hr | head -20'
+  alias cpu='command top -o cpu'
+  alias mem='command top -o mem'
+  alias disk='command du -h -d 1 | sort -hr'
+  alias biggest='command du -h -d 1 | sort -hr | head -20'
 else
-  alias disk='du -h --max-depth=1 | sort -hr'
-  alias biggest='du -h --max-depth=1 | sort -hr | head -20'
+  alias disk='command du -h --max-depth=1 | sort -hr'
+  alias biggest='command du -h --max-depth=1 | sort -hr | head -20'
 fi
 
 # Port monitoring (different flags per platform)
@@ -386,12 +389,14 @@ alias ripgrepconfig='nvim $DOTFILES/src/ripgreprc'
 alias nvim-update="nvim --headless '+Lazy! sync' +qa"       # Update all Neovim plugins
 alias nvim-plugins="nvim '+Lazy'"                           # Open Lazy plugin manager
 alias nvim-health="nvim '+checkhealth'"                     # Check Neovim health
-alias nvim-clean="rm -rf ~/.local/share/nvim ~/.cache/nvim" # Clean Neovim cache (use with caution)
+# Remove what Neovim can download or build again. Undo history, scratch notes and
+# sessions are in ~/.local/share/nvim too, and stay.
+alias nvim-clean='rm -rf ~/.cache/nvim ~/.local/share/nvim/lazy ~/.local/share/nvim/mason'
 
 # Time savers
 alias h="history"
 alias j="jobs"
-alias path='echo -e ${PATH//:/\n}'
+alias path='print -l $path'
 alias now='date +"%T"'
 alias nowtime=now
 alias nowdate='date +"%d-%m-%Y"'
@@ -445,7 +450,15 @@ fi
 
 # Fix common permission issues
 alias fix-permissions="find . -type f -exec chmod 644 {} \; && find . -type d -exec chmod 755 {} \;"
-alias fix-ssh="chmod 700 ~/.ssh && chmod 600 ~/.ssh/* && chmod 644 ~/.ssh/*.pub 2>/dev/null || true"
+# Directories need their execute bit, and sockets and symlinks are left alone.
+unalias fix-ssh 2>/dev/null
+function fix-ssh {
+  chmod 700 ~/.ssh ~/.ssh/*(/N) || return
+  local -a files=(~/.ssh/*(.N)) public=(~/.ssh/*.pub(.N))
+  (( ${#files} )) && chmod 600 "${files[@]}"
+  (( ${#public} )) && chmod 644 "${public[@]}"
+  return 0
+}
 
 # Modern Utilities
 
@@ -455,14 +468,20 @@ alias share="python3 -m http.server 8000"
 # Lazy git - interactive git UI (only if available)
 command -v lazygit &>/dev/null && alias lg="lazygit"
 
-# Better df with duf if available
+# duf and dust take other flags than df and du. Use them for a plain listing, and
+# the system tool when there is a flag. (`function` keeps this file loadable where
+# df and du are aliases, as they are after the section above.)
 if command -v duf &>/dev/null; then
-  alias df='duf'
+  unalias df 2>/dev/null
+  function df {
+    if [[ "${1:-}" == -* ]]; then command df "$@"; else duf "$@"; fi
+  }
 fi
-
-# Better du with dust if available
 if command -v dust &>/dev/null; then
-  alias du='dust'
+  unalias du 2>/dev/null
+  function du {
+    if [[ "${1:-}" == -* ]]; then command du "$@"; else dust "$@"; fi
+  }
 fi
 
 # Better ping with gping if available

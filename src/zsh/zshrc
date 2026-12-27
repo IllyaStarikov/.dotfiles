@@ -3,6 +3,9 @@
 
 # Core Settings
 
+# Dotfiles directory
+export DOTFILES="$HOME/.dotfiles"
+
 # Fix TERM if incorrectly set to tmux-256color outside of tmux
 # This can happen if terminal emulator config is cached or misconfigured
 if [[ "$TERM" == "tmux-256color" && -z "$TMUX" ]]; then
@@ -24,11 +27,6 @@ HISTFILE="$HOME/.zsh_history"
 HISTSIZE=100000  # Default: 10000
 SAVEHIST=100000  # Default: 10000
 
-# Performance: Skip the global compinit that macOS runs from /etc/zshrc
-# Without this, completion gets initialized twice (once by system, once by us)
-# We handle it ourselves with Zinit's turbo mode for 50-100ms faster startup
-skip_global_compinit=1
-
 # Zinit - Modern Plugin Manager
 
 # Install zinit if not present (ZINIT_HOME exported in zshenv).
@@ -42,16 +40,19 @@ fi
 if [[ -f "${ZINIT_HOME}/zinit.zsh" ]]; then
     source "${ZINIT_HOME}/zinit.zsh"
 else
-    # No zinit (skipped bootstrap or failed clone): stub it so the rest of
-    # this file - env exports, aliases, keybindings - still loads cleanly.
+    # No zinit (skipped bootstrap or failed clone): stub what this file
+    # calls, so that env exports, aliases and keybindings still load cleanly.
     zinit() { : }
+    zicdreplay() { : }
 fi
 
 # Essential Plugins Only
 
 # Set up completion paths BEFORE loading completions
+typeset -U fpath
 fpath=(
     $DOTFILES/src/zsh/completions
+    /opt/homebrew/share/zsh/site-functions(N/)
     /usr/local/share/zsh/site-functions
     /usr/share/zsh/site-functions
     $fpath
@@ -62,18 +63,23 @@ zinit ice blockf
 zinit light zsh-users/zsh-completions
 
 # Initialize completion system once (after fpath and plugins are set up).
-# `compinit -C` skips the security check + glob walk when the dump file is
-# fresh; we full-init at most once per day. Saves ~50–150 ms per shell.
+# The full check for new completions takes longer than `compinit -C`, which
+# trusts the dump file, so do it once a day.
 autoload -Uz compinit bashcompinit
 _zcompdump="${ZDOTDIR:-$HOME}/.zcompdump"
-# `(#qN.mh-24)` = null_glob (N), regular file (.), modified within the last
-# 24 hours (mh-24). Non-empty match → dump is fresh → fast path (compinit -C).
-if [[ -n "$_zcompdump"(#qN.mh-24) ]]; then
+# (N.mh-24): this file if it changed within the last 24 hours, or else nothing.
+# The array matters: inside [[ ]] a glob is a plain string that is never empty.
+_zcompdump_fresh=("$_zcompdump"(N.mh-24))
+if (( ${#_zcompdump_fresh} )); then
     compinit -C -d "$_zcompdump"
 else
-    compinit -i -d "$_zcompdump"
+    # stderr: a plugin that dropped a completion leaves a dangling link behind,
+    # and compinit complains about each one.
+    compinit -i -d "$_zcompdump" 2>/dev/null
+    # compinit does not write the dump when nothing changed. Record the check.
+    touch -c "$_zcompdump"
 fi
-unset _zcompdump
+unset _zcompdump _zcompdump_fresh
 bashcompinit  # For compatibility with bash completions
 # zicompinit intentionally omitted — compinit already initialized above.
 # Only replay deferred completions from zinit's blockf ice.
@@ -96,12 +102,17 @@ zinit light agkozak/zsh-z
 
 # Environment Setup
 
-# Dotfiles directory
-export DOTFILES="$HOME/.dotfiles"
-
-# Homebrew (only if not in PATH)
-if [[ ":$PATH:" != *":/opt/homebrew/bin:"* ]]; then
-    [[ -x "/opt/homebrew/bin/brew" ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
+# In a login shell, macOS path_helper (/etc/zprofile) moves the system
+# directories in front of the ones that zshenv added. Put ours first again.
+if (( ${path[(Ie)/opt/homebrew/bin]} > ${path[(Ie)/usr/bin]} )); then
+    path=(
+        /opt/homebrew/bin
+        /opt/homebrew/sbin(N/)
+        /usr/local/bin(N/)
+        $HOME/bin(N/)
+        $HOME/.local/bin(N/)
+        $path
+    )
 fi
 
 # Editor (fallback chain: nvim → vim → vi)
@@ -132,16 +143,12 @@ export LESS='-R -S -M -i'
 # Source theme early to get FZF_COLOR
 [[ -f "$HOME/.config/theme/current-theme.sh" ]] && source "$HOME/.config/theme/current-theme.sh"
 export FZF_DEFAULT_OPTS="--height 40% --layout=reverse --border --color=${FZF_COLOR:-dark}"
-# Use fd if available and not blocked by Santa, otherwise use find
-# Check if fd is actually executable, not just present
-if command -v fd &>/dev/null && fd --version &>/dev/null; then
-    export FZF_DEFAULT_COMMAND='fd --type f --hidden --follow --exclude .git'
-    export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
-else
-    # Fallback to find with proper exclusions
-    export FZF_DEFAULT_COMMAND='find . -type f -not -path "*/\.git/*" -not -path "*/node_modules/*" -not -path "*/__pycache__/*" 2>/dev/null'
-    export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
-fi
+
+# Give fzf the colors of the current theme. Only the color changes, because
+# ~/.zshrc.local may have added options.
+_dotfiles_fzf_color() {
+    export FZF_DEFAULT_OPTS="${FZF_DEFAULT_OPTS/--color=(dark|light)/--color=${FZF_COLOR:-dark}}"
+}
 
 # Key Bindings
 
@@ -152,6 +159,25 @@ bindkey -v
 # (mirrors vim's 'set backspace=indent,eol,start' behavior)
 bindkey -M viins '^?' backward-delete-char  # Backspace key (most terminals)
 bindkey -M viins '^H' backward-delete-char  # Ctrl+H / alternate backspace
+
+# Keys that terminals send as escape sequences. Without a binding, ESC leaves
+# insert mode and the rest of the sequence runs as vi commands, which edit the line.
+for _keymap in viins vicmd; do
+    bindkey -M $_keymap '^[[3~' delete-char                              # Delete
+    bindkey -M $_keymap '^[[H' beginning-of-line '^[OH' beginning-of-line \
+        '^[[1~' beginning-of-line                                        # Home
+    bindkey -M $_keymap '^[[F' end-of-line '^[OF' end-of-line \
+        '^[[4~' end-of-line                                              # End
+    bindkey -M $_keymap '^[[1;3D' backward-word '^[[1;5D' backward-word  # Option/Ctrl-Left
+    bindkey -M $_keymap '^[[1;3C' forward-word '^[[1;5C' forward-word    # Option/Ctrl-Right
+done
+unset _keymap
+bindkey -M viins '^[b' backward-word           # Option-B
+bindkey -M viins '^[f' forward-word            # Option-F
+bindkey -M viins '^[^?' backward-kill-word     # Option-Backspace
+bindkey -M viins '^[d' kill-word               # Option-D
+bindkey -M viins '^P' up-line-or-history
+bindkey -M viins '^N' down-line-or-history
 
 # ^S (bound below) and ^Q (push-line) must reach ZLE: disable terminal
 # start/stop flow control, which otherwise swallows both keys.
@@ -213,36 +239,46 @@ serve() {
 
 # Development Tools
 
-# Helper: cache the output of a slow `<tool> init`-style command for 7
-# days. Running the init each shell costs 50–150 ms per tool; sourcing the
-# cached file is essentially free. The cache key incorporates the tool's
-# binary path, so a homebrew upgrade (formula relink) invalidates the
-# cache automatically.
+# Load the output of a slow `<tool> init`-style command from a cache file.
+# Usage: _zsh_cache_source <name> <tool> <command> [argument...]
+# The file is named after the tool's real path and the command. A Homebrew path
+# contains the version, so an upgrade or a changed flag gets a new file. The
+# 7-day limit covers tools that are updated in place.
+# Not for output that differs between shells: every shell gets the same file.
 _zsh_cache_source() {
-    local name="$1"; shift
-    local tool="$1"; shift
+    local name="$1" tool="$2"; shift 2
+    local tool_path="${commands[$tool]:A}"
+    [[ -n "$tool_path" ]] || return 1
     local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zsh"
-    local tool_path; tool_path="$(command -v "$tool")" || return 1
-    local key="${tool_path//\//_}"
-    local cache_file="$cache_dir/${name}_${key#_}.zsh"
-    [[ -d "$cache_dir" ]] || mkdir -p "$cache_dir"
-    # Regenerate when missing, older than 7 days, or older than the binary.
-    if [[ ! -s "$cache_file" || -n "$cache_file"(#qN.mh+168) || "$tool_path" -nt "$cache_file" ]]; then
-        "$@" >| "$cache_file" 2>/dev/null || { rm -f "$cache_file"; return 1; }
+    local key="${tool_path#/} ${(j: :)@[2,-1]}"
+    local cache_file="$cache_dir/${name}_${key//[^[:alnum:].-]/_}.zsh"
+    local -a expired=("$cache_file"(N.mh+168))
+    if [[ ! -s "$cache_file" || "$tool_path" -nt "$cache_file" ]] || (( ${#expired} )); then
+        mkdir -p "$cache_dir"
+        # Write to a temporary file: other shells may be starting right now.
+        if "$@" >|"$cache_file.$$" 2>/dev/null && [[ -s "$cache_file.$$" ]]; then
+            mv -f "$cache_file.$$" "$cache_file"
+        else
+            rm -f "$cache_file.$$"
+            return 1
+        fi
     fi
     source "$cache_file"
 }
 
-# fnm - Fast Node Manager (replacing nvm)
+# fnm - Fast Node Manager (replacing nvm). Not cached: the output names a
+# directory that belongs to this shell and holds its current node version.
 if command -v fnm &>/dev/null; then
-    _zsh_cache_source fnm fnm fnm env --use-on-cd
+    eval "$(fnm env --use-on-cd --shell zsh)"
 fi
 
 # pyenv
 if command -v pyenv &>/dev/null; then
     export PYENV_ROOT="$HOME/.pyenv"
     export PATH="$PYENV_ROOT/bin:$PATH"
-    _zsh_cache_source pyenv pyenv pyenv init -
+    # --no-rehash: a rehash takes longer than the rest of this file, and pyenv
+    # already does one after it installs a Python version or a package.
+    _zsh_cache_source pyenv pyenv pyenv init - --no-rehash zsh
 fi
 
 # Java (Homebrew openjdk is keg-only)
@@ -300,6 +336,27 @@ add-zsh-hook preexec _dotfiles-cursor-preexec
 # Source comprehensive aliases file
 [[ -f "$DOTFILES/src/zsh/aliases.zsh" ]] && source "$DOTFILES/src/zsh/aliases.zsh"
 
+# FZF Integration
+
+# Fuzzy pickers for the line editor: ^R fuzzy history search, ^T fuzzy
+# file insert at the cursor, ESC-c fuzzy cd. Sourced AFTER Key Bindings
+# so fzf's ^R deliberately wins over the plain incremental search bound
+# there (which stays as the no-fzf fallback), and BEFORE the local and
+# work overrides so that they can replace the commands. Cached like starship.
+if command -v fzf &>/dev/null; then
+    _zsh_cache_source fzf fzf fzf --zsh
+fi
+# Use fd for listings: faster, honors .gitignore, skips .git noise.
+# Run it once: a security agent (Santa) may block a binary that exists.
+if command -v fd &>/dev/null && fd --version &>/dev/null; then
+    export FZF_DEFAULT_COMMAND='fd --type f --hidden --exclude .git'
+    export FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git'
+else
+    # Fallback to find with proper exclusions
+    export FZF_DEFAULT_COMMAND='find . -type f -not -path "*/\.git/*" -not -path "*/node_modules/*" -not -path "*/__pycache__/*" 2>/dev/null'
+fi
+export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
+
 # Local Overrides
 
 [[ -f "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
@@ -313,31 +370,18 @@ if [[ -d "$DOTFILES/.dotfiles.private" ]]; then
     fi
 fi
 
-# FZF Integration
-
-# Fuzzy pickers for the line editor: ^R fuzzy history search, ^T fuzzy
-# file insert at the cursor, ESC-c fuzzy cd. Sourced AFTER Key Bindings
-# so fzf's ^R deliberately wins over the plain incremental search bound
-# there (which stays as the no-fzf fallback). Cached like starship.
-if command -v fzf &>/dev/null; then
-    _zsh_cache_source fzf fzf fzf --zsh
-    # Use fd for listings: faster, honors .gitignore, skips .git noise
-    if command -v fd &>/dev/null; then
-        export FZF_DEFAULT_COMMAND='fd --type f --hidden --exclude .git'
-        export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
-        export FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git'
-    fi
-fi
-
 # Theme wrapper function to ensure environment is updated in current shell
 theme() {
     # Run the actual theme script
     command theme "$@"
+    local exit_code=$?
 
     # Source the updated theme environment in current shell
     if [[ -f "$HOME/.config/theme/current-theme.sh" ]]; then
         source "$HOME/.config/theme/current-theme.sh"
     fi
+    _dotfiles_fzf_color
+    return $exit_code
 }
 
 # Remove duplicates from PATH

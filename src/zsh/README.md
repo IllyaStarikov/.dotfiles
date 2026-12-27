@@ -20,9 +20,15 @@ Fast, modern shell setup with < 200ms startup time using Zinit and Starship.
   line — or, at a PS2 continuation prompt, pulls the whole construct back into
   one editable buffer. Flow control is disabled (`NO_FLOW_CONTROL`) so
   `Ctrl-S`/`Ctrl-Q` reach the line editor.
+- **Editing keys** in both vi modes: Home, End, Delete, and Option or Ctrl with an
+  arrow to move by word. In insert mode also `Option-B`/`Option-F` (move by word),
+  `Option-Backspace`/`Option-D` (delete a word) and `Ctrl-P`/`Ctrl-N` (history).
 - **Smart completions** with caching
 - **fzf pickers**: `Ctrl-R` fuzzy history, `Ctrl-T` fuzzy file insert,
-  `ESC c` fuzzy cd — all backed by `fd` (honors .gitignore)
+  `ESC c` fuzzy cd — all backed by `fd` (honors .gitignore). `~/.zshrc.local` and the
+  work config load later and can replace the `FZF_*` settings.
+- **One ssh agent path**: `~/.ssh/ssh_auth_sock` links to the agent of the newest
+  terminal, so old tmux panes keep working. A script with its own agent keeps that one.
 - **Starship prompt** with git integration
 
 ## Plugin Management
@@ -58,7 +64,10 @@ alias py="python3"
 - Use `zinit wait` for deferred loading
 - Profile with `time zsh -i -c exit`
 - Clear widget conflicts before Starship init
-- Compile completion cache with `zicompinit`
+- Load `<tool> init` output through `_zsh_cache_source`. The cache file is named after
+  the tool's real path and its arguments, so an upgrade or a changed flag refreshes it;
+  otherwise it lasts 7 days. Never cache output that belongs to one shell (`fnm env`).
+- The full completion check runs once a day; other shells use `compinit -C`
 
 ## Lessons Learned
 
@@ -113,6 +122,10 @@ This is the zsh equivalent of vim's `set backspace=indent,eol,start`.
 
 **Completions broken**: Run `rm -rf ~/.zcompdump* && exec zsh`
 
-**Path duplicates**: Add `typeset -U path` to zshenv
+**Script runs another version than the prompt**: `zshenv` adds a directory to `PATH`
+only when it is missing, so scripts inherit the order that `zshrc` set up. Compare
+`print -l $path` with `zsh -c 'print -l $path'`; they must match.
+
+**Stale tool setup**: Run `rm ~/.cache/zsh/*.zsh && exec zsh`
 
 **Debug**: `zsh -x -i -c exit 2>&1 | head -50`

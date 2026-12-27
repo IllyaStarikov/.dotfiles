@@ -1,9 +1,17 @@
 #!/usr/bin/env zsh
-# Behavioral tests for key bindings
+# Behavioral tests for the key bindings of zsh and Neovim
+#
+# unit/nvim/keymaps_*_test.zsh checks what the Neovim mappings do and that the
+# commands they run exist. zsh_startup_test.zsh covers Home, End and the like.
 
-# Tests handle errors explicitly, don't exit on failure
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/zsh_sandbox.zsh"
 
-source "$(dirname "$0")/../../lib/test_helpers.zsh"
+# The Neovim runs below load the real config, which saves a session on exit. Keep
+# sessions, shada and logs in the temp dir, away from the user's own.
+export XDG_STATE_HOME="$TEST_TMP_DIR/state"
 
 describe "Key Binding Behavioral Tests"
 
@@ -13,106 +21,79 @@ describe "Key Binding Behavioral Tests"
 NVIM_RUNTIME_OK=0
 nvim_plugins_synced && NVIM_RUNTIME_OK=1
 
-# Test: Essential vim motions work
-test_case "Essential vim navigation keys work in Neovim"
-# Create a test file with known content
-temp_file="$TEST_TMP_DIR/nav_test.txt"
-cat >"$temp_file" <<'EOF'
-Line 1
-Line 2
-Line 3
-EOF
+# Print the value of a Lua expression in the configured Neovim. The marker keeps it
+# apart from other messages.
+nvim_value() {
+  nvim --headless -c "lua io.stdout:write('\nVALUE=' .. tostring($1) .. '\n')" -c "qa!" 2>&1 \
+    </dev/null | sed -n 's/^VALUE=//p'
+}
 
-# Test that basic navigation works
-output=$(nvim --headless "$temp_file" \
-  -c "normal! j" \
-  -c "lua print(vim.fn.line('.'))" \
-  -c "qa!" 2>&1 | grep -E "^[0-9]" || echo "")
-
-if [[ "$output" == "2" ]]; then
-  pass "Vim navigation keys work"
-else
-  skip "Could not verify navigation"
-fi
-rm -f "$temp_file"
-
-# Test: Leader key is set
 test_case "Leader key is configured in Neovim"
 if [[ $NVIM_RUNTIME_OK -eq 0 ]]; then
   skip "nvim plugins not synced (fresh/CI environment)"
 else
-  output=$(nvim --headless -c "lua print(vim.g.mapleader or 'not-set')" -c "qa!" 2>&1 | grep -v "^$" | head -1)
-  if [[ "$output" != "not-set" ]] && [[ -n "$output" ]]; then
-    pass "Leader key: $output"
-  else
-    fail "No leader key configured"
-  fi
+  assert_equals "$(nvim_value 'vim.g.mapleader')" " " && pass
 fi
 
-# Test: Common operations have keybindings
-test_case "Common operations are accessible via keybindings"
-# Check if file search has a binding
-search_available=$(nvim --headless -c "lua print(vim.fn.mapcheck('<leader>f', 'n') ~= '' and 'bound' or 'unbound')" -c "qa!" 2>&1 | grep -E "bound|unbound" || echo "")
-if [[ "$search_available" == *"bound"* ]]; then
-  pass "File search has keybinding"
+test_case "Leader ff finds files in Neovim"
+if [[ $NVIM_RUNTIME_OK -eq 0 ]]; then
+  skip "nvim plugins not synced (fresh/CI environment)"
 else
-  skip "File search not bound to leader-f"
+  assert_equals "$(nvim_value "vim.fn.maparg('<leader>ff', 'n') ~= '' and 'bound' or 'none'")" \
+    bound && pass
 fi
 
-# Test: Zsh vi mode works.
-# Sourcing the full zshrc on a fresh CI box can fail loudly (Zinit
-# downloads, missing tools, etc.), and we only care that vi mode is
-# *configured* in the file. Grep for the canonical declarations
-# instead of executing zshrc.
-test_case "Zsh vi mode keybindings work"
-zshrc_file="$DOTFILES_DIR/src/zsh/zshrc"
-if [[ -f "$zshrc_file" ]] && \
-  grep -qE 'bindkey[[:space:]]+-v|vi-mode|vi_mode|set[[:space:]]+-o[[:space:]]+vi' "$zshrc_file"; then
-  pass "Vi mode is configured in zshrc"
-else
-  skip "Vi mode not enabled in zshrc"
-fi
+# One interactive zsh answers the cases below. Each line is "RESULT <name> <value>".
+new_sandbox keys
+sandbox_zsh -ic '
+  print -r -- "RESULT main $(bindkey -lL main)"
+  for entry in "viins ^X^E" "vicmd ^X^E" "vicmd v" "viins ^Q" "vicmd ^Q" "viins ^[." \
+    "viins ^?" "viins ^R" "viins ^T" "viins ^S"; do
+    binding=(${=entry})
+    print -r -- "RESULT $entry $(bindkey -M $binding[1] $binding[2])"
+  done
+  print -r -- "RESULT flowcontrol $options[flowcontrol]"
+  print -r -- "RESULT select-widget $widgets[zle-keymap-select]"
+  print -r -- "RESULT fzf ${+commands[fzf]}"
+' >"$SANDBOX/keys"
+readonly ZSH_KEYS="$(<"$SANDBOX/keys")"
 
-# Test: multiline-editing bindings (static grep, same rationale as above:
-# don't execute zshrc on CI). grep -F because the patterns contain ^ and '.
-test_case "Zsh multiline editing bindings are configured"
-if grep -qF "bindkey -M viins '^X^E' edit-command-line" "$zshrc_file" \
-  && grep -qF "push-line-or-edit" "$zshrc_file" \
-  && grep -qF "NO_FLOW_CONTROL" "$zshrc_file"; then
-  pass "^X^E edit-command-line, ^Q push-line-or-edit, flow control freed"
-else
-  fail "zshrc missing multiline bindings (^X^E / push-line-or-edit / NO_FLOW_CONTROL)"
-fi
+test_case "Zsh uses vi mode"
+assert_contains "$ZSH_KEYS" "RESULT main bindkey -A viins main" && pass
 
-# Test: vi-mode cursor shape is a LEAF widget replacement (wrapping an
-# existing zle-keymap-select caused the historical recursion crash).
-test_case "Zsh vi-mode cursor-shape widget is configured"
-if grep -qF "zle -N zle-keymap-select _dotfiles-zle-keymap-select" "$zshrc_file"; then
-  pass "Leaf zle-keymap-select replacement present"
-else
-  fail "zle-keymap-select cursor-shape widget missing from zshrc"
-fi
+test_case "Zsh multiline editing bindings work"
+() {
+  local -a bindings=(
+    'viins ^X^E "^X^E" edit-command-line'
+    'vicmd ^X^E "^X^E" edit-command-line'
+    'vicmd v "v" edit-command-line'
+    'viins ^Q "^Q" push-line-or-edit'
+    'vicmd ^Q "^Q" push-line-or-edit'
+    'viins ^[. "^[." insert-last-word'
+    'viins ^? "^?" backward-delete-char'
+    'viins ^S "^S" history-incremental-search-forward'
+  )
+  local binding failed_before=$FAILED
+  for binding in "${bindings[@]}"; do
+    assert_contains "$ZSH_KEYS" "RESULT $binding"
+  done
+  # The terminal would keep Ctrl-S and Ctrl-Q for itself.
+  assert_contains "$ZSH_KEYS" "RESULT flowcontrol off"
+  (( FAILED == failed_before )) && pass
+}
 
-# Test: fzf shell integration is wired (the old ~/.fzf.zsh hook pointed at
-# a file that never existed, leaving fzf installed but unused).
-test_case "Zsh fzf integration is configured"
-if grep -qF "fzf --zsh" "$zshrc_file" \
-  && grep -qF "FZF_CTRL_T_COMMAND" "$zshrc_file"; then
-  pass "fzf --zsh sourced with fd-backed pickers"
-else
-  fail "fzf shell integration missing from zshrc"
-fi
+# Our widget must replace the one of Starship. Wrapping it recursed until zsh gave up.
+test_case "Zsh changes the cursor shape with the vi mode"
+assert_contains "$ZSH_KEYS" "RESULT select-widget user:_dotfiles-zle-keymap-select" && pass
 
-# Test: tmux prefix key is set
-test_case "tmux has a prefix key configured"
-# Static check against the REPO config: `tmux show-options` interrogates a
-# live server (started with tmux's defaults, not this repo's tmux.conf) and
-# fails on CI runners with no server/tty.
-prefix_line=$(grep -E "^set(-option)? -g prefix" "$DOTFILES_DIR/src/tmux.conf" | head -1)
-if [[ -n "$prefix_line" ]]; then
-  pass "tmux prefix: ${prefix_line##* }"
+test_case "fzf takes over Ctrl-R and Ctrl-T in zsh"
+if [[ "$ZSH_KEYS" == *"RESULT fzf 0"* ]]; then
+  skip "fzf is not installed"
+elif ! fzf --zsh &>/dev/null; then
+  skip "this fzf has no --zsh option"
 else
-  fail "No tmux prefix configured in src/tmux.conf"
+  assert_contains "$ZSH_KEYS" 'RESULT viins ^R "^R" fzf-history-widget' \
+    && assert_contains "$ZSH_KEYS" 'RESULT viins ^T "^T" fzf-file-widget' && pass
 fi
 
 # Test: No keybinding prevents basic editing
@@ -139,31 +120,23 @@ else
   fi
 fi
 
-# Test: Escape key works
-test_case "Escape key returns to normal mode"
-output=$(nvim --headless \
-  -c "startinsert" \
-  -c "lua vim.defer_fn(function() vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'n', false) end, 100)" \
-  -c "lua vim.defer_fn(function() print(vim.fn.mode()); vim.cmd('qa!') end, 200)" \
-  2>&1 | grep -E "^[niv]" || echo "")
-
-if [[ "$output" == "n" ]]; then
-  pass "Escape key works"
-else
-  skip "Could not verify escape key"
-fi
-
-# Test: Help is accessible
-test_case "Help system is accessible"
+test_case "Escape returns to normal mode in Neovim"
 if [[ $NVIM_RUNTIME_OK -eq 0 ]]; then
   skip "nvim plugins not synced (fresh/CI environment)"
 else
-  output=$(nvim --headless -c "help | qa!" 2>&1)
-  if [[ "$output" != *"Error"* ]] && [[ "$output" != *"E149"* ]]; then
-    pass "Help system accessible"
-  else
-    fail "Help system not accessible"
-  fi
+  # The first key sequence shows that Neovim was in insert mode before.
+  cat >"$TEST_TMP_DIR/escape.lua" <<'LUA'
+local function mode_after(keys)
+  _G.seen = nil
+  local record = "<Cmd>lua _G.seen = vim.fn.mode()<CR>"
+  local typed = vim.api.nvim_replace_termcodes(keys .. record, true, true, true)
+  vim.api.nvim_feedkeys(typed, "mtx", false)
+  return _G.seen
+end
+io.stdout:write(("\nMODE=%s %s\n"):format(mode_after("i"), mode_after("i<Esc>")))
+LUA
+  output="$(nvim --headless -c "luafile $TEST_TMP_DIR/escape.lua" -c "qa!" 2>&1 </dev/null)"
+  assert_contains "$output" "MODE=i n" && pass
 fi
 
 # Test: Save and quit commands work
@@ -189,5 +162,14 @@ else
   fi
 fi
 
-# Return success
-exit 0
+# Test: the runs above used the private state directory
+test_case "Neovim keeps its state in the temp dir"
+if [[ $NVIM_RUNTIME_OK -eq 0 ]]; then
+  skip "nvim plugins not synced (fresh/CI environment)"
+elif [[ -f "$TEST_TMP_DIR/state/nvim/shada/main.shada" ]]; then
+  pass
+else
+  fail "no shada file in $TEST_TMP_DIR/state: Neovim wrote to another state directory"
+fi
+
+run_tests

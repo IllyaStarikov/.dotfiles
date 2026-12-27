@@ -1,43 +1,55 @@
 #!/usr/bin/env zsh
-# Test: Zsh configuration
+# Test: zshenv and zshrc load without errors when a script sources them, and set
+# up the environment. functional/zsh_test.zsh checks an interactive shell.
 
-test_case "zshrc exists and is valid"
-if [[ -f "$DOTFILES_DIR/src/zsh/zshrc" ]]; then
-  if zsh -n "$DOTFILES_DIR/src/zsh/zshrc" 2>/dev/null; then
-    pass
-  else
-    fail "zshrc has syntax errors"
-  fi
-else
-  fail "zshrc not found"
-fi
+export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
+export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
+source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/zsh_sandbox.zsh"
 
-test_case "Essential environment variables are set"
-source "$DOTFILES_DIR/src/zsh/zshrc" 2>/dev/null || true
+# Source both files, then run the code. Without -i zsh does not complain about
+# the missing terminal, so every line on stderr is an error of ours.
+source_zshrc() {
+  sandbox_zsh -f -c 'source "$HOME/.zshenv" && source "$HOME/.zshrc"
+    print -r -- "RESULT status $?"
+    eval "$1"' zsh "$1"
+}
 
-essential_vars=(
-  "EDITOR"
-  "PATH"
-)
+test_zsh_files_parse() {
+  local file
+  for file in "$DOTFILES_DIR"/src/zsh/{zshenv,zshrc,aliases.zsh,completion-fix.zsh}; do
+    zsh -n "$file" || fail "${file:t} has a syntax error"
+  done
+}
 
-missing=()
-for var in "${essential_vars[@]}"; do
-  if [[ -z "${(P)var}" ]]; then
-    missing+=("$var")
-  fi
-done
+test_sourcing_prints_no_errors() {
+  new_sandbox zshrc_errors
+  assert_contains "$(source_zshrc :)" "RESULT status 0"
+  assert_empty "$(<"$SANDBOX/stderr")"
+}
 
-if [[ ${#missing[@]} -eq 0 ]]; then
-  pass
-else
-  fail "Missing variables: ${missing[*]}"
-fi
+test_environment_is_exported() {
+  new_sandbox zshrc_environment
+  make_stub "$STUBS/nvim" ''
+  local output
+  # env shows what a program started from the shell receives.
+  output="$(source_zshrc 'env | sed "s/^/RESULT /"')"
+  assert_contains "$output" "RESULT EDITOR=nvim"
+  assert_contains "$output" "RESULT VISUAL=nvim"
+  assert_contains "$output" "RESULT DOTFILES=$SANDBOX/.dotfiles"
+  assert_contains "$output" "RESULT LC_ALL=en_US.UTF-8"
+  assert_contains "$output" "RESULT LESS=-R -S -M -i"
+}
 
-test_case "Zsh prompt is configured"
-if grep -q "PROMPT\|PS1\|starship\|spaceship\|powerlevel" "$DOTFILES_DIR/src/zsh/zshrc" 2>/dev/null; then
-  pass
-else
-  fail "No prompt configuration found"
-fi
-# Return success
-exit 0
+test_current_theme_and_local_settings_are_loaded() {
+  new_sandbox zshrc_local
+  mkdir -p "$SANDBOX/.config/theme"
+  print 'export MACOS_THEME=marker' >"$SANDBOX/.config/theme/current-theme.sh"
+  print 'alias gs=local-gs' >"$SANDBOX/.zshrc.local"
+  local output
+  output="$(source_zshrc 'print -r -- "RESULT $MACOS_THEME $aliases[gs]"')"
+  assert_contains "$output" "RESULT marker local-gs"
+}
+
+run_test_functions
+run_tests
