@@ -12,6 +12,9 @@ nvim_embed_setup minuet-ai.nvim plenary.nvim || exit 77
 export SERVER_UP="$TEST_TMP_DIR/server-up"
 export REQUESTS="$TEST_TMP_DIR/requests"
 export ANTHROPIC_API_KEY="test-key"
+# A Neovim that was not started in a terminal has no TERM, which Minuet's documentation uses as
+# the "key" for a server that needs none.
+unset TERM
 mkdir -p "$TEST_TMP_DIR/bin"
 stand_in "$TEST_TMP_DIR/bin/curl" <<'SH'
 case "$*" in
@@ -139,6 +142,17 @@ child.report("requests", [[requests():match("^claude")]], "claude")
 LUA
 )"
   assert_equals "$out" "requests=claude"
+}
+
+test_the_ollama_preset_sends_requests_too() {
+  local out="$(run_with_server up <<'LUA'
+child.lua([[vim.cmd("Minuet change_preset claude")]])
+child.lua([[vim.cmd("Minuet change_preset ollama")]])
+type_until([[requests():find("ollama") ~= nil]])
+child.report("requests", [[requests():match("^ollama")]], "ollama")
+LUA
+)"
+  assert_equals "$out" "requests=ollama"
 }
 
 run_test_functions

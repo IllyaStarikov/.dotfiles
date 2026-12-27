@@ -10,6 +10,12 @@ local M = {}
 local OLLAMA_URL = "http://localhost:11434"
 local PROBE_INTERVAL_MS = 10000
 
+-- Ollama ignores the key, but Minuet sends nothing without one. A string would name an
+-- environment variable, and none is sure to be set: not even TERM, outside a terminal.
+local function ollama_key()
+  return "ollama"
+end
+
 -- What the last probe found: nil until the first one has answered.
 local ollama = { up = nil, probed_at = nil }
 
@@ -124,7 +130,7 @@ function M.setup()
     provider_options = {
       -- Ollama FIM via OpenAI-compatible completions endpoint
       openai_fim_compatible = {
-        api_key = "TERM",
+        api_key = ollama_key,
         name = "Ollama",
         end_point = OLLAMA_URL .. "/v1/completions",
         model = "qwen2.5-coder:7b",
@@ -157,7 +163,7 @@ function M.setup()
         request_timeout = 5,
         provider_options = {
           openai_fim_compatible = {
-            api_key = "TERM",
+            api_key = ollama_key,
             name = "Ollama",
             end_point = OLLAMA_URL .. "/v1/completions",
             model = "qwen2.5-coder:7b",
