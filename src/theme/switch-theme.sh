@@ -741,18 +741,9 @@ determine_theme() {
     [[ "$DEBUG" == 1 ]] && echo "DEBUG: Resolved alias -> $THEME" >&2
   fi
 
-  # Get mode (light/dark) from JSON
+  # Get mode (light/dark) from JSON. It stays empty for a theme that is not there.
   VARIANT=$(jq -r --arg family "${THEME%%_*}" --arg variant "${THEME#*_}" \
     '.families[$family].variants[$variant].mode // empty' "$THEMES_JSON" 2>/dev/null)
-
-  # Fallback to pattern matching if not in JSON
-  if [[ -z "$VARIANT" ]]; then
-    if [[ "$THEME" =~ (day|light|latte)($|_) ]]; then
-      VARIANT="light"
-    else
-      VARIANT="dark"
-    fi
-  fi
 }
 
 # Take the theme of an option from its arguments: one name, or a family and a
@@ -778,12 +769,11 @@ read_theme_argument() {
 prepare_files() {
   local theme_dir="$(get_theme_path "$THEME")" name dest
   for name dest in "${THEME_FILES[@]}"; do
-    if [[ ! -f "$theme_dir/$name" ]]; then
-      log "Theme file not found: $theme_dir/$name" "WARN"
-      continue
-    fi
     PREPARED+=("$dest")
-    cp "$theme_dir/$name" "$dest.tmp" || return 1
+    cp "$theme_dir/$name" "$dest.tmp" || {
+      log "Cannot copy $theme_dir/$name to $dest.tmp" "ERROR"
+      return 1
+    }
   done
 
   # The last one, because Neovim and zsh take it as the sign that a switch is done
@@ -872,14 +862,15 @@ suggest_themes() {
   fi
 }
 
-# Validate theme exists
+# End the script if the theme does not exist. A directory alone does not make one: that of
+# a family is there for "tokyonight_", too.
 validate_theme() {
   local theme_dir="$(get_theme_path "$THEME")"
 
   [[ "$DEBUG" == 1 ]] && echo "DEBUG: Validating theme '$THEME'" >&2
   [[ "$DEBUG" == 1 ]] && echo "DEBUG: Checking directory: $theme_dir" >&2
 
-  if [[ ! -d "$theme_dir" ]]; then
+  if [[ -z "$VARIANT" || ! -d "$theme_dir" ]]; then
     print -r -- "Error: Theme '$THEME' not found" >&2
     suggest_themes "$THEME"
     echo "Use '$SCRIPT_NAME --list' to see available themes" >&2
@@ -940,6 +931,7 @@ if [[ "${1:-}" == "--local" ]]; then
   _apply_tmux_session_theme() {
     local theme_file="$(get_theme_path "$THEME")/tmux.conf"
     if [[ ! -f "$theme_file" ]]; then
+      echo "Error: tmux.conf not found for theme $THEME" >&2
       return 1
     fi
     # Without -g the settings are for this session only. The path in @dotfiles, set with -goq,

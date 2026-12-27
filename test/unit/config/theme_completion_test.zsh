@@ -84,5 +84,14 @@ test_second_word_completes_variants_of_the_family() {
   assert_empty "$REPLY" "There is nothing to add to a shortcut"
 }
 
+# The switcher takes a family and a variant after an option, too.
+test_second_word_after_an_option_completes_variants() {
+  local option
+  for option in -v --local --tmux --shell -t "--local --tmux"; do
+    complete_line "theme $option catppuccin "
+    assert_equals "$REPLY" "$(print -l frappe latte macchiato mocha)" "$option"
+  done
+}
+
 run_test_functions
 run_tests

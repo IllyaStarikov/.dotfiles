@@ -134,6 +134,20 @@ test_unknown_theme_changes_nothing() {
   assert_equals "$(config_state)" "$before" "Configs changed"
 }
 
+# Half a name, and a path, are names of directories too. A theme is what themes.json lists.
+test_name_of_a_directory_is_not_a_theme() {
+  switch_theme tokyonight_storm
+  local before="$(config_state)" name option
+  for name in tokyonight_ _ tokyonight_day/; do
+    for option in "" --shell "--local --tmux"; do
+      switch_theme ${=option} "$name"
+      assert_equals "$STATUS" 1 "$option $name: $REPLY"
+      assert_contains "$REPLY" "Theme '$name' not found" "$option $name"
+    done
+  done
+  assert_equals "$(config_state)" "$before" "Configs changed"
+}
+
 # An option in the wrong place must not be skipped: `theme day --dry-run` is not a
 # request to switch.
 test_unknown_option_is_an_error() {
@@ -374,6 +388,37 @@ test_failed_switch_changes_nothing() {
     assert_empty "$(<"$THEME_TTY")" "The terminal has the colors of the failed theme"
   done
   assert_empty "$(print -rl -- "$HOME"/.dotfiles*(N))" "Files left in the home directory"
+}
+
+# A damaged theme goes to no application, whichever of its files is missing.
+test_theme_with_a_missing_file_changes_nothing() {
+  local copy="$TEST_TMP_DIR/damaged" log="$XDG_CACHE_HOME/theme/theme-switch.log"
+  local before file option
+  mkdir -p "$copy/src/theme/nord" "$copy/config"
+  cp "$SWITCHER" "$copy/src/theme/"
+  cp "$DOTFILES_DIR/config/themes.json" "$copy/config/"
+  switch_theme tokyonight_storm
+  before="$(config_state)"
+  for file in alacritty.toml kitty.conf starship.toml; do
+    rm -rf "$copy/src/theme/nord/default"
+    cp -R "$DOTFILES_DIR/src/theme/nord/default" "$copy/src/theme/nord/"
+    rm "$copy/src/theme/nord/default/$file"
+    STATUS=0
+    REPLY="$("$copy/src/theme/switch-theme.sh" nord_default 2>&1 </dev/null)" || STATUS=$?
+    assert_equals "$STATUS" 1 "$file: $REPLY"
+    assert_contains "$REPLY" "nord/default/$file" "The missing file is not named"
+    assert_contains "$REPLY" "nothing was changed" "$file"
+    assert_contains "$(tail -n 2 "$log")" "nord/default/$file" "The log does not name the file"
+    assert_equals "$(config_state)" "$before" "Configs without $file"
+  done
+  rm "$copy/src/theme/nord/default/tmux.conf"
+  for option in --tmux "--local --tmux"; do
+    STATUS=0
+    REPLY="$("$copy/src/theme/switch-theme.sh" ${=option} nord_default 2>&1 </dev/null)" \
+      || STATUS=$?
+    assert_equals "$STATUS" 1 "$option: $REPLY"
+    assert_contains "$REPLY" "tmux.conf not found" "$option"
+  done
 }
 
 # The file commands of Linux and macOS have different options, so the size must not

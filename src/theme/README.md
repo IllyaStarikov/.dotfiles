@@ -151,8 +151,8 @@ Unknown and misplaced options are errors (exit status 2), so `theme day --dry-ru
 
 1. Create `family/variant/` directory with `colors.json`
 2. Register the variant in `config/themes.json` with its `mode` (`light` or `dark`) and a
-   `bat_theme`. The picker, `--list` and the completion only show themes from that file, and the
-   mode decides the colors of fzf, bat and the prompt
+   `bat_theme`. `theme` knows only the themes in that file, and the mode decides the colors of
+   fzf, bat and the prompt
 3. Run `./generate-theme.sh family variant` to generate configs
 4. Validate: `./validate-themes.sh`
 5. Apply: `theme family_variant`
@@ -169,7 +169,8 @@ Unknown and misplaced options are errors (exit status 2), so `theme day --dry-ru
 
 **Wrong colors**: Verify terminal supports truecolor with `echo $COLORTERM`
 
-**A switch fails or waits**: `tail ~/.cache/theme/theme-switch.log`. The lock file
+**A switch fails or waits**: `tail ~/.cache/theme/theme-switch.log`. When a file of the theme is
+missing, `generate-theme.sh family variant` writes it again. The lock file
 `theme-switch.lock` next to it always exists. The lock itself ends with the switch that holds it, so
 there is nothing to remove.
 

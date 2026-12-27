@@ -42,9 +42,9 @@ _arguments -C \
   '(-p --pick)'{-p,--pick}'[Force interactive picker]' \
   '--auto[Auto-detect from OS appearance]' \
   '--local[Apply to this session only]' \
-  '(-t --terminal)'{-t,--terminal}'[Terminal colors only]:theme:_theme_full_names' \
-  '(-s --shell)'{-s,--shell}'[Shell exports only]:theme:_theme_full_names' \
-  '--tmux[tmux only]:theme:_theme_full_names' \
+  '(-t --terminal)'{-t,--terminal}'[Terminal colors only]' \
+  '(-s --shell)'{-s,--shell}'[Shell exports only]' \
+  '--tmux[tmux only]' \
   '1: :->first_arg' \
   '2: :->second_arg' \
   && return 0
@@ -60,6 +60,6 @@ case $state in
   second_arg)
     # Second argument: variant of the family. After a full name or an alias there
     # is nothing to complete.
-    _theme_variants "${words[2]}"
+    _theme_variants "${line[1]}"
     ;;
 esac
