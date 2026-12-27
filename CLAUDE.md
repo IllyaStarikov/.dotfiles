@@ -178,7 +178,7 @@ cortex model <model>   # Switch AI model
 - **51 Neovim plugins** managed by lazy.nvim (per `src/neovim/lazy-lock.json`)
 - **4 Zsh plugins** via Zinit (fast-syntax-highlighting, autosuggestions, completions, zsh-z)
 - **0 tmux plugins** (pure configuration, no TPM - simpler and faster)
-- **Test files**: every `*_test.zsh` under `test/` (`find test -name '*_test.zsh' | wc -l`), except the container scripts in `test/e2e/`. The runner prints how many files each category has.
+- **Test files**: every `*.zsh` in the category directories of `test/`, and `test/security_test.zsh`. The container scripts `test/e2e/runner.zsh` and `test/e2e/docker-e2e-test.zsh` are not tests that the runner starts. The runner prints how many files each category has.
 - **16 utility scripts** in `src/scripts/` (excluding common.sh, the shared shim)
 - **8 language configs** in `src/language/` (ruff.toml, stylua.toml, .clang-format, clangd_config.yaml, isort.cfg, latexmkrc, markdownlint.json, pyproject.toml)
 - **4 TokyoNight theme variants** (day, night, moon, storm) plus 16 other theme families (atomone, aurora, ayu, catppuccin, dracula, embark, github, iceberg, material, monokai, monokaiclassic, nightowl, nord, onedarkpro, shadesofpurple, synthwave84)
@@ -280,7 +280,7 @@ Test Categories:
 src/neovim/
 ├── core/           # Performance tuning, options, globals
 ├── keymaps/        # Categorized key bindings
-├── plugins/        # 51 plugin specifications (in plugins.lua)
+├── plugins/        # Settings of the larger plugins
 ├── snippets/       # Language-specific snippets
 ├── init.lua        # Entry point
 ├── plugins.lua     # Plugin specifications
@@ -302,7 +302,7 @@ src/neovim/
 **Theme Synchronization:**
 
 - Zsh sources `~/.config/theme/current-theme.sh` at startup, and again at the next prompt after a switch
-- Neovim reads `MACOS_THEME` environment variable
+- Neovim reads `~/.config/theme/current-theme.sh` at startup, and again whenever the file changes
 - tmux loads `~/.config/tmux/theme.conf`
 - Alacritty imports `~/.config/alacritty/theme.toml`
 

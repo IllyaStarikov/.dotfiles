@@ -27,8 +27,8 @@ Do not format `sample.py`: the demo shows what `fixy` would change.
 ```bash
 cd ~/.dotfiles/doc/assets
 
-# PDF
-latexmk -pdf demo.tex
+# PDF, with the TeX engine that ~/.latexmkrc selects
+latexmk demo.tex
 
 # Archive. Without the variable, tar on macOS adds a "._" file for every file.
 extract demo_project.tar.gz # then edit the files in demo_project

@@ -24,15 +24,17 @@
 
 ## Requirements
 
-| Platform | Version                      |
-| -------- | ---------------------------- |
-| macOS    | 15+ (Intel or Apple Silicon) |
-| Ubuntu   | 26.04                        |
-| Arch     | Rolling                      |
+| Platform | Version                                   |
+| -------- | ----------------------------------------- |
+| macOS    | 15+ (Apple Silicon, or Intel with limits) |
+| Ubuntu   | 26.04                                     |
+| Arch     | Rolling                                   |
 
-CI runs the core install on these two Linux systems and on the current macOS (Apple Silicon).
-macOS 15 is the oldest that Homebrew supports. The installer also accepts other systems with `apt`
-or `dnf`, such as Debian and Fedora, but nothing tests them.
+CI runs the core install on these two Linux systems, and on the current macOS (Apple Silicon)
+without the Homebrew packages. macOS 15 is the oldest that Homebrew supports. For Intel Macs
+Homebrew makes no new binary packages, so an install can take much longer there, and nothing tests
+it. The installer also accepts other systems with `apt` or `dnf`, such as Debian and Fedora, but
+nothing tests them.
 
 **Prerequisites:**
 

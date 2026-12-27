@@ -1,5 +1,6 @@
 #!/usr/bin/env zsh
-# Test: CLAUDE.md names files, directories and commands that exist, and its numbers are true.
+# Test: CLAUDE.md names files, directories and commands that exist, and its numbers of plugins,
+# themes, scripts, language configs and library files are true.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -44,9 +45,33 @@ test_cortex_commands_exist() {
   done
 }
 
+# The page has a number once, so that nobody has to correct it in two places.
 test_number_of_neovim_plugins_is_true() {
-  assert_equals "$(grep -oE '[0-9]+ Neovim plugins' "$PAGE")" \
+  [[ -n "${commands[jq]}" ]] || { skip "jq is not installed"; return; }
+  assert_equals "$(grep -oE '[0-9]+ (Neovim plugins|plugin specifications)' "$PAGE")" \
     "$(jq length "$DOTFILES_DIR/src/neovim/lazy-lock.json") Neovim plugins"
+}
+
+test_numbers_of_themes_are_true() {
+  [[ -n "${commands[jq]}" ]] || { skip "jq is not installed"; return; }
+  local claim='[0-9]+ TokyoNight theme variants|[0-9]+ other theme families'
+  assert_equals "$(grep -oE "$claim" "$PAGE")" "$(jq -r '.families
+    | "\(.tokyonight.variants | length) TokyoNight theme variants",
+      "\(length - 1) other theme families"' "$DOTFILES_DIR/config/themes.json")"
+}
+
+# common.sh is no command: the scripts load it.
+test_numbers_of_files_are_true() {
+  local src="$DOTFILES_DIR/src"
+  local -a scripts=("$src"/scripts/*(N.)) configs=("$src"/language/{,.clang-}*(N.))
+  local -a library=("$src"/lib/*.zsh(N.)) modules
+  scripts=("${(@)scripts:#*/(README.md|common.sh)}")
+  configs=("${(@)configs:#*/README.md}")
+  modules=("${(@)library:#*/(init|lib).zsh}")
+  assert_equals "$(grep -oE '[0-9]+ utility scripts' "$PAGE")" "$#scripts utility scripts"
+  assert_equals "$(grep -oE '[0-9]+ language configs' "$PAGE")" "$#configs language configs"
+  assert_equals "$(grep -oE '[0-9]+ zsh library modules' "$PAGE")" "$#modules zsh library modules"
+  assert_equals "$(grep -oE '[0-9]+ `\.zsh` files total' "$PAGE")" "$#library \`.zsh\` files total"
 }
 
 # Starts the real zshrc with a zinit that only prints what it is asked to load.
