@@ -16,8 +16,10 @@ if command -v nvim >/dev/null; then
   assert_equals "$answer" "1" "The config needs 0.12, this is $(nvim --version | head -1)" && pass
 fi
 
+test_case "The plugins are installed"
 nvim_full_setup || exit $?
 trap nvim_full_cleanup EXIT
+pass
 
 nvim_full_run <<'LUA'
 child.report("failed modules", child.lua([[

@@ -1,10 +1,11 @@
 #!/usr/bin/env zsh
 # Settings that src/neovim/autocmds.lua gives to buffers, colors and the terminal: indentation and
-# spelling per filetype, writing in Markdown, reloading on focus, the cursor in a terminal.
+# spelling per filetype, writing in Markdown, reloading on focus, the cursor in a terminal. Also the
+# templates for new JavaScript, HTML and Markdown files.
 #
 # Runs the config without plugins in a sandbox (see test/lib/nvim_sandbox.zsh).
 # autocmds_behavior_test.zsh covers the rest of the file: reload notices, filetype detection, big
-# files, templates for new files, Markdown motions and the quickfix window.
+# files, the other templates, Markdown motions and the quickfix window.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
@@ -140,6 +141,40 @@ expect("in Normal mode", text(), "We receive mail")
 edit_and_parse("insert.md", { "We recieve" })
 feed("A mail<C-s> daily<Esc>")
 expect("in Insert mode", text(), "We receive mail daily")
+LUA
+}
+
+# --- Templates for new files --------------------------------------------------
+
+test_new_javascript_and_html_files_start_with_their_template() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+for name, line in pairs({ ["new.js"] = "'use strict';", ["new.html"] = "<!DOCTYPE html>" }) do
+  vim.cmd("silent edit " .. name)
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  assert(vim.list_contains(lines, line), ("%s has no line %s: %s"):format(name, line, text()))
+end
+LUA
+}
+
+# The sandbox is below /tmp, where new Markdown files stay empty. These files are never written, so
+# their directories need not exist.
+test_new_markdown_files_start_with_a_template_except_among_temporary_files_and_in_the_vault() {
+  nvim_sandbox_config <<'LUA'
+dofile(vim.env.NVIM_SANDBOX .. "/helpers.lua")
+vim.env.TMPDIR = "/nowhere/temporary"
+vim.env.HOME = "/nowhere/home"
+for name, expected in pairs({
+  ["/nowhere/new.md"] = "<!--",
+  ["/nowhere/project/README.md"] = "# Project",
+  ["/nowhere/home/Documents/new.md"] = "<!--",
+  ["/nowhere/home/Documents/obsidian/new.md"] = "",
+  ["/nowhere/temporary/new.md"] = "",
+  ["/tmp/nowhere/new.md"] = "",
+}) do
+  vim.cmd("silent edit " .. name)
+  expect("the first line of " .. name, vim.api.nvim_buf_get_lines(0, 0, 1, false)[1], expected)
+end
 LUA
 }
 
