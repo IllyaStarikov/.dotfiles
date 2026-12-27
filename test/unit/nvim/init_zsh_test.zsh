@@ -47,7 +47,13 @@ expect_fact "init.lua reports no error" "reported errors" ""
 expect_fact "The language servers are enabled" "servers" "lua_ls pyright"
 
 test_case "A headless start prints nothing"
-output="$(nvim --headless -i NONE -c 'qa!' 2>&1)"
+# As in nvim_full.lua: with its other matcher, blink.cmp can write into the installed plugin.
+lua_matcher="lua package.preload['plugins.completion'] = function()
+  local options = dofile(vim.fn.stdpath('config') .. '/plugins/completion.lua')
+  options.fuzzy.implementation = 'lua'
+  return options
+end"
+output="$(nvim --headless -i NONE --cmd "$lua_matcher" -c 'qa!' 2>&1)"
 assert_equals "$?:$output" "0:" && pass
 
 run_tests
