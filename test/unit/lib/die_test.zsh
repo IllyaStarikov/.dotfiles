@@ -2,18 +2,7 @@
 # Unit tests for die.zsh library
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
-
-# Run code in a clean zsh, in a script file as the callers do: `zsh -c` can report
-# success for an error that ends a script. Sets RC, OUT and ERR.
-run_child() {
-  print -r -- "$1" >"$TEST_TMP_DIR/child.zsh"
-  RC=0
-  env -i PATH="$PATH" HOME="$TEST_TMP_DIR" LIB="$DOTFILES_DIR/src/lib" "${@:2}" \
-    zsh -f "$TEST_TMP_DIR/child.zsh" </dev/null \
-    >"$TEST_TMP_DIR/child.out" 2>"$TEST_TMP_DIR/child.err" || RC=$?
-  OUT="$(<"$TEST_TMP_DIR/child.out")"
-  ERR="$(<"$TEST_TMP_DIR/child.err")"
-}
+source "${0:A:h:h:h}/lib/child_zsh.zsh"
 
 # Run code as run_child does, with a terminal for all output. Sets OUT to what the
 # terminal received, without carriage returns.

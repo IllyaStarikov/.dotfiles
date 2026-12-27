@@ -21,19 +21,15 @@
 # (we'd be hashing what we executed, not what we downloaded). The
 # materialise-then-exec pattern is the whole point.
 #
-# Rolling-CDN installers (Rust's sh.rustup.rs, Starship's
-# starship.rs/install.sh) opt out with an explicit sha256=null in urls.json. We still
-# enforce TLS 1.2+ and `--proto =https`, but cannot hash-verify the
-# fetched script because upstream re-renders it dynamically. Pinning
-# those would be misleading — and accepted as a known trade-off in the
-# May 2026 production-readiness audit (L7 decision).
+# An installer that changes at the same URL with each release (Rust's
+# sh.rustup.rs) opts out with an explicit sha256=null in urls.json: a pinned
+# hash would fail at the next release. TLS 1.2+ and `--proto =https` still apply.
 
 # URLs and hashes come from the checkout that holds this file. Needs jq.
 typeset -g INSTALLER_URLS_JSON="${0:A:h:h:h}/config/urls.json"
 
-# Look up a flat key under `.installers` in urls.json. We keep the schema
-# flat (URL at .installers.<name>, optional sha at .installers.<name>_sha256)
-# so existing get_config callers in install.sh keep working unchanged.
+# Print the value of a key under .installers in urls.json: the URL is at
+# .installers.<name>, and its hash, or null, at .installers.<name>_sha256.
 _installer_lookup() {
   local key="$1"
   if ! command -v jq >/dev/null 2>&1; then

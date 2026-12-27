@@ -2,6 +2,7 @@
 # Unit tests for logging.zsh library
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/child_zsh.zsh"
 
 # Source the library under test, with colors even when the test run has them off
 unset NO_COLOR
@@ -11,17 +12,15 @@ source "${DOTFILES_DIR}/src/lib/logging.zsh"
 # Log Level Tests
 # ============================================================================
 
-# In a clean zsh, because this process may have a LOG_LEVEL of its own.
+# In a clean zsh, which does not get the LOG_LEVEL of this process.
 test_log_level_default() {
-  local child="$TEST_TMP_DIR/log_level_default.zsh" out
-  print -r -- 'source $LIB/logging.zsh
+  local -x LOG_LEVEL=ERROR
+  run_child 'source $LIB/logging.zsh
     print -r -- "level $LOG_LEVEL"
     LOG INFO shown
-    LOG DEBUG hidden' >"$child"
-  out=$(env -i PATH="$PATH" HOME="$TEST_TMP_DIR" LIB="$DOTFILES_DIR/src/lib" \
-    zsh -f "$child" 2>&1 </dev/null)
-  assert_success $? "$out" && assert_contains "$out" "level INFO" \
-    && assert_contains "$out" "shown" && assert_not_contains "$out" "hidden"
+    LOG DEBUG hidden'
+  assert_success "$RC" "$ERR" && assert_equals "$OUT" "level INFO" \
+    && assert_contains "$ERR" "shown" && assert_not_contains "$ERR" "hidden"
 }
 
 # ============================================================================
