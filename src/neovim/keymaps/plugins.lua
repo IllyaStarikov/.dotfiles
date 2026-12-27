@@ -6,7 +6,7 @@
 --   a = AI (CodeCompanion)
 --   b = Buffer
 --   c = Code (symbols, LSP, run)
---   d = Debug (see debug.lua)
+--   d = Debug (see the nvim-dap spec in ../plugins.lua)
 --   e = Editor (zen, toggles)
 --   f = Find (Telescope)
 --   g = Git

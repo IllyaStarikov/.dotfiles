@@ -16,7 +16,7 @@ local modules = {
   "editing", -- Text editing enhancements
   "lsp", -- LSP and diagnostic mappings
   "plugins", -- Plugin-specific mappings
-  "debug", -- DAP debugging mappings
+  "debug", -- F5: run a Python file, or debug
 }
 
 -- Load each module

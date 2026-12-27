@@ -3,7 +3,7 @@
 #
 # Each case starts `nvim --clean` in a private home, loads the keymap modules from this checkout
 # and feeds real keys. Cases that need a plugin add only that plugin to the runtime path, from
-# the installed plugin directory, and skip when it is missing. Nothing uses the network.
+# the installed plugin directory; see need_plugins. Nothing uses the network.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
@@ -84,17 +84,42 @@ run_lua() {
   (( rc == 0 )) || fail "nvim exited with $rc: $output"
 }
 
+# Returns 1 when a plugin is missing, after calling skip. In a CI job that installs the plugins,
+# which sets REQUIRE_NVIM_PLUGINS=1, it calls fail: a skip would hide that one has a new name.
 need_plugins() {
   local name
   for name in "$@"; do
-    if [[ ! -d "$KEYMAP_TEST_PLUGINS/$name" ]]; then
+    [[ -d "$KEYMAP_TEST_PLUGINS/$name" ]] && continue
+    if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
+      fail "plugin $name is not installed, but REQUIRE_NVIM_PLUGINS is set"
+    else
       skip "plugin $name is not installed"
-      return 1
     fi
+    return 1
   done
 }
 
 describe "Keymap behavior"
+
+# Print what need_plugins says, then how it counts and its status.
+# Usage: verdict <value of REQUIRE_NVIM_PLUGINS> <plugin>...
+verdict() (
+  local rc=0
+  FAILED=0 SKIPPED=0 REQUIRE_NVIM_PLUGINS="$1"
+  need_plugins "${@:2}" || rc=$?
+  print "$FAILED failed, $SKIPPED skipped, status $rc"
+)
+
+test_a_missing_plugin_skips_or_fails() {
+  local KEYMAP_TEST_PLUGINS="$TEST_TMP_DIR/plugins" output
+  mkdir -p "$KEYMAP_TEST_PLUGINS/here.nvim"
+  assert_equals "$(verdict 1 here.nvim)" "0 failed, 0 skipped, status 0" "nothing is missing"
+  output="$(verdict 0 here.nvim gone.nvim)"
+  assert_equals "${output##*$'\n'}" "0 failed, 1 skipped, status 1" "a plugin is missing"
+  output="$(verdict 1 here.nvim gone.nvim)"
+  assert_equals "${output##*$'\n'}" "1 failed, 0 skipped, status 1" "a required plugin is missing"
+  assert_contains "$output" "gone.nvim is not installed, but REQUIRE_NVIM_PLUGINS is set"
+}
 
 test_select_mode_types_over_the_selection() {
   run_lua <<'LUA'
