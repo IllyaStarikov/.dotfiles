@@ -76,32 +76,15 @@ else
   fi
 fi
 
-# === Zsh Syntax Validation ===
-test_case "Zsh files have valid syntax (zsh -n)"
-errors=0
-zsh_files=($(find "$DOTFILES_DIR/src" "$DOTFILES_DIR/test" -name "*.zsh" 2>/dev/null))
-
-for file in "${zsh_files[@]}"; do
-  if ! zsh -n "$file" 2>/dev/null; then
-    [[ "$DEBUG" == "1" ]] && echo "  Syntax error: $file"
-    ((errors++))
-  fi
-done
-
-# Also check zsh scripts without .zsh extension
-zsh_scripts=($(grep -rl '^#!/usr/bin/env zsh' "$DOTFILES_DIR/src/scripts" 2>/dev/null || true))
-for script in "${zsh_scripts[@]}"; do
-  if ! zsh -n "$script" 2>/dev/null; then
-    [[ "$DEBUG" == "1" ]] && echo "  Syntax error: $script"
-    ((errors++))
-  fi
-done
-
-total_zsh=$((${#zsh_files[@]} + ${#zsh_scripts[@]}))
-if [[ $errors -eq 0 ]]; then
-  pass "$total_zsh Zsh files validated"
+# === Shell Syntax Validation ===
+# The script finds the files with git. unit/config/shell_syntax_test.zsh tests it.
+test_case "Shell scripts have valid syntax"
+if [[ ! -e "$DOTFILES_DIR/.git" ]]; then
+  skip "not a git checkout"
+elif output=$(zsh "$DOTFILES_DIR/test/lib/check_shell_syntax.zsh" "$DOTFILES_DIR" 2>&1); then
+  pass
 else
-  fail "$errors Zsh files have syntax errors"
+  fail "$output"
 fi
 
 # === Hidden Exit Statuses ===
