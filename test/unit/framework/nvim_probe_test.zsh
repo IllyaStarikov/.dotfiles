@@ -36,8 +36,8 @@ test_a_normal_end_without_a_result_leaves_the_output() {
 
 test_a_case_that_hangs_is_stopped_and_named() {
   stand_in "$SANDBOX/bin/nvim" <<<'exec sleep 30'
-  PROBE_LIMIT=1 probe <<<''
-  assert_equals "$REPLY" "Neovim was stopped after 1 seconds"
+  PROBE_LIMIT=0.2 probe <<<''
+  assert_equals "$REPLY" "Neovim was stopped after 0.2 seconds"
 }
 
 run_test_functions

@@ -604,16 +604,16 @@ describe "Every helper is used"
 callers=("$TEST_DIR"/**/*.zsh(N.))
 callers=("${(@)callers:#*/(test_helpers|helpers_test).zsh}")
 sed '/^[[:space:]]*#/d' "${callers[@]}" >"$WORK/callers"
-unused=() replaced=()
+unused=() helpers=()
 for name in ${(ok)functions[(I)[a-z]*]}; do
   [[ "${functions_source[$name]:-}" == */test_helpers.zsh ]] || continue
+  helpers+=("$name")
   grep -qE "(^|[;&|{(!]|if|then|do|else)[[:space:]]*$name([[:space:];)]|\$)" "$WORK/callers" \
     || unused+=("$name")
-  # A copy in a test file runs instead of the helper, and the check above counts its calls.
-  for file in ${(f)"$(grep -lE "^[[:space:]]*(function )?$name *\(\)" "${callers[@]}")"}; do
-    replaced+=("$name in ${file#$TEST_DIR/}")
-  done
 done
+# A copy in a test file runs instead of the helper, and the check above counts its calls.
+replaced=(${(f)"$(cd "$TEST_DIR" && grep -HoE \
+  "^[[:space:]]*(function )?(${(j:|:)helpers}) *\(\)" "${(@)callers#$TEST_DIR/}")"})
 test_case "test_helpers.zsh has no function that no test calls"
 if (( ${#unused} )); then
   (( BROKEN += 1 ))
