@@ -14,9 +14,8 @@ line-length = 100
 
 # Code formatting configuration
 [format]
-# Double quotes: Black-compatible, matching pyproject.toml's Black config and
-# isort's black profile so output is identical regardless of which formatter
-# in the fixy priority queue (yapf -> ruff -> black) actually runs.
+# Double quotes, as Black writes them. The result still depends on which formatter fixy runs:
+# yapf leaves quotes as they are and wraps lines differently.
 quote-style = "double"
 
 # Linting configuration
