@@ -36,7 +36,8 @@ test_unsupported_systems_are_refused_before_anything_is_linked() {
   for mode in --core --full; do
     for system message in \
       freebsd14.1 "Unsupported operating system: freebsd14.1" \
-      linux-gnu "No supported package manager found"; do
+      linux-gnu "No supported package manager found" \
+      linux-musl "No supported package manager found"; do
       new_sandbox
       in_sandbox zsh -f -c "OSTYPE=$system; source '$SB_REPO/src/setup/install.sh' $mode; main"
       assert_equals "$RC" 1 "$system $mode: $OUT_END"

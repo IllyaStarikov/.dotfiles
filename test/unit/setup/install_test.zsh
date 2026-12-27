@@ -178,14 +178,17 @@ test_a_link_that_cannot_be_made_fails_the_setup_at_its_end() {
 }
 
 # Linking installs nothing, so it also works on a distribution whose packages install.sh cannot
-# install.
+# install, with or without glibc.
 test_links_need_no_package_manager() {
-  new_sandbox
-  in_sandbox zsh -f -c \
-    "OSTYPE=linux-gnu; source '$SB_REPO/src/setup/install.sh' --symlinks; main"
-  assert_equals "$RC" 0 "$OUT_END"
-  assert_contains "$OUT" "Setup complete"
-  assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc"
+  local system
+  for system in linux-gnu linux-musl; do
+    new_sandbox
+    in_sandbox zsh -f -c \
+      "OSTYPE=$system; source '$SB_REPO/src/setup/install.sh' --symlinks; main"
+    assert_equals "$RC" 0 "$system: $OUT_END"
+    assert_contains "$OUT" "Setup complete" "$system"
+    assert_equals "$(readlink "$SB_HOME/.zshrc")" "$SB_REPO/src/zsh/zshrc" "$system"
+  done
 }
 
 test_a_dry_run_fails_when_a_link_could_not_be_made() {

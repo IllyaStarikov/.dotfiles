@@ -313,7 +313,7 @@ detect_system() {
       BREW_PREFIX="/usr/local"
       info "Detected Intel Mac (no Homebrew found)"
     fi
-  elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+  elif is_linux; then
     OS="linux"
     OS_NAME="Linux"
     ARCH=$(uname -m)
@@ -659,7 +659,8 @@ ensure_linux_neovim() {
 }
 
 # Download the pinned Linux release of a tool (.releases.<name> in config/urls.json), verify
-# it and unpack it into a directory. A failure prints a warning that says why.
+# it and unpack it into a directory. A file that is no archive is a program, and only becomes
+# executable. A failure prints a warning that says why.
 # Usage: unpack_linux_release <name> <directory>
 unpack_linux_release() {
   local name="$1" dir="$2" arch url sha
@@ -681,10 +682,14 @@ unpack_linux_release() {
 
   lib_load installer
   local archive="$dir/${url:t}"
-  local -a unpack=(tar -xzf "$archive" -C "$dir")
-  [[ "$url" == *.zip ]] && unpack=(unzip -q "$archive" -d "$dir")
+  local -a unpack
+  case "$url" in
+    *.tar.gz) unpack=(tar -xzf "$archive" -C "$dir") ;;
+    *.zip) unpack=(unzip -q "$archive" -d "$dir") ;;
+    *) unpack=(chmod +x "$archive") ;;
+  esac
   info "Downloading $name from $url"
-  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$archive" "$url" \
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 --output "$archive" "$url" \
     || ! _installer_verify_sha "$archive" "$sha" \
     || ! "${unpack[@]}"; then
     warning "The $name release could not be downloaded, verified or unpacked"
@@ -708,6 +713,17 @@ install_linux_binary() {
   fi
   rm -rf "$tmp"
   rehash
+  return $rc
+}
+
+# Install Rust with the pinned rustup-init, which gets the current stable toolchain.
+install_linux_rust() {
+  local tmp rc=1
+  tmp=$(mktemp -d) || return 1
+  if unpack_linux_release rustup "$tmp"; then
+    "$tmp/rustup-init" -y && rc=0
+  fi
+  rm -rf "$tmp"
   return $rc
 }
 
@@ -906,8 +922,7 @@ install_linux_packages() {
 
   # Install Rust
   if ! command -v rustup &>/dev/null && [[ "$INSTALL_MODE" == "full" ]]; then
-    lib_load installer
-    installer_run rust sh -- -y || report_failure Rust
+    install_linux_rust || report_failure Rust
     if [[ -f "$HOME/.cargo/env" ]]; then
       source "$HOME/.cargo/env"
     fi

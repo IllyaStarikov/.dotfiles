@@ -168,15 +168,6 @@ test_wezterm_repository_is_added_only_with_its_key() {
 
 # ── Pinned releases ─────────────────────────────────────────────────────────
 
-# Make curl deliver an archive as the release of a tool, and put its digest in the sandbox's
-# urls.json. Usage: serve_release <name> <archive>
-serve_release() {
-  fake_download "$2"
-  jq --arg name "$1" --arg sha "$(sha256_of "$2")" \
-    '.releases[$name] |= (.linux_x86_64_sha256 = $sha | .linux_arm64_sha256 = $sha)' \
-    "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
-}
-
 # Release an executable, as a tar or zip archive. It records its calls as release-<name>.
 # Usage: serve_binary <name> <tar.gz|zip> [body of the fake]
 serve_binary() {
@@ -201,10 +192,11 @@ serve_binary() {
 
 test_every_release_has_a_download_and_a_digest_per_architecture() {
   local name arch url
-  for name in neovim gitleaks fnm lazygit starship; do
+  local -a places=('github\.com/.*/releases/download/v' 'static\.rust-lang\.org/rustup/archive/')
+  for name in neovim gitleaks fnm lazygit starship rustup; do
     for arch in x86_64 arm64; do
       url="$(jq -r ".releases.$name.linux_$arch" "$DOTFILES_DIR/config/urls.json")"
-      assert_match "$url" '^https://github\.com/.*/releases/download/v[0-9.]+/' "$name $arch"
+      assert_match "$url" "^https://(${(j:|:)places})[0-9.]+/" "$name $arch"
       assert_match "$(jq -r ".releases.$name.linux_${arch}_sha256" \
         "$DOTFILES_DIR/config/urls.json")" '^[0-9a-f]{64}$' "$name $arch"
     done
@@ -337,6 +329,41 @@ test_other_distributions_package_lazygit() {
     assert_equals "$RC" 0 "$OUT_END"
     assert_contains "$(calls)" "sudo $install lazygit"
     assert_not_contains "$(calls)" "copr" "a third-party repository was added"
+  done
+}
+
+# ── Rust ────────────────────────────────────────────────────────────────────
+
+# The installer is a program, not an archive, and it acts as rustup under any other name.
+test_rust_comes_from_its_verified_installer() {
+  local digest machine target
+  local -a leftovers
+  for digest machine target in \
+    right x86_64 x86_64-unknown-linux-gnu \
+    right aarch64 aarch64-unknown-linux-gnu \
+    wrong x86_64 x86_64-unknown-linux-gnu; do
+    new_sandbox
+    fake_linux_tools
+    fake alacritty
+    fake wezterm
+    fake_nvim 0.13.0
+    fake uname "echo $machine"
+    print -r -- $'#!/bin/sh\n'"echo \"run \${0##*/} \$*\" >>'$SB_CALLS'" >"$SANDBOX/release"
+    serve_release rustup "$SANDBOX/release"
+    [[ $digest == right ]] || cp "$DOTFILES_DIR/config/urls.json" "$SB_REPO/config/urls.json"
+    run_install_code apt full 'install_linux_packages; print -r -- "failed=[$FAILED_ITEMS]"'
+    assert_equals "$RC" 0 "$digest $machine: $OUT_END"
+    assert_match "$(calls | grep '^curl ')" "/$target/rustup-init\$" "$digest $machine"
+    if [[ $digest == right ]]; then
+      assert_equals "$(calls | grep '^run ')" "run rustup-init -y" "$machine"
+      assert_contains "$OUT" "failed=[]" "$machine"
+    else
+      assert_not_contains "$(calls)" "run rustup-init" "a program with a wrong digest was run"
+      assert_contains "$OUT" "sha256 mismatch"
+      assert_contains "$OUT" "failed=[Rust]"
+    fi
+    leftovers=("$SANDBOX"/tmp/*(DN))
+    assert_empty "$leftovers" "$digest $machine: temporary files"
   done
 }
 

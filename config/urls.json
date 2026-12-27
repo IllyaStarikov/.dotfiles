@@ -1,15 +1,13 @@
 {
-  "_comment": "Installer URLs. The flat string form (.installers.<name>) is the canonical URL — pinned to a specific commit/tag where possible. The matching .installers.<name>_sha256 sibling holds the sha256 of the script at that URL, OR is null for Rust, whose installer changes at that address with each release of rustup. The one of Starship is for macOS only. src/lib/installer.zsh reads both and either verifies before exec or falls back to TLS-min only.",
+  "_comment": "Installer URLs. The flat string form (.installers.<name>) is the canonical URL — pinned to a specific commit/tag where possible. The matching .installers.<name>_sha256 sibling holds the sha256 of the script at that URL, OR an explicit null for an installer without a pinned address (none at the moment). The one of Starship is for macOS only. src/lib/installer.zsh reads both and either verifies before exec or falls back to TLS-min only.",
   "installers": {
     "homebrew": "https://raw.githubusercontent.com/Homebrew/install/5753984d1eb214c40e86489416be2d38972f836a/install.sh",
     "homebrew_sha256": "f3e91784ffeda32bc397de7acc1154724cc47522a459c9ac656cca176eeba457",
     "starship": "https://raw.githubusercontent.com/starship/starship/402e9cac5789d7ca98f630ba8d3009f6f0859db3/install/install.sh",
-    "starship_sha256": "52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc33cc8fbb",
-    "rust": "https://sh.rustup.rs",
-    "rust_sha256": null
+    "starship_sha256": "52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc33cc8fbb"
   },
   "releases": {
-    "_comment": "Binaries for Linux: Neovim if the packaged one is older than .minimum, gitleaks if the packaged one lacks the command that the pre-commit hook runs, fnm, Starship, and lazygit on Debian and Ubuntu, which package an old one or none. The URLs and sha256 digests (published on the GitHub release page) of a tool change together.",
+    "_comment": "Binaries for Linux: Neovim if the packaged one is older than .minimum, gitleaks if the packaged one lacks the command that the pre-commit hook runs, fnm, Starship, rustup-init, which installs rustup and the stable toolchain, and lazygit on Debian and Ubuntu, which package an old one or none. The URLs and sha256 digests of a tool change together. The digests are published on the GitHub release page, and for rustup at the URL with .sha256 after it.",
     "neovim": {
       "minimum": "0.12",
       "version": "v0.13.0",
@@ -41,6 +39,12 @@
       "linux_x86_64_sha256": "e37c84a07c3ed34da273934c2474380ddac1f1c67a6593051e8a938b04e3e168",
       "linux_arm64": "https://github.com/starship/starship/releases/download/v1.28.1/starship-aarch64-unknown-linux-musl.tar.gz",
       "linux_arm64_sha256": "d75976c3c9dc52da148657e7615ac04f7aa93ae0c87e5c67cd938e252812bdb4"
+    },
+    "rustup": {
+      "linux_x86_64": "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init",
+      "linux_x86_64_sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+      "linux_arm64": "https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-unknown-linux-gnu/rustup-init",
+      "linux_arm64_sha256": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
     }
   },
   "apis": {

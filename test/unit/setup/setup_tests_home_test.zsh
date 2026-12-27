@@ -27,7 +27,7 @@ test_setup_tests_run_on_their_own_and_leave_home_alone() {
       XDG_CONFIG_HOME="$decoy/.config" XDG_CACHE_HOME="$decoy/.cache" \
       XDG_STATE_HOME="$decoy/.local/state" XDG_DATA_HOME="$decoy/.local/share" \
       zsh -f "$DOTFILES_DIR/test/$file" </dev/null 2>&1)" || rc=$?
-    assert_equals "$rc" 0 "$file: ${(F)${(@f)OUT}[-5,-1]}"
+    assert_equals "$rc" 0 "$file: $(print -r -- "$OUT" | tail -n 5)"
     assert_contains "$OUT" "PASSED" "$file ran no checks"
     assert_equals "$(tree_listing "$decoy")" "$before" "$file changed HOME"
     leftovers=("$tmp"/*(DN))

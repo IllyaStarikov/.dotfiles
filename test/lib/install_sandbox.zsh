@@ -115,6 +115,15 @@ sha256_of() {
   (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1") | awk '{print $1}'
 }
 
+# Make curl deliver a file as the Linux release of a tool, and put its digest in the sandbox's
+# urls.json. Usage: serve_release <name> <file>
+serve_release() {
+  fake_download "$2"
+  jq --arg name "$1" --arg sha "$(sha256_of "$2")" \
+    '.releases[$name] |= (.linux_x86_64_sha256 = $sha | .linux_arm64_sha256 = $sha)' \
+    "$DOTFILES_DIR/config/urls.json" >"$SB_REPO/config/urls.json"
+}
+
 # Replace the Homebrew lists by one or two packages each: installing all of them is slow.
 use_short_package_lists() {
   local lists='{"core": ["git", "coreutils"], "dev": ["go"], "lsp": ["gopls"],
