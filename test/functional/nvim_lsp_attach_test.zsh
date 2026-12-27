@@ -86,6 +86,8 @@ function fake_server(name)
   end
 end
 
+-- init.lua loads the mappings before a plugin loads lsp.lua.
+dofile(vim.env.DOTFILES_DIR .. "/src/neovim/keymaps/lsp.lua")
 lsp = require("lsp")
 lsp.setup()
 for _, path in ipairs(vim.api.nvim_get_runtime_file("lsp/*.lua", true)) do
@@ -203,7 +205,7 @@ for _, case in ipairs({
 }) do
   open(case[1], case[2])
   local missing = {}
-  for _, lhs in ipairs({ "gd", "gD", "gr", "gi", "gl", "<F2>", "<F4>", "[d", "]d" }) do
+  for _, lhs in ipairs({ "gd", "gD", "gr", "gi", "gl", "<F2>", "<F4>" }) do
     if not vim.startswith(desc(lhs), "[LSP]") then
       table.insert(missing, lhs)
     end
@@ -518,20 +520,15 @@ LUA
   assert_equals "$REPLY" "buffer=1 nowait=1 [LSP] Find references"
 }
 
-test_diagnostic_jumps_open_a_float_without_a_deprecation() {
+# These are Neovim's own keys: a mapping of the buffer would hide them, and the count with them.
+test_diagnostic_jumps_take_a_count_where_a_server_is_attached() {
   probe <<'LUA'
-local deprecated = {}
-vim.deprecate = function(name)
-  if name:find("float", 1, true) then
-    table.insert(deprecated, name)
-  end
-end
 write("a.lua", { "one", "two", "three" })
 open("a.lua", "lua_ls")
-diagnose("source", { { 1, "ERROR", "first" }, { 3, "ERROR", "last" } })
+diagnose("source", { { 1, "ERROR", "first" }, { 2, "ERROR", "second" }, { 3, "ERROR", "third" } })
 
 local result = {}
-for _, keys in ipairs({ "]d", "[d" }) do
+for _, keys in ipairs({ "2]d", "2[d" }) do
   vim.api.nvim_feedkeys(keys, "xt", false)
   local float
   vim.wait(2000, function()
@@ -549,9 +546,9 @@ for _, keys in ipairs({ "]d", "[d" }) do
   end
   table.insert(result, ("%s line %d: %s"):format(keys, vim.fn.line("."), text))
 end
-return table.concat(result, ", ") .. "; deprecated: " .. table.concat(deprecated, " ")
+return table.concat(result, ", ")
 LUA
-  assert_equals "$REPLY" "]d line 3: last, [d line 1: first; deprecated: "
+  assert_equals "$REPLY" "2]d line 3: third, 2[d line 1: first"
 }
 
 test_every_severity_has_a_visible_sign() {

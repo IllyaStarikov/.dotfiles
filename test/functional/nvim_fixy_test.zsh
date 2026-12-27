@@ -55,6 +55,7 @@ vim.notify = function(msg)
 end
 notify = vim.notify
 
+package.path = vim.env.DOTFILES_DIR .. "/src/neovim/?.lua;" .. package.path
 fixy = dofile(vim.env.DOTFILES_DIR .. "/src/neovim/fixy.lua")
 
 function edit(name, lines)
@@ -372,6 +373,23 @@ LUA
   assert_equals "$REPLY" "same notify=true,true jobs=2"
 }
 
+# The formatter writes the second file as well, with the text that it had.
+test_the_optional_notice_is_only_for_a_format_that_changed_the_text() {
+  probe <<'LUA'
+fixy.setup({ notifications = true })
+local result = {}
+for name, line in vim.spairs({ f = "a=1", g = "a = 1" }) do
+  edit(name, { line })
+  notices = {}
+  fixy.format_buffer()
+  wait_idle()
+  table.insert(result, ("%s: %s"):format(line, table.concat(notices, "; ")))
+end
+return table.concat(result, ", ")
+LUA
+  assert_equals "$REPLY" "a=1: Formatted with fixy, a = 1: "
+}
+
 test_overlapping_formats_of_two_buffers() {
   probe <<'LUA'
 local first = edit("f", { "a=1" })
@@ -464,6 +482,25 @@ return text() .. " " .. table.concat(notices, "; ")
 LUA
   assert_equals "$REPLY" \
     "a=1 Fixy error: stub error; Fixy formatting failed (exit code: 3)"
+}
+
+# Neovim cannot start a script whose interpreter is missing.
+test_a_formatter_that_does_not_start_is_reported_and_leaves_no_state() {
+  probe <<'LUA'
+local stub, broken = vim.g.dotfiles .. "/src/scripts/fixy", vim.env.CASE_DIR .. "/broken"
+vim.fn.writefile({ "#!/no/such/interpreter" }, broken)
+vim.fn.setfperm(broken, "rwx------")
+edit("f", { "a=1" })
+fixy.setup({ cmd = broken })
+local ok = pcall(fixy.format_buffer)
+local result = ("ok=%s flag=%s autoread=%s reported=%s"):format(
+  ok, vim.b._fixy_formatting, vim.bo.autoread, vim.startswith(notices[1] or "", "Failed to start"))
+fixy.setup({ cmd = stub })
+fixy.format_buffer()
+wait_idle()
+return result .. "; " .. text()
+LUA
+  assert_equals "$REPLY" "ok=true flag=nil autoread=nil reported=true; a = 1"
 }
 
 # fixy goes on after a step that fails, and exits 1 when the other steps have changed the file.

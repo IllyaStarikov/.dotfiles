@@ -240,14 +240,6 @@ local function setup_lsp()
       local opts = { buffer = bufnr, silent = true, noremap = true, desc = desc }
       vim.keymap.set(mode, lhs, rhs, vim.tbl_extend("force", opts, extra or {}))
     end
-    local jump = function(count)
-      vim.diagnostic.jump({
-        count = count,
-        on_jump = function(_, buffer)
-          vim.diagnostic.open_float({ bufnr = buffer, scope = "cursor", focus = false })
-        end,
-      })
-    end
 
     -- Keybindings for LSP features:
     map("n", "gd", buf.definition, "Go to definition")
@@ -263,12 +255,6 @@ local function setup_lsp()
     map("n", "<F2>", buf.rename, "Rename symbol")
     map("n", "<F4>", buf.code_action, "Code actions")
     map("n", "gl", vim.diagnostic.open_float, "Show diagnostics") -- Show diagnostics in floating window
-    map("n", "[d", function()
-      jump(-1)
-    end, "Prev diagnostic")
-    map("n", "]d", function()
-      jump(1)
-    end, "Next diagnostic")
   end
 
   -- Enable language servers only if they exist
