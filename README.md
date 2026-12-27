@@ -94,12 +94,12 @@ nvim "+Telescope find_files"  # Fuzzy find everything
 | ------------- | --------------- |
 | `<Space>ff`   | Find files      |
 | `<Space>fg`   | Live grep       |
-| `<Space>e`    | File explorer   |
+| `<Space>oe`   | File explorer   |
 | `<Space>ac`   | AI chat         |
 | `<C-h/j/k/l>` | Navigate splits |
 | `gcc`         | Toggle comment  |
 
-Full reference: [keymaps](src/neovim/keymaps/README.md)
+Full reference: [Neovim keybindings](doc/usage/keybindings/neovim.md)
 
 ## Performance
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env zsh
-# Test: README.md at the top of the repository names files, options and requirements that exist.
-# The commands run in a sandbox, see test/lib/install_sandbox.zsh.
+# Test: README.md at the top of the repository names files, options and requirements that exist,
+# doc/README.md lists the directories below it, and links to a heading on any page work.
+# The commands run in a sandbox, see test/lib/install_sandbox.zsh. unit/nvim/readme_keys_test.zsh
+# checks the keys.
 
 TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 source "$TEST_DIR/lib/install_sandbox.zsh"
@@ -20,6 +22,91 @@ shell_code() {
 # Print the long options in the input, each one once.
 options_in() {
   grep -oE -- '--[a-z][a-z-]*' | sort -u
+}
+
+# Print the Markdown files of the repository, also new ones. Usage: repository_pages [directory]
+repository_pages() {
+  local page
+  git -C "$DOTFILES_DIR" ls-files --cached --others --exclude-standard -- "${1:-.}" \
+    | while IFS= read -r page; do
+      # The files in test/fixtures are samples, and a deleted file is listed until the commit.
+      [[ "$page" == *.md && "$page" != test/fixtures/* && -e "$DOTFILES_DIR/$page" ]] \
+        && print -r -- "$page"
+    done
+  return 0
+}
+
+# Print the links to a heading that a page has, on that page or on another one. Code is left out,
+# because it holds examples.
+links_to_headings() {
+  awk '
+    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
+    fenced { next }
+    {
+      gsub(/`[^`]*`/, "")
+      while (match($0, /([]][(]|href=")[^)"[:space:]]*#[^)"[:space:]]+/)) {
+        link = substr($0, RSTART, RLENGTH)
+        $0 = substr($0, RSTART + RLENGTH)
+        sub(/^([]][(]|href=")/, "", link)
+        if (link !~ /^[a-z]+:/) print link
+      }
+    }
+  ' "$1"
+}
+
+# Print the anchors that GitHub gives the headings of a page. It numbers repeated ones.
+anchors_of() {
+  awk '
+    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
+    fenced || !/^#+ / { next }
+    {
+      sub(/^#+ +/, "")
+      gsub(/[]][(][^)]*[)]/, "")
+      anchor = tolower($0)
+      gsub(/[^a-z0-9 _-]/, "", anchor)
+      gsub(/ /, "-", anchor)
+      print anchor (seen[anchor]++ ? "-" (seen[anchor] - 1) : "")
+    }
+  ' "$1"
+}
+
+# smoke/code_quality_test.zsh checks that the files exist.
+test_links_to_headings_work() {
+  [[ -e "$DOTFILES_DIR/.git" ]] || { skip "not a git checkout"; return; }
+  local page link target
+  local -i count=0
+  repository_pages | while IFS= read -r page; do
+    links_to_headings "$DOTFILES_DIR/$page" | while IFS= read -r link; do
+      target="$DOTFILES_DIR/${page:h}/${link%%\#*}"
+      [[ "$link" == \#* ]] && target="$DOTFILES_DIR/$page"
+      [[ "$target" == *.md ]] || continue
+      count+=1
+      anchors_of "$target" | grep -qxF -- "${link#*\#}" \
+        || fail "$page links to $link, which is not a heading there"
+    done
+  done
+  assert_greater_than $count 10 "the pages should have links to headings"
+}
+
+test_documentation_tree_is_complete() {
+  [[ -e "$DOTFILES_DIR/.git" ]] || { skip "not a git checkout"; return; }
+  local listed page
+  local -a directories=()
+  listed="$(awk '
+    /^## / { on = ($0 == "## Directory Structure") }
+    !on || !/(├|└)── / { next }
+    {
+      nested = !/^(├|└)/
+      sub(/.*(├|└)── /, "")
+      sub(/\/.*/, "")
+      if (!nested) parent = $0
+      print nested ? parent "/" $0 : $0
+    }
+  ' "$DOTFILES_DIR/doc/README.md" | sort)"
+  repository_pages doc | while IFS= read -r page; do
+    [[ "$page" == doc/*/* ]] && directories+=("${${page#doc/}:h}")
+  done
+  assert_equals "$listed" "${(F)${(@ou)directories}}"
 }
 
 test_links_and_pictures_exist() {

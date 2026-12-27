@@ -16,16 +16,16 @@ Everything you need to get started and stay productive.
 
 1. [Prerequisites](setup/README.md#prerequisites)
 2. [macOS Setup](setup/macos.md)
-3. [Post-Installation](setup/README.md#post-installation-setup)
+3. [Post-Installation](setup/README.md#post-installation)
 
 ### Learn the keybindings
 
 1. [Keybinding Overview](usage/keybindings/README.md)
-2. [Neovim keys](usage/keybindings/neovim.md#leader-key-mappings), [tmux keys](usage/keybindings/tmux.md#prefix-key), [Shell keys](usage/keybindings/shell.md#navigation)
+2. [Neovim keys](usage/keybindings/neovim.md#leader-key-prefixes), [tmux keys](usage/keybindings/tmux.md#prefix-key), [Shell keys](usage/keybindings/shell.md#navigation)
 
 ### Fix something broken
 
-1. [Common Issues](setup/troubleshooting.md#common-installation-issues)
+1. [Installation Issues](setup/troubleshooting.md#installation-issues)
 2. [Recovery Procedures](setup/troubleshooting.md#recovery-procedures)
 
 ### Customize my setup
@@ -43,8 +43,8 @@ Everything you need to get started and stay productive.
 ### Improve performance
 
 1. [Modern CLI Replacements](usage/commands/modern-cli.md#replacements)
-2. [Performance Benchmarks](usage/commands/tools-comparison.md)
-3. [Zinit Turbo Mode](guides/terminal/zinit-setup.md#turbo-mode)
+2. [Tools Comparison](usage/commands/tools-comparison.md)
+3. [Zinit Turbo Mode](guides/terminal/zinit-setup.md)
 
 ---
 
@@ -120,8 +120,7 @@ doc/
 │   ├── terminal/
 │   ├── development/
 │   └── tools/
-├── assets/         # Build artifacts and demos
-└── skeleton/       # Documentation templates
+└── assets/         # Build artifacts and demos
 ```
 
 ---
