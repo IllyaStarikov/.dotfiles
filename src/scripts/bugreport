@@ -1350,6 +1350,8 @@ collect_terminal_info() {
     if command -v nvim >/dev/null 2>&1; then
         {
             echo "=== LSP Servers Health Check ==="
+            # The packages of Mason are read from its directory: loading Mason asks its
+            # registry on the network. The probe becomes one line, so it has no comments.
             local lsp_probe='
                 local function list(title, names)
                   table.sort(names)
@@ -1359,9 +1361,9 @@ collect_terminal_info() {
                 io.stdout:write("Log file: " .. vim.lsp.log.get_filename() .. "\n")
                 list("Enabled LSP Configs", vim.tbl_map(function(config) return config.name end,
                   vim.lsp.get_configs({ enabled = true })))
-                local ok, mason = pcall(require, "mason-registry")
-                list("Mason Installed Packages",
-                  ok and mason.get_installed_package_names() or { "Mason not available" })'
+                local packages = vim.fn.stdpath("data") .. "/mason/packages"
+                list("Mason Installed Packages", vim.fn.isdirectory(packages) == 1
+                  and vim.fn.readdir(packages) or { "Mason not available" })'
             timeout 5 env "${NVIM_WITHOUT_DOWNLOADS[@]}" \
                 nvim --headless -c "lua ${lsp_probe//$'\n'/ }" -c "qa!" 2>&1 | sanitize \
                 || echo "Unable to get LSP info (timed out or failed)"

@@ -1095,10 +1095,14 @@ test_lsp_report_lists_configured_servers() {
   assert_contains "$report" "Mason not available"
   assert_not_contains "$report" "deprecated"
 
-  print -r -- 'return { get_installed_package_names = function() return { "stylua" } end }' \
+  # Mason asks its registry on the network when it is loaded, so the report reads its directory.
+  print -r -- 'io.open(vim.env.HOME .. "/mason-was-loaded", "w"):close()
+    return { get_installed_package_names = function() return { "from-mason" } end }' \
     > "$RUN_HOME/.config/nvim/lua/mason-registry.lua"
+  mkdir -p "$RUN_HOME/.local/share/nvim/mason/packages/stylua"
   run_copy lsp_mason "$collect" collect_terminal_info > "$SANDBOX/lsp_mason.log" 2>&1
   assert_contains "$(<"$COPY/lsp_health.txt")" "  - stylua"
+  assert_empty "$(print -l "$RUN_HOME"/mason-was-loaded(N))" "Should not load Mason"
 }
 
 # A process for each line makes a run with long logs take minutes.
