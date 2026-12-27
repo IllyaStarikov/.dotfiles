@@ -524,5 +524,13 @@ LUA
   done
 }
 
+test_tab_line_commands_come_only_from_the_plugin() {
+  nvim_sandbox_config <<'LUA'
+-- The sandbox has no bufferline.nvim, so none of its commands may exist here.
+local names = vim.fn.getcompletion("BufferLine", "command")
+assert(#names == 0, "commands without their plugin: " .. vim.inspect(names))
+LUA
+}
+
 run_test_functions
 run_tests

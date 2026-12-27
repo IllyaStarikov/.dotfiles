@@ -400,5 +400,26 @@ assert(vim.o.ambiwidth == "single", "ambiwidth is " .. vim.o.ambiwidth)
 LUA
 }
 
+test_the_html_export_can_be_added() {
+  nvim_sandbox_config <<'LUA'
+vim.cmd("packadd nvim.tohtml")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "exported text" })
+vim.cmd("TOhtml page.html")
+local page = table.concat(vim.fn.readfile("page.html"), "\n")
+assert(page:find("<html", 1, true) and page:find("exported text", 1, true), page)
+LUA
+}
+
+test_runtime_plugins_that_nothing_uses_stay_off() {
+  nvim_sandbox_config <<'LUA'
+-- plugins.lua also turns the archive plugins off, but it is empty in the sandbox.
+for _, group in ipairs({ "gzip", "tar" }) do
+  assert(vim.fn.exists("#" .. group) == 0, group .. " is loaded")
+end
+local spellfile = vim.api.nvim_get_autocmds({ event = "SpellFileMissing" })
+assert(#spellfile == 0, "a missing spell file would be downloaded: " .. vim.inspect(spellfile))
+LUA
+}
+
 run_test_functions
 run_tests

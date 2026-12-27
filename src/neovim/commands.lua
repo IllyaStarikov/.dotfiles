@@ -534,29 +534,6 @@ api.nvim_create_user_command("Messages", function()
   api.nvim_set_current_buf(messages_buf)
 end, { desc = "Show messages in buffer" })
 
--- Tabline debugging is now handled by bufferline.nvim plugin
--- Use :BufferLineDebug for buffer line debugging
-
--- Bufferline refresh command
-api.nvim_create_user_command("BufferLineRefresh", function()
-  -- Force reload bufferline with current theme colors
-  if pcall(require, "bufferline") then
-    -- Check if theme is available and force re-setup
-    local theme_ok, theme = pcall(require, "tokyonight.colors")
-    if theme_ok then
-      -- Initialize theme colors (side effect updates global state)
-      theme.setup()
-      -- Force re-setup
-      vim.schedule(function()
-        vim.cmd("Lazy reload bufferline.nvim")
-      end)
-    end
-    vim.notify("Bufferline refreshed with current theme")
-  else
-    vim.notify("Bufferline not loaded", vim.log.levels.WARN)
-  end
-end, { desc = "Refresh bufferline with current theme colors" })
-
 -- =============================================================================
 -- AI MODEL COMMANDS
 -- =============================================================================

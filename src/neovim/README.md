@@ -124,8 +124,8 @@ intentionally come from the runtime ftplugin (`g.markdown_folding`, see
 - **Minuet**: AI inline completion suggestions
 - **Backends**: local MLX server or Ollama (`<leader>aM` / `<leader>aO`),
   model size switching via `<leader>a1`-`a3`
-- **Commands**: `:AIInfo` lists them. On a work machine neither plugin loads and these commands do
-  not exist.
+- **Commands**: `:AIInfo` lists them. On a work machine neither plugin loads, and these commands
+  and the `<leader>a` keys do not exist.
 
 ## Performance
 
