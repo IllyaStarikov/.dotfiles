@@ -244,6 +244,32 @@ test_ubuntu_jobs_have_the_packages_of_cortex() {
   done
 }
 
+# No Linux job has these programs, so the checks that need one would be skipped everywhere.
+test_macos_jobs_have_the_programs_that_the_checks_need() {
+  local entry formula file
+  local -a reply installed
+  local -aU checked
+  local -a needs=(
+    eza unit/config/aliases_test.zsh
+    markdownlint-cli unit/config/language_test.zsh
+    markdownlint-cli unit/setup/symlinks_test.zsh
+    starship functional/zsh_test.zsh
+    starship unit/config/theme_prompt_test.zsh
+    starship unit/config/zsh_startup_test.zsh
+  )
+  run_test_jobs
+  for entry in "${(@M)TEST_JOBS:#test * macOS}"; do
+    installed=(${=${(M)${(f)JOB_CALLS[$entry]}:#brew install *}})
+    files_run_by "$entry"
+    for formula file in "${needs[@]}"; do
+      (( ${reply[(Ie)$file]} )) || continue
+      checked+=("$file")
+      assert_contains " $installed " " $formula " "$entry: $file needs $formula"
+    done
+  done
+  assert_equals "${#checked}" "$(( ${#needs} / 2 ))" "test files that a macOS job runs"
+}
+
 # With the GNU versions of date, sed and others first in PATH, code that fails on a Mac is green.
 test_macos_tests_use_the_programs_of_the_system() {
   new_runner

@@ -96,6 +96,9 @@ servers and no treesitter parsers besides those of Neovim.
 On macOS the tests run with the programs of the system. The GNU versions from Homebrew accept
 options that these do not know, so they stay out of `PATH`.
 
+`install-test-tools` installs eza, markdownlint and starship on macOS only. The checks that need one
+of them are skipped on Linux.
+
 `e2e.yml` runs `--stress --e2e` every night, and the tests of fixy, kitty and WezTerm with the
 formatters and the terminals installed. `performance/performance_test.zsh` runs nowhere: its limits
 are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails when any
@@ -108,8 +111,7 @@ each run lists what it skipped. The largest groups:
 
 - completion and diagnostics with a language server (`functional/lsp_completion_test.zsh`,
   `functional/nvim_lsp_attach_test.zsh`)
-- latexmk and markdownlint (`unit/config/language_test.zsh`)
-- the prompt of starship (`unit/config/theme_prompt_test.zsh`)
+- latexmk (`unit/config/language_test.zsh`)
 
 ### Linting (`lint.yml`)
 

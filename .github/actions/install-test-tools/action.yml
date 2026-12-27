@@ -6,16 +6,18 @@ description: >-
 runs:
   using: composite
   steps:
-    # The tests of the Neovim autocommands need shellcheck. The other linters are missing, because
-    # lint.yml runs them in pinned versions. So is gitleaks on Linux: the one in Ubuntu has no
-    # `dir` command, which the tests use, and security.yml scans there.
+    # The tests of the Neovim autocommands need shellcheck, and markdownlint is here for the tests
+    # of its configuration. The other linters are missing, because lint.yml runs them in pinned
+    # versions. So is gitleaks on Linux: the one in Ubuntu has no `dir` command, which the tests
+    # use, and security.yml scans there.
     - name: install the packages
       shell: bash
       run: |
         if [[ "$RUNNER_OS" == macOS ]]; then
           # The runner and some tests need timeout, which Homebrew links from coreutils. The other
           # GNU programs stay out of PATH, because the dotfiles run with those of macOS.
-          brew install bash coreutils fzf gitleaks lua ripgrep shellcheck tmux
+          brew install bash coreutils eza fzf gitleaks lua markdownlint-cli ripgrep shellcheck \
+            starship tmux
         else
           sudo apt-get update -qq
           # The Python packages are those that the cortex command needs (src/cortex/setup.py).
