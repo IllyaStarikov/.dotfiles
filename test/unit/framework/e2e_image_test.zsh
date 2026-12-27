@@ -69,6 +69,19 @@ add_files() {
   (cd "$CONTEXT" && print -rN -- "$@" | xargs -0 touch)
 }
 
+# Print a file that git ignores because of each pattern in .gitignore, and for a pattern that
+# applies to files in every directory another one further down.
+ignored_files() {
+  local pattern
+  for pattern in ${(f)"$(<"$DOTFILES_DIR/.gitignore")"}; do
+    [[ "$pattern" == [\#!]* ]] && continue
+    pattern="${${pattern#\*\*/}//\*/1}"
+    [[ "$pattern" == */* ]] || print -r -- "src/tool/$pattern"
+    [[ "$pattern" == */ ]] && pattern+=file
+    print -r -- "$pattern"
+  done
+}
+
 test_images_contain_the_tracked_files_and_nothing_private() {
   local sent expected minimal="$TEST_TMP_DIR/minimal"
   mkdir "$minimal"
@@ -87,7 +100,8 @@ test_images_contain_the_tracked_files_and_nothing_private() {
     .env config/.env.local \
     dotfiles_bugreport_20260101_000000.tar.gz bugreport_20260101_000000/system/info.txt \
     nvim.log src/tool/debug.log test/logs/e2e_1/test.log test/reports/1.txt test/test-results.xml \
-    src/tool/{__pycache__,.pytest_cache,.ruff_cache}/1 .DS_Store src/.DS_Store
+    src/tool/{__pycache__,.pytest_cache,.ruff_cache,tool.egg-info}/1 .DS_Store src/.DS_Store
+  add_files "${(@f)$(ignored_files)}"
   cp "$DOTFILES_DIR/.dockerignore" "$CONTEXT/" || { fail "There is no .dockerignore"; return; }
 
   sent="$(sent_files "$CONTEXT" test/e2e/Dockerfile.ubuntu)" \

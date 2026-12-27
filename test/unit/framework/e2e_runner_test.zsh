@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# Tests of test/e2e/runner.zsh and its README, with a stand-in for docker.
+# Tests of test/e2e/runner.zsh, its README and the set of images, with a stand-in for docker.
 
 source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
 
@@ -73,6 +73,18 @@ test_help_states_the_time_limits_in_use() {
     [[ "$DOCKER_CALLS" =~ 'timeout ([0-9]+) zsh' ]] || return
     assert_contains "$help" "$((match[1] / 60)) minutes" "$option"
   done
+}
+
+test_ci_builds_every_image() {
+  local -a built images=("$DOTFILES_DIR"/**/Dockerfile*(N.))
+  images=("${(@)images#$DOTFILES_DIR/}")
+  built=("${(@f)$(sed -nE "s/^ *dockerfile: '([^']+)'$/\1/p" \
+    "$DOTFILES_DIR/.github/workflows/e2e.yml")}")
+  assert_equals "${(oj: :)built}" "${(oj: :)images}" "e2e.yml builds every Dockerfile"
+
+  run_e2e
+  assert_match "$DOCKER_CALLS" "build .* -f $DOTFILES_DIR/(${(j:|:)built}) " \
+    "the local run builds one of them"
 }
 
 # ── README.md ───────────────────────────────────────────────────────────────

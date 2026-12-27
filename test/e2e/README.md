@@ -82,7 +82,8 @@ repository. All output is in the log of the job.
   the linked zsh, Neovim and git edit a file, commit it and find it. Neovim has no plugins there
 
 The images contain everything in the checkout that `.dockerignore` at the top of the repository
-does not list. Add new kinds of private or generated files there as well as to `.gitignore`.
+does not list. Docker does not read `.gitignore`, so add new kinds of private or generated files
+to both. `e2e_image_test.zsh` fails when `.dockerignore` misses one that `.gitignore` has.
 
 Tests of these scripts are in `test/unit/framework/`: `e2e_runner_test.zsh`,
 `e2e_container_test.zsh` and `e2e_image_test.zsh`. They need no running Docker.
