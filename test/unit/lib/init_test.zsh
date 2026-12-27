@@ -1,16 +1,7 @@
 #!/usr/bin/env zsh
 # Unit tests for init.zsh and lib.zsh (library loader)
 
-# Get the test directory path
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
-
-# Set up test environment
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-# Test framework
-source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 # Run code in a clean zsh, in a script file as the callers do: `zsh -c` can report
 # success for an error that ends a script. Sets RC, OUT and ERR.

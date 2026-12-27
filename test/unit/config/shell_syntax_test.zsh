@@ -3,7 +3,7 @@
 #
 # Runs it on throwaway repositories that hold copies of the repo's scripts.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly REPO="$TEST_TMP_DIR/repo"
 

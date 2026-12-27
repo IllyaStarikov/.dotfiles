@@ -4,10 +4,7 @@
 # This file checks what has to hold for all snippets, so that a new one is covered as soon as it
 # is written. snippet_expansion_test.zsh compares the text that single snippets insert.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 describe "Neovim snippets"

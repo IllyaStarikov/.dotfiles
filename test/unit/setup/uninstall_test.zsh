@@ -6,11 +6,7 @@
 # DOTFILES_DIR variable, so running the checkout's own script with --full would
 # delete the checkout. run_uninstall refuses any path outside TEST_TMP_DIR.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly WORK="$TEST_TMP_DIR/uninstall"
 readonly REPO="$WORK/dotfiles"

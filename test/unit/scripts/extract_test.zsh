@@ -2,9 +2,7 @@
 # Behavioral tests for extract: build real archives, unpack them, and look at
 # the files and the exit status.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 EXTRACT="$DOTFILES_DIR/src/scripts/extract"
 WORK="$(mktemp -d "$TEST_TMP_DIR/extract.XXXXXX")"

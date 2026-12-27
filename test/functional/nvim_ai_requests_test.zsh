@@ -3,10 +3,7 @@
 # ghost text and the completion menu are two frontends of one plugin. No request leaves the
 # machine: `curl` is a stand-in that records what it was asked for.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 nvim_embed_setup blink.cmp LuaSnip minuet-ai.nvim plenary.nvim lazy.nvim || exit 77

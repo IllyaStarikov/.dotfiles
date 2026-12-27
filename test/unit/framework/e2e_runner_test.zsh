@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # Tests of test/e2e/runner.zsh, its README and the set of images, with a stand-in for docker.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly RUNNER="$DOTFILES_DIR/test/e2e/runner.zsh"
 readonly README="$DOTFILES_DIR/test/e2e/README.md"

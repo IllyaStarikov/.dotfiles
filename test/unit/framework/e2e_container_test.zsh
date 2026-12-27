@@ -4,7 +4,7 @@
 # It runs here with a home directory like the one in the images and a small stand-in for the
 # repository, whose setup and configuration work or are broken in one way.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly E2E_SCRIPT="$DOTFILES_DIR/test/e2e/docker-e2e-test.zsh"
 readonly LAZY_NVIM="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/lazy.nvim"

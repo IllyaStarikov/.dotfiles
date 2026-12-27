@@ -157,7 +157,7 @@ test_latexmkrc_shell_escape() {
       "$engine.tex" 2>&1)"
     assert_file_exists "ran-$engine" "-shell-escape should opt in for $engine: $out"
   done
-  cd "$DOTFILES_DIR"
+  cd "$TEST_TMP_DIR"
 }
 
 # A .bbl that came without its .bib cannot be generated again.
@@ -186,7 +186,7 @@ test_latexmkrc_clean_bbl() {
   done
   assert_file_exists shipped.bbl "latexmk -c should keep a .bbl that has no .bib"
   [[ ! -e generated.bbl ]] || fail "latexmk -c should delete a .bbl it can generate again"
-  cd "$DOTFILES_DIR"
+  cd "$TEST_TMP_DIR"
 }
 
 # latexmk has no glossary support of its own.
@@ -215,7 +215,7 @@ test_latexmkrc_glossaries() {
   out="$("${build[@]}" changes.tex 2>&1)"
   assert_equals "$?" 0 "A change history should not fail the build: $out"
   assert_contains "$(cat changes.gls 2>&1)" "Rewritten" "The change history should be sorted"
-  cd "$DOTFILES_DIR"
+  cd "$TEST_TMP_DIR"
 }
 
 # Poll until file $1 has at least $2 lines that match $3, for up to 60 seconds.
@@ -263,7 +263,7 @@ EOF
   fi
   kill "$latexmk_pid" 2>/dev/null
   wait "$latexmk_pid" 2>/dev/null
-  cd "$DOTFILES_DIR"
+  cd "$TEST_TMP_DIR"
 }
 
 # With --debug every bibliography run prints biber's internals.
@@ -282,7 +282,7 @@ test_latexmkrc_biber_command() {
   out="$(PATH="$dir/bin:$PATH" latexmk -norc -r "$LANGUAGE_DIR/latexmkrc" -pdf cited.tex 2>&1)"
   assert_file_exists biber.args "latexmk should run biber: $out"
   assert_not_contains "$(cat biber.args 2>&1)" "debug" "biber should not run in debug mode"
-  cd "$DOTFILES_DIR"
+  cd "$TEST_TMP_DIR"
 }
 
 test_markdownlint_config() {

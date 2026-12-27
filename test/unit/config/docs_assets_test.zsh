@@ -1,10 +1,7 @@
 #!/usr/bin/env zsh
 # Test: doc/assets/README.md lists the files of the demo, and the demo of fixy shows what fixy does.
 
-TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly ASSETS="$DOTFILES_DIR/doc/assets"
 

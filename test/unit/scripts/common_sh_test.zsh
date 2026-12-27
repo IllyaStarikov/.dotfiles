@@ -1,9 +1,7 @@
 #!/usr/bin/env zsh
 # Behavioral tests for common.sh: source it and call what it defines.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 COMMON_LIB="$DOTFILES_DIR/src/scripts/common.sh"
 WORK="$(mktemp -d "$TEST_TMP_DIR/common.XXXXXX")"

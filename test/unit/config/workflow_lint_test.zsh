@@ -3,7 +3,7 @@
 #
 # Runs its jobs with fake linters, see test/lib/workflow_sandbox.zsh.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
 
 # Start with a new runner on which the installation of every linter works, and every linter

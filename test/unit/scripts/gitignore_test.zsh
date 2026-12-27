@@ -2,10 +2,7 @@
 # Tests for src/git/gitignore. It applies to every repository on the machine, and ripgrep and fd
 # hide what it matches, so it must never match a file that a project would commit.
 
-export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/gitignore-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitignore.XXXXXX")"
 readonly GITIGNORE="$DOTFILES_DIR/src/git/gitignore"

@@ -4,7 +4,7 @@
 # Tests that all scripts in src/scripts/ can run. What each one does is tested
 # in test/unit/scripts/.
 
-source "${TEST_DIR}/lib/framework.zsh"
+source "${0:A:h:h}/lib/framework.zsh"
 
 # The scripts read and write below HOME. A private one also keeps the user's
 # ~/.zshenv from changing PATH.

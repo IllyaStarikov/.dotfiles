@@ -3,10 +3,7 @@
 # languages that have them. This asks the configuration without plugins, see
 # test/lib/nvim_sandbox.zsh, so it does not check that the programs are installed.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
 
 # The language server and the file extension of each language that the page may name

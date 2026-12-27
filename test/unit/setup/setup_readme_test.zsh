@@ -2,11 +2,7 @@
 # src/setup/README.md describes the setup scripts as they are. The scripts run in a sandbox,
 # see test/lib/install_sandbox.zsh.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/install_sandbox.zsh"
 
 README="$DOTFILES_DIR/src/setup/README.md"

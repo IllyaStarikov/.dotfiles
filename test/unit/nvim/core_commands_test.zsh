@@ -2,10 +2,7 @@
 # Test: behaviour of the commands in src/neovim/commands.lua and of the selection helper in
 # src/neovim/utils.lua, run in a sandboxed Neovim (see test/lib/nvim_sandbox.zsh).
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
 
 nvim_sandbox_init || exit $?

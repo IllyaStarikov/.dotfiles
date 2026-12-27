@@ -2,9 +2,7 @@
 # src/scripts/README.md describes the scripts as they are: each one has a row in
 # the table, and the examples use options that the scripts have.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 SCRIPTS_DIR="$DOTFILES_DIR/src/scripts"
 README="$SCRIPTS_DIR/README.md"

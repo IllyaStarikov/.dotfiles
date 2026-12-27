@@ -4,7 +4,7 @@
 #
 # See test/lib/workflow_sandbox.zsh for how the jobs run.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
 
 readonly APPLY_THEME='mkdir -p "$XDG_CONFIG_HOME/theme"

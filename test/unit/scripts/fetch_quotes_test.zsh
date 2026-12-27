@@ -2,9 +2,7 @@
 # Behavioral tests for fetch-quotes: run it with a stand-in for curl, so that
 # nothing here uses the network.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 FETCH_QUOTES="$DOTFILES_DIR/src/scripts/fetch-quotes"
 WORK="$(mktemp -d "$TEST_TMP_DIR/quotes.XXXXXX")"

@@ -4,7 +4,7 @@
 # Runs its targets in a directory where every script of this repo that a target may start is a
 # stand-in, which only records its arguments.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 command -v make >/dev/null || skip_file "make is not installed"
 [[ -x /bin/zsh ]] || skip_file "the Makefile needs /bin/zsh"

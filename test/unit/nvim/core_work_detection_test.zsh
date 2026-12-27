@@ -2,10 +2,7 @@
 # Test: how src/neovim/work-init.lua and work.lua map a hostname to a work profile.
 # Uses a made-up config/hosts.json and a stubbed hostname.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
 
 nvim_sandbox_init || exit $?

@@ -120,7 +120,7 @@ else
 fi
 
 # Clean up
-cd "$DOTFILES_DIR"
+cd "$TEST_TMP_DIR"
 rm -rf "$TEST_WORKSPACE"
 
 run_tests

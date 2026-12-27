@@ -2,11 +2,7 @@
 # The JSON files in config/: something reads each of them, the settings in them have an
 # effect, and config/README.md describes them as they are.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:A:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 CONFIG="$DOTFILES_DIR/config"
 README="$CONFIG/README.md"

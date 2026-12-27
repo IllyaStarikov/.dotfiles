@@ -4,16 +4,7 @@
 # scripts), and it previously had zero coverage. All tests are offline:
 # the network fetch is mocked, fixtures live under TEST_TMP_DIR.
 
-# Get the test directory path
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
-
-# Set up test environment
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-# Test framework
-source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 # Source the library under test
 source "${DOTFILES_DIR}/src/lib/installer.zsh"

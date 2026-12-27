@@ -3,11 +3,7 @@
 # Tests command fallback behavior
 
 # Set up test environment
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-# Source test framework
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 describe "fallback script behavioral tests"
 

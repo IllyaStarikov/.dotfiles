@@ -4,12 +4,7 @@
 # Each case runs in its own `nvim --clean` that loads only fixy.lua, with a stub in place of the
 # fixy script. It needs no plugins and no network.
 
-TEST_DIR="${0:A:h:h}"
-export DOTFILES_DIR="${TEST_DIR:h}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then
   print "SKIP: nvim is not installed"

@@ -2,10 +2,7 @@
 # Checks what plugins/snacks.lua shows with the installed snacks.nvim: the start screen, and the
 # windows that take the place of Neovim's own prompts.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 nvim_embed_setup snacks.nvim || exit 77

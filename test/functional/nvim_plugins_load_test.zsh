@@ -7,10 +7,7 @@
 # Nothing is installed or downloaded: CI=true turns that off in lazy.nvim, Mason is a stand-in,
 # blink.cmp uses the matcher that it does not have to download, and curl and wget reach nothing.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 command -v nvim >/dev/null 2>&1 || skip_file "nvim is not installed"
 nvim_plugins_synced || skip_file "the Neovim plugins are not installed"

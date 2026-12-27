@@ -6,10 +6,7 @@
 # keymaps_lazy_plugins_test.zsh covers the keys of plugins that are not loaded yet, and the files
 # in test/functional/ the settings of single plugins.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
 source "$TEST_DIR/lib/nvim_full.zsh"
 

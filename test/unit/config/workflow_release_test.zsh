@@ -4,7 +4,7 @@
 # Builds the archives of a release from the working tree with the script in the workflow, and
 # installs from them in a throwaway home directory. See test/lib/workflow_sandbox.zsh.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
 
 readonly INSTALLER="$DOTFILES_DIR/.github/release/install.sh"

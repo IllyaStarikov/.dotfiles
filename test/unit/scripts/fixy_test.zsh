@@ -1,10 +1,7 @@
 #!/usr/bin/env zsh
 # Behavioral tests for fixy, the universal formatter
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 describe "fixy formatter behavioral tests"
 
@@ -963,7 +960,7 @@ test_several_files_sequentially_and_in_parallel() {
 
 run_test_functions
 
-cd "$DOTFILES_DIR"
+cd "$TEST_TMP_DIR"
 cleanup_test
 run_tests
 exit $?

@@ -7,12 +7,7 @@
 # server has to be installed. Only the ShellCheck and TOML cases start a real one, and skip
 # without it. The case about references needs cursor events, so it drives lib/nvim_embed.lua.
 
-TEST_DIR="${0:A:h:h}"
-export DOTFILES_DIR="${TEST_DIR:h}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then

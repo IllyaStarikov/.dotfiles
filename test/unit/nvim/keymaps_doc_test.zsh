@@ -6,10 +6,7 @@
 # both directions. The installed plugins are only read: Mason is replaced by a stand-in, and
 # CI=true keeps lazy.nvim from installing anything.
 
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then
   echo "[SKIP] nvim is not installed"

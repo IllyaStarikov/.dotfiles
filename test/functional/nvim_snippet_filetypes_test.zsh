@@ -3,10 +3,7 @@
 # their own, together with the installed friendly-snippets, what it asks of LuaSnip, and the list
 # of snippets that <leader>sl opens.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 nvim_embed_setup LuaSnip friendly-snippets || exit 77

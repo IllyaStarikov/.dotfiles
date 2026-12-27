@@ -5,11 +5,7 @@
 # and feeds real keys. Cases that need a plugin add only that plugin to the runtime path, from
 # the installed plugin directory, and skip when it is missing. Nothing uses the network.
 
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 if ! command -v nvim >/dev/null 2>&1; then
   echo "[SKIP] nvim is not installed"

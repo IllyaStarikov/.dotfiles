@@ -4,12 +4,7 @@
 # Runs gitsigns.lua in `nvim --clean` with the installed gitsigns, on a file in a temporary git
 # repository.
 
-TEST_DIR="${0:A:h:h}"
-export DOTFILES_DIR="${TEST_DIR:h}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 for tool in nvim git; do
   if ! command -v "$tool" >/dev/null 2>&1; then

@@ -2,10 +2,7 @@
 # Checks plugins/vimtex.lua with the installed VimTeX: the compiler, PDF viewer, syntax and
 # settings.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 nvim_embed_setup vimtex || exit 77

@@ -4,7 +4,7 @@
 #
 # Asks git without a global ignore file, because a new clone has none until the setup links it.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly REPO="$TEST_TMP_DIR/repo"
 git init -q --template= "$REPO"

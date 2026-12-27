@@ -1,16 +1,7 @@
 #!/usr/bin/env zsh
 # Keeps src/lib free of functions that nothing calls: such code goes stale unnoticed.
 
-# Get the test directory path
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
-
-# Set up test environment
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-# Test framework
-source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 # Kept without a caller: LOG has a wrapper for each level, and warn goes with die.
 readonly -a ALLOWED=(TRACE DEBUG INFO ERROR FATAL warn)

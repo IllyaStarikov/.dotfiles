@@ -2,9 +2,7 @@
 # Behavioral tests for validate-configs: run it on this repository, and on a
 # copy of the files it reads with one of them changed.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 VALIDATE_CONFIGS="$DOTFILES_DIR/src/scripts/validate-configs"
 WORK="$(mktemp -d "$TEST_TMP_DIR/validate.XXXXXX")"

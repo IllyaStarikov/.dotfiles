@@ -5,10 +5,7 @@
 # language servers came up. core_startup_test.zsh tests init.lua in more detail without plugins,
 # also on machines that have none.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_full.zsh"
 
 describe "Neovim config with its plugins"

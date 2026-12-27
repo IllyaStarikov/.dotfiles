@@ -4,7 +4,7 @@
 # Commits files with Windows line endings under the names that this repo uses, and checks them out
 # again on a system that asks for Windows line endings.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 git -C "$DOTFILES_DIR" rev-parse HEAD >/dev/null 2>&1 || skip_file "not a git checkout"
 

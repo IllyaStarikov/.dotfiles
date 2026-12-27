@@ -4,7 +4,7 @@
 # The docker command applies .dockerignore itself and sends the result to the daemon as a tar
 # archive. A stand-in for the daemon keeps that archive, so no Docker has to run.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 command -v docker >/dev/null || skip_file "docker is not installed"
 command -v python3 >/dev/null || skip_file "python3 is not installed"

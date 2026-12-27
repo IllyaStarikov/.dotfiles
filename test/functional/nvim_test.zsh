@@ -4,10 +4,7 @@
 # The other nvim_*_test.zsh files and unit/nvim cover what the single modules do. Only the cases
 # with every plugin loaded need the installed plugins.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_sandbox.zsh"
 source "$TEST_DIR/lib/nvim_full.zsh"
 

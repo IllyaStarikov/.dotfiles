@@ -6,10 +6,7 @@
 # command of each key in their last column. A real shell and a real tmux server are asked for it,
 # and for the keys that this repository binds itself: none may be missing from the page.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/zsh_sandbox.zsh"
 source "$TEST_DIR/lib/tmux_sandbox.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"

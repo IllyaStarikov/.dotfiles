@@ -2,10 +2,7 @@
 # Everyday git work with the tracked configuration linked into a private HOME, as symlinks.sh
 # links it: branch, commit through an alias, push to a new remote, pull, resolve a conflict.
 
-export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-functional-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/git.XXXXXX")"
 cd "${WORK:?}" || exit 1 # never the repository that the test is started from

@@ -8,10 +8,7 @@
 #
 # Style guide: https://google.github.io/styleguide/shellguide.html
 
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 if ! command -v nvim &>/dev/null; then
   echo "Skipped: nvim is not installed"

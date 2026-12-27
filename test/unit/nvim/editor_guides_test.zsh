@@ -7,10 +7,7 @@
 # lazy.nvim from installing anything. The cortex command lines are parsed, but not run, and latexmk
 # starts a stand-in for LuaLaTeX.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 setup_test
 setopt extended_glob
@@ -837,7 +834,7 @@ test_shell_escape_examples_turn_it_on() {
     # It fails, because the stand-in makes no PDF.
     HOME="$dir/home" PATH="$dir/bin:$PATH" "${@:3}" >output 2>&1
     [[ -f engine.args ]] && print -r -- "lualatex got: $(<engine.args)" || cat output
-    cd "$DOTFILES_DIR"
+    cd "$TEST_TMP_DIR"
   }
   local plain="$(build plain '' latexmk paper.tex)"
   assert_contains "$plain" "lualatex got:" "latexmk should run lualatex"

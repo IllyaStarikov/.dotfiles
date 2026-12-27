@@ -3,9 +3,7 @@
 # script runs with stand-ins for ruby and gem, a private HOME (so ~/.zshenv
 # cannot change PATH) and a PATH that holds nothing else but system tools.
 
-export TEST_DIR="${TEST_DIR:-$(dirname "$0")/../..}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(dirname "$TEST_DIR")}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 INSTALL_RUBY_LSP="$DOTFILES_DIR/src/scripts/install-ruby-lsp"
 WORK="$(mktemp -d "$TEST_TMP_DIR/ruby_lsp.XXXXXX")"

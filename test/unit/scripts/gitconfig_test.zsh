@@ -1,10 +1,7 @@
 #!/usr/bin/env zsh
 # Tests for src/git/gitconfig and src/git/gitmessage: git itself reads them, from a private HOME.
 
-export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-config-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitconfig.XXXXXX")"
 readonly GITCONFIG="$DOTFILES_DIR/src/git/gitconfig"

@@ -2,10 +2,7 @@
 # Tests for the scripts in src/git: the hook installer, the secret scan and the signing setup.
 # They run from a copy of the repo, in throwaway repositories and a private HOME.
 
-export DOTFILES_DIR="${DOTFILES_DIR:-${0:A:h:h:h:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/git-scripts-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 zmodload -F zsh/files b:ln b:mkdir # as commands, these would be hundreds of processes
 
 readonly WORK="$(mktemp -d "${TEST_TMP_DIR:A}/gitscripts.XXXXXX")"

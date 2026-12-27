@@ -3,10 +3,7 @@
 # says when the local Ollama server is not running. No request leaves the
 # machine: `curl` is a stand-in that records what it was asked for.
 
-export TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-$(mktemp -d)}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 source "$TEST_DIR/lib/nvim_embed.zsh"
 
 nvim_embed_setup minuet-ai.nvim plenary.nvim || exit 77

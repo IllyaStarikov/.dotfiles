@@ -5,7 +5,7 @@
 # could end up, and then the committed tree and the old commits in .gitleaksignore. The keys are
 # put together at run time, so that no scanner finds one in this file.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 command -v gitleaks >/dev/null || skip_file "gitleaks is not installed"
 

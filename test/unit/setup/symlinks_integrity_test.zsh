@@ -5,13 +5,7 @@
 # referenced by `create_link "$DOTFILES_DIR/<source>" ...` actually
 # exists. Catches stale entries when files are moved or renamed.
 
-TEST_DIR="$(cd "$(dirname "$(dirname "$(dirname "$0")")")" && pwd)"
-DOTFILES_DIR="$(dirname "$TEST_DIR")"
-
-export TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-source "${TEST_DIR}/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 readonly SYMLINKS_SH="${DOTFILES_DIR}/src/setup/symlinks.sh"
 

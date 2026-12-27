@@ -5,12 +5,7 @@
 # Each case runs telescope.lua in `nvim --clean` with the installed Telescope, on files in a temp
 # directory. Neovim's own directory is a different one, as with the pickers that search elsewhere.
 
-TEST_DIR="${0:A:h:h}"
-export DOTFILES_DIR="${TEST_DIR:h}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
-mkdir -p "$TEST_TMP_DIR"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h}/lib/test_helpers.zsh"
 
 for tool in nvim rg; do
   if ! command -v "$tool" >/dev/null 2>&1; then

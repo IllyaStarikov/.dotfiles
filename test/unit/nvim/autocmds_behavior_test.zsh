@@ -5,11 +5,7 @@
 # plugins, no user config), triggers real events on files in a temp dir and compares the
 # state that results. It needs no network, no synced plugins and no real HOME.
 
-export TEST_DIR="${TEST_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$TEST_DIR/.." && pwd)}"
-export TEST_TMP_DIR="${TEST_TMP_DIR:-${TMPDIR:-/tmp}/dotfiles-test-$$}"
-
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 if ! command -v nvim >/dev/null; then
   echo "[SKIP] nvim is not installed"

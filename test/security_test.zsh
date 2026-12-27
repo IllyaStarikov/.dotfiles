@@ -6,7 +6,7 @@
 # with something to find: a scan that finds nothing anywhere looks just like a clean checkout.
 # A scan prints what it found and returns non-zero only when it could not look.
 
-source "${TEST_DIR}/lib/framework.zsh"
+source "${0:A:h}/lib/framework.zsh"
 
 # ============================================================================
 # SCANS

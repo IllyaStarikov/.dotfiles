@@ -4,7 +4,7 @@
 # See test/lib/workflow_sandbox.zsh for how they run. The jobs of lint.yml, release.yml and
 # test.yml have tests of their own: workflow_{lint,release,test}_test.zsh.
 
-source "$DOTFILES_DIR/test/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 source "$DOTFILES_DIR/test/lib/workflow_sandbox.zsh"
 
 # ── Setup ───────────────────────────────────────────────────────────────────
