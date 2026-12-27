@@ -57,10 +57,13 @@ else
 fi
 
 test_case "Neovim can start without crashes"
-if timeout 5 nvim --headless -c "qa!" 2>/dev/null; then
+# Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+if ! nvim_plugins_synced; then
+  skip "the Neovim plugins are not installed"
+elif output=$(CI=true timeout 20 nvim --headless -i NONE -c "qa!" 2>&1 </dev/null); then
   pass
 else
-  fail "Neovim crashes on startup"
+  fail "Neovim does not start: $output"
 fi
 
 test_case "Zsh configuration loads without errors"
@@ -94,23 +97,43 @@ critical_scripts=(
   "$DOTFILES_DIR/src/scripts/fixy"
 )
 
-script_errors=0
-for script in "${critical_scripts[@]}"; do
-  if [[ -f "$script" ]]; then
-    # Detect shell type from shebang
-    shebang=$(head -n1 "$script")
-    if [[ "$shebang" == *"zsh"* ]]; then
-      zsh -n "$script" 2>/dev/null || ((script_errors++))
-    elif [[ "$shebang" == *"bash"* ]]; then
-      bash -n "$script" 2>/dev/null || ((script_errors++))
+# Read scripts with the shell that their #! line names. Prints the errors, which start with the
+# name of the script, and fails if there is one.
+check_syntax() {
+  local script first rc=0
+  for script in "$@"; do
+    first=$(head -n 1 "$script" 2>&1)
+    if [[ "$first" == '#!'*zsh* ]]; then
+      zsh -n "$script" 2>&1 || rc=1
+    elif [[ "$first" == '#!'*bash* ]]; then
+      bash -n "$script" 2>&1 || rc=1
+    else
+      echo "$script: neither a zsh nor a bash script: $first"
+      rc=1
     fi
-  fi
-done
+  done
+  return $rc
+}
 
-if [[ $script_errors -eq 0 ]]; then
+if errors=$(check_syntax "${critical_scripts[@]}"); then
   pass
 else
-  fail "$script_errors scripts have syntax errors"
+  fail "Broken scripts:"$'\n'"$errors"
+fi
+
+test_case "A broken script is noticed"
+unnoticed=()
+for shell in zsh bash; do
+  script="$TEST_TMP_DIR/broken_$shell"
+  print -rl -- "#!/usr/bin/env $shell" 'if [[ -n "$1" ]]; then' >"$script"
+  errors=$(check_syntax "$script" "${critical_scripts[@]}") && unnoticed+=("$script")
+  [[ "$errors" == *"$script"* ]] || unnoticed+=("the name of $script")
+done
+errors=$(check_syntax "$TEST_TMP_DIR/no_such_script") && unnoticed+=("a missing script")
+if [[ ${#unnoticed[@]} -eq 0 ]]; then
+  pass
+else
+  fail "Not reported: ${unnoticed[*]}"
 fi
 
 # Load a file into a tmux server of this test. Prints what tmux does not accept, and fails

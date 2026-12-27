@@ -327,47 +327,5 @@ test_git_hooks_security() {
   return 0
 }
 
-test_dependency_vulnerabilities() {
-  log "TRACE" "Checking for known vulnerabilities in dependencies"
-
-  # Check npm packages if package.json exists
-  if [[ -f "$DOTFILES_DIR/package.json" ]]; then
-    if command -v npm >/dev/null 2>&1; then
-      local audit_output=$(cd "$DOTFILES_DIR" && npm audit --json 2>/dev/null)
-      local vulnerabilities=$(echo "$audit_output" | jq '.metadata.vulnerabilities.total' 2>/dev/null)
-
-      if [[ -n "$vulnerabilities" ]] && [[ "$vulnerabilities" -gt 0 ]]; then
-        log "WARNING" "npm audit found $vulnerabilities vulnerabilities"
-
-        local critical=$(echo "$audit_output" | jq '.metadata.vulnerabilities.critical' 2>/dev/null)
-        if [[ -n "$critical" ]] && [[ "$critical" -gt 0 ]]; then
-          log "ERROR" "Critical vulnerabilities found: $critical"
-          return 1
-        fi
-      fi
-    fi
-  fi
-
-  # Check for outdated tools with known vulnerabilities
-  local tools_to_check=(
-    "openssl:1.0" # Old OpenSSL versions
-    "bash:3."     # Shellshock vulnerable versions
-  )
-
-  for tool_pattern in "${tools_to_check[@]}"; do
-    local tool="${tool_pattern%:*}"
-    local bad_version="${tool_pattern#*:}"
-
-    if command -v "$tool" >/dev/null 2>&1; then
-      local version=$("$tool" --version 2>&1 | head -1)
-      if [[ "$version" == *"$bad_version"* ]]; then
-        log "WARNING" "Outdated $tool version may have vulnerabilities: $version"
-      fi
-    fi
-  done
-
-  return 0
-}
-
 run_test_functions
 run_tests

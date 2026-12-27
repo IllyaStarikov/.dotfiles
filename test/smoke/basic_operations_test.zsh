@@ -13,21 +13,28 @@ readonly TEST_WORKSPACE="${TEST_TMP_DIR}/smoke_workspace"
 mkdir -p "$TEST_WORKSPACE"
 cd "$TEST_WORKSPACE"
 
+# Git without the settings of this machine, which sign commits with the user's key, and without
+# the repository that a git hook names.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 echo -e "${BLUE}=== Smoke Tests - Basic Operations ===${NC}"
 
 test_case "Can create and edit files with Neovim"
 test_file="$TEST_WORKSPACE/test_edit.txt"
 echo "Initial content" >"$test_file"
 
-# Use Neovim to modify the file
-nvim --headless "$test_file" \
-  -c "normal! Goadded line" \
-  -c "wq!" 2>/dev/null
-
-if grep -q "added line" "$test_file"; then
-  pass
+# Without its plugins Neovim downloads them, and CI=true keeps it from adding a missing one.
+if ! nvim_plugins_synced; then
+  skip "the Neovim plugins are not installed"
 else
-  fail "Neovim failed to edit file"
+  output=$(CI=true timeout 20 nvim --headless -i NONE "$test_file" \
+    -c "normal! Goadded line" -c "wq!" 2>&1 </dev/null)
+  if [[ "$(<"$test_file")" == "Initial content"$'\n'"added line" ]]; then
+    pass
+  else
+    fail "Neovim did not add a line to the file: $output"
+  fi
 fi
 
 test_case "Shell aliases are defined"
@@ -45,23 +52,21 @@ else
 fi
 
 test_case "Git operations work correctly"
-# Initialize a test repo
-git init test_repo >/dev/null 2>&1
-cd test_repo
-git config user.name "Test User"
-git config user.email "test@example.com"
-
-echo "test content" >test.txt
-git add test.txt
-git commit -m "test commit" >/dev/null 2>&1
-
-if git log --oneline | grep -q "test commit"; then
-  pass
+output=$(
+  exec 2>&1
+  git init -q test_repo && cd test_repo || exit
+  git config user.name "Test User"
+  git config user.email "test@example.com"
+  echo "test content" >test.txt
+  git add test.txt && git commit -q -m "test commit" && git cat-file commit HEAD
+)
+if [[ "$output" != *"test commit" ]]; then
+  fail "Git operations failed: $output"
+elif [[ "$output" == *gpgsig* ]]; then
+  fail "The commit is signed, so git has read the settings of this machine"
 else
-  fail "Git operations failed"
+  pass
 fi
-
-cd ..
 
 test_case "Environment variables are set"
 # Check for essential environment variables
