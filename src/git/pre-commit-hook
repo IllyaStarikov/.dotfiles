@@ -6,14 +6,14 @@
 #   before allowing commits. Uses gitleaks for detection.
 #
 # REQUIREMENTS:
-#   gitleaks 8.19 or newer - Install with: brew install gitleaks
+#   gitleaks 8.19 or newer. Without it, the hook prints how to install it on this system.
 #
 # CONFIGURATION:
 #   Uses .gitleaks.toml in repo root or Gitleaks default configuration
 #   See: https://github.com/gitleaks/gitleaks
 #
 # BYPASS:
-#   git commit --no-verify (use only for false positives)
+#   git commit --no-verify. For a false positive, add a gitleaks:allow comment to the line instead.
 
 # Colors for output
 RED='\033[0;31m'
@@ -26,7 +26,13 @@ NC='\033[0m' # No Color
 # install runs), use `git commit --no-verify`.
 if ! command -v gitleaks &> /dev/null; then
     echo -e "${RED}✗ gitleaks is not installed${NC}"
-    echo "Install with: brew install gitleaks"
+    if [[ "$OSTYPE" == darwin* ]]; then
+        echo "Install with: brew install gitleaks"
+    else
+        # git runs this file through a symlink; the installer is in the checkout it points to.
+        echo "Install with: ${0:A:h:h}/setup/install.sh"
+        echo "or from https://github.com/gitleaks/gitleaks/releases (8.19 or newer)"
+    fi
     echo "Then re-run the commit, or bypass once with: git commit --no-verify"
     exit 1
 fi
@@ -48,9 +54,7 @@ if [[ $RESULT -eq $LEAKS_FOUND ]]; then
     echo ""
     echo "If this is a false positive, you can:"
     echo "1. Add a 'gitleaks:allow' comment to the line"
-    echo "2. Add the Fingerprint shown above to .gitleaksignore"
-    echo "3. Add a path or pattern to the allowlist in .gitleaks.toml"
-    echo "4. Use 'git commit --no-verify' to skip this check (NOT RECOMMENDED)"
+    echo "2. Use 'git commit --no-verify' to skip this check (NOT RECOMMENDED)"
     exit 1
 elif [[ $RESULT -ne 0 ]]; then
     echo -e "${RED}✗ gitleaks could not scan the staged files (exit status $RESULT)${NC}"

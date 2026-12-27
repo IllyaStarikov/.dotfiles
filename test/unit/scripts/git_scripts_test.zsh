@@ -208,6 +208,25 @@ scanned_repo() {
   ln -s "$CHECKOUT/src/git/pre-commit-hook" "$REPO/.git/hooks/pre-commit"
 }
 
+# The hook runs from the top of the repo and by a relative path, as git runs it. zsh sets OSTYPE
+# when it starts, so another platform has to be set in the shell that runs the hook.
+test_missing_scanner_hint_fits_the_platform() {
+  local REPO bin as_platform='cd "$1" && OSTYPE="$2" && source .git/hooks/pre-commit'
+  scanned_repo
+  bin="$(path_without_gitleaks)"
+
+  run env PATH="$bin" zsh -fc "$as_platform" zsh "$REPO" darwin25.5.0
+  assert_failure $RC "$OUT"
+  assert_contains "$OUT" "brew install gitleaks"
+
+  run env PATH="$bin" zsh -fc "$as_platform" zsh "$REPO" linux-gnu
+  assert_failure $RC "$OUT"
+  assert_not_contains "$OUT" "brew install"
+  assert_contains "$OUT" "$CHECKOUT/src/setup/install.sh"
+  assert_contains "$OUT" "https://github.com/gitleaks/gitleaks/releases (8.19 or newer)"
+  assert_executable "$DOTFILES_DIR/src/setup/install.sh"
+}
+
 # Where gitleaks is not installed the scans below are skipped; this covers the hook's own part.
 test_scan_result_decides_whether_the_commit_is_made() {
   local REPO stub_path
@@ -220,6 +239,10 @@ test_scan_result_decides_whether_the_commit_is_made() {
   STUB=leaks PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
   assert_failure $RC "$OUT"
   assert_contains "$OUT" "secrets detected"
+  # .gitleaks.toml exempts nothing on purpose, and .gitleaksignore is for old commits.
+  assert_equals "$(print -r -- "$OUT" | sed -n 's/^[0-9]\. //p')" \
+    "Add a 'gitleaks:allow' comment to the line
+Use 'git commit --no-verify' to skip this check (NOT RECOMMENDED)"
   STUB=broken PATH="$stub_path:/usr/bin:/bin" try_commit "$REPO" notes.txt hello
   assert_failure $RC "$OUT"
   assert_contains "$OUT" "could not scan"
@@ -249,18 +272,14 @@ test_scan_blocks_a_secret_without_printing_it() {
   assert_contains "$OUT" notes.txt
 }
 
-test_scan_honours_the_documented_exceptions() {
+test_scan_accepts_a_line_marked_as_the_hook_advises() {
   needs_gitleaks || return 0
-  local REPO fingerprint
+  local REPO
   scanned_repo
-  try_commit "$REPO" allowed.txt "$FAKE_SECRET # gitleaks:allow"
-  assert_success $RC "$OUT"
-
-  try_commit "$REPO" listed.txt "$FAKE_SECRET"
+  try_commit "$REPO" notes.txt "$FAKE_SECRET"
   assert_failure $RC "$OUT"
-  fingerprint="$(print -r -- "$OUT" | sed -n 's/^Fingerprint: *//p')"
-  print -r -- "$fingerprint" >"$REPO/.gitleaksignore"
-  run git -C "$REPO" commit -m listed
+  assert_contains "$OUT" "gitleaks:allow"
+  try_commit "$REPO" notes.txt "$FAKE_SECRET # gitleaks:allow"
   assert_success $RC "$OUT"
 }
 

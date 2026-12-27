@@ -111,9 +111,14 @@ packs, which slows lookups. It has no effect on a push.
 
 ## Common Issues
 
-**Gitleaks blocking commits**: False positive? Add a `gitleaks:allow` comment to the line, add the
-printed fingerprint to `.gitleaksignore`, or extend the allowlist in the repo's `.gitleaks.toml`.
-Without gitleaks every commit is refused: `brew install gitleaks`.
+**Gitleaks blocking commits**: False positive? Add a `gitleaks:allow` comment to the line. This
+repo's `.gitleaks.toml` exempts no path or pattern on purpose, and its `.gitleaksignore` is only for
+findings in old commits.
+
+**"gitleaks is not installed"**: Without gitleaks every commit is refused. On macOS run
+`brew install gitleaks`. On Linux run `src/setup/install.sh`, or take 8.19 or newer from the
+[releases](https://github.com/gitleaks/gitleaks/releases): Debian and Ubuntu package one that is too
+old.
 
 **Diffs are plain**: git falls back to `less`, and `git add -p` to plain hunks,
 without delta. Install it: `brew install git-delta`.
