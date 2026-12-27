@@ -34,8 +34,9 @@
 #   Desktop:   ~/.config/i3/config
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
 #   Tools:     ~/.ripgreprc, ~/.editorconfig
-#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlintrc,
-#              ~/.ruff.toml, ~/.isort.cfg, ~/.config/black
+#   Language:  ~/.clang-format, ~/.latexmkrc, ~/.markdownlintrc, ~/.ruff.toml,
+#              ~/.isort.cfg, ~/.config/black, ~/.config/clangd/ (on macOS
+#              ~/Library/Preferences/clangd/)
 #   Other:     any other link into the repository in ~, ~/.local/bin, ~/.config or a
 #              directory directly below ~/.config: scripts, and links that only an
 #              older version of symlinks.sh made
@@ -223,6 +224,7 @@ flat_backup_target() {
   case "$1" in
     nvim | wezterm | kitty | tmuxinator | starship.toml) REPLY="$HOME/.config/$1" ;;
     alacritty.toml) REPLY="$HOME/.config/alacritty/alacritty.toml" ;;
+    # On macOS too: the versions that made these backups linked it here everywhere.
     config.yaml) REPLY="$HOME/.config/clangd/config.yaml" ;;
     config) REPLY="$HOME/.config/i3/config" ;;
     .* | pyproject.toml) REPLY="$HOME/$1" ;;
@@ -459,6 +461,7 @@ main() {
   remove_link "$HOME/.latexmkrc"
   remove_link "$HOME/.clang-format"
   remove_link "$HOME/.config/clangd/config.yaml"
+  remove_link "$HOME/Library/Preferences/clangd/config.yaml"
   remove_link "$HOME/.markdownlintrc"
   remove_link "$HOME/.ruff.toml"
   remove_link "$HOME/.isort.cfg"

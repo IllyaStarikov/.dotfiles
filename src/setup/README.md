@@ -28,7 +28,8 @@ Automated installation system for dotfiles across macOS and Linux.
 ### install.sh
 
 Main installation script with platform detection. It writes a log to
-`~/.dotfiles-setup-<timestamp>.log`.
+`~/.dotfiles-setup-<timestamp>.log`. A package that fails to install does not stop it: the end of
+the output names everything that failed, and the log has the reasons.
 
 **Options:**
 
@@ -82,6 +83,10 @@ looks in the directories that hold its own links, and leaves links into `.dotfil
 Last, it generates the Neovim colorschemes that are missing from `~/.cache/nvim/colors` or older
 than their sources. If that fails for one, Neovim tries again when it needs it.
 
+The linked git config signs commits with `~/.ssh/id_rsa.pub`. If this machine does not have the key,
+git refuses every commit, so the summary ends with a warning and the two ways out: choose another
+key with [`setup-git-signing`](../git/README.md), or turn signing off in `~/.gitconfig.local`.
+
 **Options:**
 
 - `--dry-run` - Show what would happen, change nothing
@@ -103,14 +108,16 @@ src/language/pyproject.toml → ~/.config/black
 
 `pyproject.toml` is linked as black's user-level config and not as `~/pyproject.toml`: uv would
 treat the whole home directory as one project. `~/.markdownlintrc` is the one name that markdownlint
-looks for above the current directory.
+looks for above the current directory. `clangd_config.yaml` is linked where clangd looks for it: as
+`~/Library/Preferences/clangd/config.yaml` on macOS and `~/.config/clangd/config.yaml` on Linux.
 
 ### uninstall.sh
 
 Removes the links that point into this repository, also those that only an older version made. It
-looks in `~`, `~/.local/bin`, `~/.config` and the directories directly below that. Everything else
-stays. At the end it lists the files that the theme switcher, the shell and the setup scripts
-generated: theme settings, caches, logs and old theme backups.
+looks in `~`, `~/.local/bin`, `~/.config`, the directories directly below that, and clangd's
+directory in `~/Library/Preferences`. Everything else stays. At the end it lists the files that the
+theme switcher, the shell and the setup scripts generated: theme settings, caches, logs and old
+theme backups.
 
 **Options:**
 

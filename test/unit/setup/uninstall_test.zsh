@@ -258,9 +258,11 @@ test_failed_removal_is_reported() {
 test_restore_round_trip() {
   setopt local_options extended_glob
   new_home
+  local clangd_config="$HOME/.config/clangd/config.yaml"
+  is_macos && clangd_config="$HOME/Library/Preferences/clangd/config.yaml"
   write_file "$HOME/.zshrc" "zsh"
   write_file "$HOME/.gitconfig" "git"
-  write_file "$HOME/.config/clangd/config.yaml" "clangd"
+  write_file "$clangd_config" "clangd"
   write_file "$HOME/.config/nvim/init.lua" "nvim"
   write_file "$HOME/.local/bin/theme" "script"
   ln -s /elsewhere/kitty "$HOME/.config/kitty"
@@ -272,7 +274,7 @@ test_restore_round_trip() {
   assert_success $?
   assert_equals "$(<"$HOME/.zshrc")" "zsh"
   assert_equals "$(<"$HOME/.gitconfig")" "git"
-  assert_equals "$(<"$HOME/.config/clangd/config.yaml")" "clangd"
+  assert_equals "$(<"$clangd_config")" "clangd"
   assert_equals "$(<"$HOME/.config/nvim/init.lua")" "nvim"
   assert_equals "$(<"$HOME/.local/bin/theme")" "script"
   assert_equals "$(readlink "$HOME/.config/kitty")" "/elsewhere/kitty"
@@ -281,7 +283,8 @@ test_restore_round_trip() {
   assert_not_contains "$output" "Failed to"
   assert_no_debug_lines "$output"
 
-  local -a stray=("$HOME"/^.*(N) "$HOME"/.manifest(N))
+  # On macOS the clangd config is in ~/Library.
+  local -a stray=("$HOME"/^(.*|Library)(N) "$HOME"/.manifest(N))
   assert_empty "${stray[*]}" "restored to the wrong place"
 }
 

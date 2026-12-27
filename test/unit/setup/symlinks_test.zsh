@@ -12,9 +12,10 @@ source "$TEST_DIR/lib/test_helpers.zsh"
 
 readonly PRISTINE_PATH="$PATH"
 
-# The script writes below $HOME/.config and $HOME/.cache, whatever the caller's
-# environment says.
-unset XDG_CONFIG_HOME XDG_CACHE_HOME
+# The script writes below $HOME/.config and $HOME/.cache, and git reads
+# $HOME/.gitconfig, whatever the caller's environment says.
+unset XDG_CONFIG_HOME XDG_CACHE_HOME GIT_CONFIG_GLOBAL SSH_AUTH_SOCK
+export GIT_CONFIG_NOSYSTEM=1
 
 # Generating every colorscheme is slow. Tests of that step turn it on again.
 export DOTFILES_SKIP_THEME_CACHE=1
@@ -86,13 +87,17 @@ expected_links() {
     ".editorconfig -> src/editorconfig"
     ".latexmkrc -> src/language/latexmkrc"
     ".clang-format -> src/language/.clang-format"
-    ".config/clangd/config.yaml -> src/language/clangd_config.yaml"
     ".markdownlintrc -> src/language/markdownlint.json"
     ".ruff.toml -> src/language/ruff.toml"
     ".isort.cfg -> src/language/isort.cfg"
     ".config/black -> src/language/pyproject.toml"
   )
-  [[ "$1" == Linux ]] && links+=(".config/i3/config -> src/i3_config")
+  if [[ "$1" == Linux ]]; then
+    links+=(".config/i3/config -> src/i3_config")
+    links+=(".config/clangd/config.yaml -> src/language/clangd_config.yaml")
+  else
+    links+=("Library/Preferences/clangd/config.yaml -> src/language/clangd_config.yaml")
+  fi
   local script
   for script in "$DOTFILES_DIR/src/scripts"/*(N*); do
     [[ "$script" == *.md ]] || links+=(".local/bin/${script:t} -> src/scripts/${script:t}")
@@ -151,16 +156,18 @@ test_dry_run_creates_nothing_in_an_empty_home() {
 # editor's config away, so the foreign link here is that one.
 test_dry_run_changes_nothing_in_a_used_home() {
   fresh_home dry_run
-  mkdir -p "$HOME/.config/alacritty" "$HOME/.local/bin"
+  fake_system Darwin
+  mkdir -p "$HOME/.config/alacritty" "$HOME/.config/clangd" "$HOME/.local/bin"
   echo "mine" >"$HOME/.zshrc"
   ln -s /elsewhere/nvim "$HOME/.config/nvim"
   ln -s "$DOTFILES_DIR/src/git/gitconfig" "$HOME/.gitconfig"
   ln -s "$DOTFILES_DIR/src/retired.conf" "$HOME/.tmux.conf"
   local -a stale=("$HOME/pyproject.toml" "$HOME/.config/alacritty/alacritty.yml"
-    "$HOME/.local/bin/retired-script")
+    "$HOME/.local/bin/retired-script" "$HOME/.config/clangd/config.yaml")
   ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$stale[1]"
   ln -s "$DOTFILES_DIR/src/alacritty.yml" "$stale[2]"
   ln -s "$DOTFILES_DIR/src/scripts/retired-script" "$stale[3]"
+  ln -s "$DOTFILES_DIR/src/language/clangd_config.yaml" "$stale[4]"
   local before output
   before=$(snapshot_dir "$HOME")
   output=$(run_symlinks --dry-run)
@@ -174,7 +181,7 @@ test_dry_run_changes_nothing_in_a_used_home() {
   for link in "$stale[@]"; do
     assert_contains "$output" "Would remove stale link: $link"
   done
-  assert_contains "$output" "Would remove: 3"
+  assert_contains "$output" "Would remove: 4"
   assert_equals "$(snapshot_dir "$HOME")" "$before" "a dry run changed HOME"
 }
 
@@ -391,6 +398,48 @@ test_own_files_at_the_old_paths_are_left_alone() {
   assert_equals "$(readlink "$HOME/.markdownlint.json")" "/elsewhere/markdownlint.json"
 }
 
+# clangd reads ~/.config/clangd only on Linux.
+test_the_clangd_link_moves_on_macos_only() {
+  local old new source="$DOTFILES_DIR/src/language/clangd_config.yaml"
+  fresh_home clangd_macos
+  old="$HOME/.config/clangd/config.yaml"
+  new="$HOME/Library/Preferences/clangd/config.yaml"
+  mkdir -p "${old:h}"
+  ln -s "$source" "$old"
+  fake_system Darwin
+  run_symlinks >/dev/null
+  assert_success $?
+  [[ ! -L "$old" ]] || fail "the link that clangd does not read is still there"
+  assert_equals "$(readlink "$new")" "$source"
+
+  # A file of the user's own is not in the way of the new link. Never write through a link
+  # that should be gone: it leads into the checkout.
+  rm -f "$old"
+  echo "mine" >"$old"
+  run_symlinks >/dev/null
+  assert_equals "$(<"$old")" "mine"
+
+  fresh_home clangd_linux
+  old="$HOME/.config/clangd/config.yaml"
+  mkdir -p "${old:h}"
+  ln -s "$source" "$old"
+  fake_system Linux
+  run_symlinks >/dev/null
+  assert_success $?
+  assert_equals "$(readlink "$old")" "$source"
+}
+
+test_clangd_reads_its_linked_config() {
+  clangd --version >/dev/null 2>&1 || { skip "clangd is not installed"; return }
+  fresh_home clangd
+  run_symlinks >/dev/null
+  print -r -- 'int main(void) { return 0; }' >"$HOME/main.c"
+  local output loaded
+  output=$(clangd --log=verbose "--check=$HOME/main.c" 2>&1)
+  loaded=$(print -r -- "$output" | sed -n 's/.*Loading config file at //p' | head -1)
+  assert_equals "${loaded:A}" "$DOTFILES_DIR/src/language/clangd_config.yaml"
+}
+
 # markdownlint looks for this one file name above the current directory.
 test_markdownlint_reads_its_config_from_any_directory() {
   command -v markdownlint >/dev/null 2>&1 || { skip "markdownlint is not installed"; return }
@@ -402,6 +451,58 @@ test_markdownlint_reads_its_config_from_any_directory() {
   local output
   output=$(cd "$HOME/project/docs" && markdownlint page.md 2>&1)
   assert_success $? "$output"
+}
+
+# =============================================================================
+# Commit signing
+# =============================================================================
+
+readonly SIGNING_WARNING="Git will refuse to commit"
+
+# Commit to a new repository with the global config that symlinks.sh has linked.
+try_commit() {
+  rm -rf "$HOME/project"
+  git init -q "$HOME/project" && git -C "$HOME/project" commit -q --allow-empty -m test
+}
+
+# The linked config signs every commit with a key that a new machine does not have.
+test_warns_when_commits_cannot_be_signed() {
+  fresh_home no_signing_key
+  local output advice
+  assert_contains "$(run_symlinks --dry-run)" "$SIGNING_WARNING" "before the config is linked"
+  output=$(run_symlinks)
+  assert_success $? "a missing key is not a failed link"
+  assert_contains "$output" "$SIGNING_WARNING"
+  assert_contains "$output" "$HOME/.ssh/id_rsa.pub"
+  assert_failure "$(try_commit >/dev/null 2>&1; echo $?)" "the warning should be true"
+
+  # Both ways out are commands that work.
+  advice=$(print -r -- "$output" | sed -n 's/.*: *\(.*setup-git-signing\)$/\1/p')
+  assert_file_executable "$advice"
+  advice=$(print -r -- "$output" | grep -oE 'git config --file ~/\.gitconfig\.local .*$')
+  eval "$advice"
+  assert_success $? "the command in the warning: $advice"
+  assert_empty "$(try_commit 2>&1)"
+  assert_not_contains "$(run_symlinks)" "$SIGNING_WARNING" "after following the advice"
+}
+
+test_no_warning_when_commits_can_be_signed() {
+  command -v ssh-keygen >/dev/null 2>&1 || { skip "ssh-keygen is not installed"; return }
+  fresh_home signing_key
+  mkdir -p "$HOME/.ssh"
+  ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_rsa"
+  assert_not_contains "$(run_symlinks)" "$SIGNING_WARNING" "with the key that the config names"
+  assert_empty "$(try_commit 2>&1)"
+
+  # Settings under which git does not look for a key file.
+  rm "$HOME"/.ssh/id_rsa*
+  local format key
+  for format key in \
+    ssh "key::ssh-ed25519 AAAA" ssh "ssh-ed25519 AAAA" openpgp 0123456789ABCDEF; do
+    git config --file "$HOME/.gitconfig.local" gpg.format "$format"
+    git config --file "$HOME/.gitconfig.local" user.signingkey "$key"
+    assert_not_contains "$(run_symlinks --dry-run)" "$SIGNING_WARNING" "$format, $key"
+  done
 }
 
 # =============================================================================

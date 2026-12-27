@@ -24,8 +24,9 @@
 #   Terminal:  ~/.config/alacritty/, ~/.config/wezterm/, ~/.config/kitty/, ~/.tmux.conf
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
 #   Tools:     ~/.ripgreprc, ~/.editorconfig (starship.toml is owned by the theme switcher)
-#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlintrc,
-#              ~/.ruff.toml, ~/.isort.cfg, ~/.config/black
+#   Language:  ~/.clang-format, ~/.latexmkrc, ~/.markdownlintrc, ~/.ruff.toml,
+#              ~/.isort.cfg, ~/.config/black, ~/.config/clangd/ (on macOS
+#              ~/Library/Preferences/clangd/)
 #   Scripts:   ~/.local/bin/* (every command in src/scripts)
 #
 # SYMLINKS REMOVED:
@@ -45,6 +46,7 @@
 #   - Backs up existing files before replacing
 #   - Checks if symlinks already point to correct location
 #   - Reports all actions taken; exits 1 if any link could not be made
+#   - Warns if git cannot sign commits here, which would make every commit fail
 
 set -uo pipefail # Don't exit on error, continue creating other symlinks
 
@@ -195,15 +197,20 @@ is_stale_link() {
     "$DOTFILES_DIR/src/language/pyproject.toml") [[ "$link" == "$HOME/pyproject.toml" ]] ;;
     # markdownlint reads this name only in the current directory.
     "$DOTFILES_DIR/src/language/markdownlint.json") [[ "$link" == "$HOME/.markdownlint.json" ]] ;;
+    # Where this link is in use, on Linux, it is one of those made above.
+    "$DOTFILES_DIR/src/language/clangd_config.yaml")
+      [[ "$link" == "$HOME/.config/clangd/config.yaml" ]]
+      ;;
     *) return 1 ;;
   esac
 }
 
-# Remove stale links from the directories that hold the links made above. Links
-# into the private repository are left to its own setup.
+# Remove stale links from the directories that hold the links made above, or that
+# held one before. Links into the private repository are left to its own setup.
 remove_stale_links() {
   local dir link source
-  for dir in "${(@u)link_paths:h}"; do
+  local -aU dirs=("${(@)link_paths:h}" "$HOME/.config/clangd")
+  for dir in "$dirs[@]"; do
     for link in "$dir"/*(ND@); do
       ((${link_paths[(Ie)$link]})) && continue
       source="$(readlink "$link")"
@@ -253,6 +260,25 @@ update_colorscheme_cache() {
                   | .value.variants | keys[] | "\($f) \(.)"' \
             "$DOTFILES_DIR/config/themes.json")
   echo "   Generated: $generated, up to date: $current, failed: $broken"
+}
+
+# The linked git config signs every commit with an SSH key. Say so if this machine
+# has no such key, because git then refuses to commit.
+warn_if_commits_cannot_be_signed() {
+  local key
+  # The tracked file, and through it ~/.gitconfig.local: a dry run has no link yet.
+  local -a config=(git config --file "$DOTFILES_DIR/src/git/gitconfig" --includes)
+
+  [[ "$("${config[@]}" --type=bool commit.gpgsign 2>/dev/null)" == true ]] || return 0
+  [[ "$("${config[@]}" gpg.format 2>/dev/null)" == ssh ]] || return 0
+  key="$("${config[@]}" --type=path user.signingkey 2>/dev/null)"
+  # The value can also be the key itself, which ssh-agent then holds.
+  [[ -n "$key" && "$key" != (key::|ssh-)* && ! -e "$key" ]] || return 0
+
+  echo ""
+  warn "Git will refuse to commit: it signs with $key, which does not exist"
+  echo "   To sign with another key: $DOTFILES_DIR/src/git/setup-git-signing"
+  echo "   To commit without signing: git config --file ~/.gitconfig.local commit.gpgsign false"
 }
 
 # Main execution function
@@ -322,7 +348,11 @@ main() {
 
   # Language configurations
   create_link "$DOTFILES_DIR/src/language/.clang-format" "$HOME/.clang-format" "C/C++ clang-format"
-  create_link "$DOTFILES_DIR/src/language/clangd_config.yaml" "$HOME/.config/clangd/config.yaml" "Clangd LSP config"
+  # clangd looks for it in a different place on macOS.
+  local clangd_dir="$HOME/.config/clangd"
+  [[ "$(uname -s)" == "Darwin" ]] && clangd_dir="$HOME/Library/Preferences/clangd"
+  create_link "$DOTFILES_DIR/src/language/clangd_config.yaml" \
+    "$clangd_dir/config.yaml" "Clangd LSP config"
   create_link "$DOTFILES_DIR/src/language/markdownlint.json" "$HOME/.markdownlintrc" "Markdownlint config"
   create_link "$DOTFILES_DIR/src/language/ruff.toml" "$HOME/.ruff.toml" "Ruff Python formatter/linter"
   create_link "$DOTFILES_DIR/src/language/isort.cfg" "$HOME/.isort.cfg" "isort import sorter"
@@ -365,6 +395,7 @@ main() {
     echo ""
     echo "   Backups saved to: $BACKUP_DIR"
   fi
+  warn_if_commits_cannot_be_signed
   echo "════════════════════════════════════════════════════════════════════"
 
   ((failed == 0))
