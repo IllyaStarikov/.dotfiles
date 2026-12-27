@@ -208,9 +208,10 @@ config.colors = theme.colors
 
 ```bash
 # Manual theme switch
-theme         # Auto-detect
-theme dark    # Force dark
-theme light   # Force light
+theme         # Pick a theme
+theme auto    # Follow the light or dark mode of the system
+theme dark    # The default dark theme
+theme light   # The default light theme
 ```
 
 ### Custom Colors

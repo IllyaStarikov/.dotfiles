@@ -39,7 +39,7 @@ alacritty -t "Development"
 ```toml
 # Font configuration
 [font]
-size = 14.0
+size = 18.0
 
 [font.normal]
 family = "JetBrainsMono Nerd Font"
@@ -47,18 +47,15 @@ style = "Regular"
 
 # Window settings
 [window]
-decorations = "buttonless"
-dynamic_title = true
-opacity = 0.95
+option_as_alt = "Both"   # Option is Alt
 
 [window.padding]
-x = 10
-y = 10
+x = 8
+y = 8
 
 # Scrolling
 [scrolling]
-history = 10000
-multiplier = 3
+history = 50000
 ```
 
 ## Keyboard Shortcuts
@@ -72,14 +69,15 @@ multiplier = 3
 | `Cmd+M` | Minimize       | ✓     |
 | `Cmd+Q` | Quit Alacritty | ✓     |
 
-### Tab Management
+### Tabs
 
-| Key             | Action        |
-| --------------- | ------------- |
-| `Cmd+T`         | New tab       |
-| `Cmd+Tab`       | Next tab      |
-| `Cmd+Shift+Tab` | Previous tab  |
-| `Cmd+1-9`       | Go to tab 1-9 |
+tmux windows take the place of Alacritty's own tabs, so `Cmd+T` opens a window instead of a tab.
+
+| Key           | Action               |
+| ------------- | -------------------- |
+| `Cmd+T`       | New window           |
+| `Cmd+Shift+]` | Next tmux window     |
+| `Cmd+Shift+[` | Previous tmux window |
 
 ### Text Operations
 
@@ -212,13 +210,13 @@ white = '#c0caf5'
 
 ### Theme Integration
 
-Our setup automatically switches themes based on macOS appearance:
+`theme` writes `~/.config/alacritty/theme.toml`, which Alacritty loads again at once:
 
 ```bash
-# Manual theme switch
-theme         # Auto-detect
-theme dark    # Force dark
-theme light   # Force light
+theme         # Pick a theme
+theme auto    # Follow the light or dark mode of the system
+theme dark    # The default dark theme
+theme light   # The default light theme
 ```
 
 ## Performance
@@ -235,10 +233,8 @@ alacritty --print-events
 
 ### Optimizations
 
-1. **Scrollback**: Limited to 10,000 lines
+1. **Scrollback**: Limited to 50,000 lines
 2. **Font**: Use patched Nerd Fonts
-3. **Opacity**: Slight transparency (0.95)
-4. **Decorations**: Buttonless for macOS
 
 ## Integration
 
@@ -251,24 +247,13 @@ program = "/bin/zsh"
 args = ["-l", "-c", "tmux attach || tmux"]
 ```
 
-### With Shell
+### With Shell and Neovim
 
-```bash
-# In .zshrc
-if [[ "$TERM" == "alacritty" ]]; then
-  # Alacritty-specific settings
-  export COLORTERM=truecolor
-fi
-```
+The config sets `COLORTERM=truecolor`, so programs use 24-bit colors without further settings.
 
-### With Neovim
-
-```lua
--- In Neovim config
-if vim.env.TERM == "alacritty" then
-  vim.opt.termguicolors = true
-end
-```
+Do not recognize Alacritty by `TERM`. It is `xterm-256color` on macOS, which has no terminfo entry
+for `alacritty`, and `tmux-256color` in tmux. Look for `ALACRITTY_WINDOW_ID` instead, which
+Alacritty sets for the programs that it starts.
 
 ## Advanced Features
 
@@ -376,7 +361,7 @@ alacritty -t "Dev"     # With title
 
 # Shortcuts
 Cmd+N      New window
-Cmd+T      New tab
+Cmd+T      New window
 Cmd+K      Clear
 Cmd+F      Search
 Cmd++/-    Font size

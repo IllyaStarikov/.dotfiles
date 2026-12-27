@@ -108,7 +108,7 @@ nvim +/pattern  # Search for pattern
 | LSP           | Language support    | `gd`, `K`    |
 | Blink.cmp     | Completion          | `Tab`        |
 | Snacks.nvim   | QoL features        | Various      |
-| CodeCompanion | AI assistance       | `<leader>cc` |
+| CodeCompanion | AI assistance       | `<leader>ac` |
 
 ## File Navigation
 
@@ -164,15 +164,15 @@ r            # Rename
 ### CodeCompanion
 
 ```vim
-<leader>cc    # Open chat
-<leader>ca    # Show actions menu
-<leader>cs    # Create scratch buffer
+<leader>ac    # Open chat
+<leader>aa    # Show actions menu
+<leader>ai    # Inline assistance
 
 " With selection
-<leader>co    # Optimize code
-<leader>cf    # Fix issues
-<leader>ce    # Explain code
-<leader>cr    # Review code
+<leader>ao    # Optimize code
+<leader>af    # Fix bug
+<leader>ae    # Explain code
+<leader>ar    # Review code
 ```
 
 ## Git Integration
@@ -190,14 +190,15 @@ r            # Rename
 
 ### Gitsigns
 
-| Key          | Action        |
-| ------------ | ------------- |
-| `]c`         | Next hunk     |
-| `[c`         | Previous hunk |
-| `<leader>hs` | Stage hunk    |
-| `<leader>hr` | Reset hunk    |
-| `<leader>hp` | Preview hunk  |
-| `<leader>hb` | Blame line    |
+| Key          | Action                       |
+| ------------ | ---------------------------- |
+| `]c`         | Next hunk                    |
+| `[c`         | Previous hunk                |
+| `<leader>hs` | Stage hunk                   |
+| `<leader>hr` | Reset hunk                   |
+| `<leader>hp` | Preview hunk                 |
+| `<leader>hb` | Blame line                   |
+| `<leader>hB` | Toggle blame at the line end |
 
 ## Window Management
 

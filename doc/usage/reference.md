@@ -10,9 +10,9 @@
 z project        # Jump to project directory
 cd -            # Previous directory
 ..              # Up one level
-ll              # List with details
+l               # List with details
 lt              # Tree view
-ff              # Find files interactively
+fd | fzf        # Find files interactively
 ```
 
 ### Git Workflow
@@ -33,8 +33,8 @@ lazygit         # Visual UI
 ```bash
 rg "TODO"       # Search in files
 fd -e py        # Find Python files
-v file.py       # Edit with Neovim
-code .          # Open VS Code
+vi file.py      # Edit with Neovim
+code            # Open this directory in VS Code, where it is installed
 ```
 
 ### System
@@ -42,9 +42,10 @@ code .          # Open VS Code
 ```bash
 htop            # System monitor
 duf             # Disk usage
-theme           # Switch light/dark
+theme           # Pick a theme
+theme auto      # Follow the light or dark mode of the system
 update-dotfiles # Update everything
-cleanup         # Clean caches
+cleanup         # Delete .DS_Store and .pyc files below this directory
 ```
 
 ## Neovim Essentials
@@ -62,20 +63,20 @@ cleanup         # Clean caches
 
 `gd` Definition
 `gr` References
-`K` Documentation
+`K` Hover documentation
 `<leader>ca` Actions
 
 ### AI Assistant
 
-`<leader>cc` Chat
-`<leader>co` Optimize (visual)
-`<leader>ce` Explain (visual)
+`<leader>ac` Chat
+`<leader>ao` Optimize (visual)
+`<leader>ae` Explain (visual)
 
 ### Git
 
 `<leader>gg` LazyGit
-`]c` Next change
-`[c` Previous change
+`]c` Next hunk
+`[c` Previous hunk
 
 ## tmux Commands
 
@@ -92,7 +93,7 @@ cleanup         # Clean caches
 
 `C-a |` Split vertical
 `C-a -` Split horizontal
-`C-h/j/k/l` Navigate
+`C-a h/j/k/l` Navigate
 `C-a z` Zoom toggle
 
 ### Copy Mode
@@ -124,10 +125,7 @@ cleanup         # Clean caches
 
 ```bash
 # Find and edit TODO
-v $(rg -l TODO | fzf)
-
-# Update and clean
-update-dotfiles && cleanup
+vi "$(rg -l TODO | fzf)"
 
 # Git sync
 gco main && gpl && gco -
@@ -161,7 +159,7 @@ netstat -an | grep LISTEN
 git undo
 
 # Kill process on port
-killport 3000
+lsof -ti tcp:3000 -sTCP:LISTEN | xargs kill
 
 # Reset shell
 exec zsh
@@ -169,9 +167,10 @@ exec zsh
 # Fix permissions
 sudo chown -R $(whoami) .
 
-# Restore Neovim
-rm -rf ~/.local/share/nvim
-nvim +Lazy
+# Restore Neovim: remove its plugins, tools and cache, then install the plugins again.
+# Undo history, scratch notes and sessions stay.
+nvim-clean
+nvim
 ```
 
 ### Debug
@@ -184,7 +183,7 @@ which -a command
 
 # Logs
 tail -f log.txt
-journalctl -f
+journalctl -f   # Linux
 
 # Profile performance
 time command

@@ -5,398 +5,221 @@
 ## Quick Start
 
 ```bash
-# Launch Kitty
+# Launch kitty
 kitty
 
-# With specific config
-kitty --config ~/.config/kitty/kitty.conf
+# With a command
+kitty tmux new -s work
 
-# With command
-kitty -e zsh
-kitty -e tmux new -s work
-
-# New OS window
+# A new OS window of the kitty that is already running
 kitty --single-instance
+
+# With the defaults of kitty instead of this configuration
+kitty --config NONE
 ```
 
 ## Features
 
 - **GPU rendering** - OpenGL acceleration
 - **Ligatures** - Full programming font support
-- **Images** - Native image protocol (icat)
-- **Fast** - Threaded rendering, low latency
-- **Tabs/Layouts** - Multiple sessions and layouts
-- **Remote control** - Scriptable via `kitty @`
+- **Images** - kitty's own graphics protocol (`kitten icat`)
+- **Tabs/Layouts** - Tabs, and windows side by side in them
+- **Remote control** - Scriptable via `kitten @`
 
 ## Configuration
 
 ### File Location
 
+`~/.config/kitty` is a symlink to `src/kitty`:
+
 ```
 ~/.config/kitty/
 ├── kitty.conf          # Main configuration
-├── theme.conf          # Dynamic theme (generated)
-└── themes/             # Theme files
+└── theme.conf          # Current theme, written by `theme` and not tracked
 ```
 
 ### Key Settings
 
 ```conf
-# Font configuration
-font_family      JetBrains Mono
-bold_font        auto
-italic_font      auto
-font_size        14.0
-disable_ligatures never
-
-# Window settings
-background_opacity 0.95
-window_padding_width 10
-macos_titlebar_color background
+font_family JetBrains Mono
+font_size 18.0
+window_padding_width 8
 macos_option_as_alt yes
 
 # Tab bar
-tab_bar_edge bottom
+tab_bar_edge top
 tab_bar_style powerline
-tab_powerline_style slanted
 
-# Scrollback
-scrollback_lines 10000
-
-# Bell
+scrollback_lines 50000
 enable_audio_bell no
-visual_bell_duration 0.0
+
+# Selected text goes to the clipboard at once
+copy_on_select clipboard
 ```
+
+Opacity, ligatures and the title bar are at kitty's defaults.
 
 ## Keyboard Shortcuts
 
-### Window Management
+`clear_all_shortcuts` removes the shortcuts that kitty comes with, so only those in `kitty.conf`
+work.
 
-| Key          | Action            |
-| ------------ | ----------------- |
-| `Cmd+N`      | New OS window     |
-| `Cmd+W`      | Close window      |
-| `Cmd+Return` | Toggle fullscreen |
-| `Cmd+M`      | Minimize          |
+### OS Windows
 
-### Tab Management
+| Key         | Action            |
+| ----------- | ----------------- |
+| `Cmd+N`     | New OS window     |
+| `Cmd+Enter` | Toggle fullscreen |
+| `Cmd+M`     | Minimize          |
+| `Cmd+H`     | Hide kitty        |
+| `Cmd+Q`     | Quit              |
 
-| Key               | Action         |
-| ----------------- | -------------- |
-| `Cmd+T`           | New tab        |
-| `Cmd+[`           | Previous tab   |
-| `Cmd+]`           | Next tab       |
-| `Cmd+1-9`         | Go to tab 1-9  |
-| `Cmd+Shift+Left`  | Move tab left  |
-| `Cmd+Shift+Right` | Move tab right |
+### Tabs
 
-### Window Splits
+| Key       | Action                            |
+| --------- | --------------------------------- |
+| `Cmd+T`   | New tab                           |
+| `Cmd+W`   | Close tab, with all windows in it |
+| `Cmd+[`   | Previous tab                      |
+| `Cmd+]`   | Next tab                          |
+| `Cmd+1-8` | Go to tab 1-8                     |
+| `Cmd+9`   | Go to the last tab                |
 
-| Key           | Action           |
-| ------------- | ---------------- |
-| `Cmd+D`       | Split vertical   |
-| `Cmd+Shift+D` | Split horizontal |
-| `Cmd+[`       | Previous window  |
-| `Cmd+]`       | Next window      |
+### Windows in a Tab
 
-### Text Operations
+| Key               | Action                                            |
+| ----------------- | ------------------------------------------------- |
+| `Cmd+D`           | Split side by side (`vsplit`)                     |
+| `Cmd+Shift+D`     | Split top and bottom (`hsplit`)                   |
+| `Cmd+X`           | Close window                                      |
+| `Cmd+Alt+H/J/K/L` | Go to the window on the left, below, above, right |
+| `Cmd+Shift+H/L`   | Resize the window: narrower, wider                |
+| `Cmd+Shift+J/K`   | Resize the window: taller, shorter                |
+| `Cmd+L`           | Next layout                                       |
 
-| Key     | Action       |
-| ------- | ------------ |
-| `Cmd+C` | Copy         |
-| `Cmd+V` | Paste        |
-| `Cmd+F` | Search       |
-| `Cmd+K` | Clear screen |
+### Text
+
+| Key                     | Action                                               |
+| ----------------------- | ---------------------------------------------------- |
+| `Cmd+C`                 | Copy                                                 |
+| `Cmd+V`                 | Paste                                                |
+| `Ctrl+Shift+C`          | Copy (Linux, which has no Cmd key)                   |
+| `Ctrl+Shift+V`          | Paste (Linux)                                        |
+| `Cmd+F`                 | Search the scrollback                                |
+| `Cmd+K`                 | Clear the terminal and its scrollback                |
+| `Cmd+Shift+G`           | Show the output of the last command                  |
+| `Cmd+Shift+E`           | Open a URL on the screen, chosen with hints          |
+| `Cmd+Shift+P > F/H/L/W` | Insert a path, hash, line or word, chosen with hints |
 
 ### Font Size
 
-| Key         | Action        |
-| ----------- | ------------- |
-| `Cmd+Plus`  | Increase font |
-| `Cmd+Minus` | Decrease font |
-| `Cmd+0`     | Reset font    |
+| Key         | Action             |
+| ----------- | ------------------ |
+| `Cmd+Plus`  | Increase font size |
+| `Cmd+Minus` | Decrease font size |
+| `Cmd+0`     | Reset font size    |
 
 ### Scrolling
 
-| Key          | Action           |
-| ------------ | ---------------- |
-| `Cmd+Up`     | Scroll line up   |
-| `Cmd+Down`   | Scroll line down |
-| `Cmd+PgUp`   | Scroll page up   |
-| `Cmd+PgDown` | Scroll page down |
-| `Cmd+Home`   | Scroll to top    |
-| `Cmd+End`    | Scroll to bottom |
+| Key           | Action           |
+| ------------- | ---------------- |
+| `Cmd+Up`      | Scroll line up   |
+| `Cmd+Down`    | Scroll line down |
+| `Cmd+PgUp`    | Scroll page up   |
+| `Cmd+PgDown`  | Scroll page down |
+| `Cmd+Shift+U` | Scroll page up   |
+| `Cmd+Shift+F` | Scroll page down |
+| `Cmd+Home`    | Scroll to top    |
+| `Cmd+End`     | Scroll to bottom |
 
-## Custom Keybindings
-
-### Configuration Format
+Add your own with `map` lines in `src/kitty/kitty.conf`, for example:
 
 ```conf
-# Split windows
-map cmd+d launch --location=vsplit --cwd=current
-map cmd+shift+d launch --location=hsplit --cwd=current
-
-# Navigate windows
-map cmd+h neighboring_window left
-map cmd+j neighboring_window down
-map cmd+k neighboring_window up
-map cmd+l neighboring_window right
-
-# Quick commands
 map cmd+g send_text all lazygit\n
-
-# Resize windows
-map cmd+left resize_window narrower
-map cmd+right resize_window wider
-map cmd+up resize_window taller
-map cmd+down resize_window shorter
 ```
 
 ## Layouts
 
-Kitty supports multiple window layouts:
-
 ```conf
-# Available layouts
-enabled_layouts tall:bias=50, fat:bias=50, stack, grid, splits
-
-# Cycle layouts
-map cmd+l next_layout
+enabled_layouts splits,*
 ```
 
-### Layout Types
+A new tab starts in the first layout, `splits`. `*` stands for all other layouts, which `Cmd+L`
+goes through. Only `splits` puts a new window where `Cmd+D` and `Cmd+Shift+D` ask for it.
 
-| Layout   | Description                |
-| -------- | -------------------------- |
-| `tall`   | One main + stack on side   |
-| `fat`    | One main + stack on bottom |
-| `grid`   | Windows in grid            |
-| `splits` | Manual splits              |
-| `stack`  | Single window (tabs-like)  |
+| Layout                   | Description                                  |
+| ------------------------ | -------------------------------------------- |
+| `splits`                 | Windows split one by one                     |
+| `tall`, `fat`            | One main window, the rest beside or below it |
+| `grid`                   | Windows in a grid                            |
+| `horizontal`, `vertical` | All windows in a row, or in a column         |
+| `stack`                  | One window at a time, at full size           |
 
 ## Theme Integration
 
-### Automatic Theme Switching
-
-Our setup syncs with macOS appearance:
-
-```conf
-# Include dynamic theme
-include theme.conf
-```
+`theme` writes the colors to `theme.conf`, which `kitty.conf` includes:
 
 ```bash
-# Manual theme switch
-theme         # Auto-detect
-theme dark    # Force dark
-theme light   # Force light
+theme         # Pick a theme
+theme auto    # Follow the light or dark mode of the system
+theme dark    # The default dark theme
+theme light   # The default light theme
 ```
 
-### Custom Colors
+The colors of each theme are in `src/theme/<family>/<variant>/kitty.conf`. They are generated: see
+the [theme README](../../../src/theme/README.md) to change them.
 
-```conf
-# Tokyo Night Moon theme
-foreground #c0caf5
-background #1a1b26
-selection_foreground #c0caf5
-selection_background #33467c
-cursor #c0caf5
-cursor_text_color #1a1b26
-
-# Normal colors
-color0 #15161e
-color1 #f7768e
-color2 #9ece6a
-color3 #e0af68
-color4 #7aa2f7
-color5 #bb9af7
-color6 #7dcfff
-color7 #a9b1d6
-
-# Bright colors
-color8  #414868
-color9  #f7768e
-color10 #9ece6a
-color11 #e0af68
-color12 #7aa2f7
-color13 #bb9af7
-color14 #7dcfff
-color15 #c0caf5
-```
-
-## Image Support
-
-### Display Images
+## Images
 
 ```bash
-# Using icat (built-in)
-kitty +kitten icat image.png
+kitten icat image.png
 
-# With options
-kitty +kitten icat --align left --scale-up image.png
-
-# In scripts
-icat() {
-  kitty +kitten icat "$@"
-}
+# At the left, and enlarged to the width of the window
+kitten icat --align left --scale-up image.png
 ```
-
-### Image Protocols
-
-Kitty supports:
-
-- Native kitty graphics protocol
-- iTerm2 inline images
-- Sixel graphics
 
 ## Remote Control
 
-### Enable Remote Control
+`kitty.conf` accepts commands over a socket only, not from programs that write to the terminal:
 
 ```conf
-# In kitty.conf
-allow_remote_control yes
+allow_remote_control socket-only
 listen_on unix:/tmp/kitty
 ```
 
-### Usage
+kitty adds its process ID to the name, as in `/tmp/kitty-12345`. In a kitty window `kitten @` finds
+the socket itself, and elsewhere it needs `--to unix:/tmp/kitty-12345`.
 
 ```bash
-# Send command to kitty
-kitty @ send-text "ls -la\n"
+# Type into the active window
+kitten @ send-text "ls -la\n"
 
-# Change colors
-kitty @ set-colors foreground=#ffffff
+# Open a tab
+kitten @ launch --type=tab
 
-# Create new window
-kitty @ launch --type=tab
-
-# Focus window
-kitty @ focus-window --match title:vim
-```
-
-## Performance
-
-### Optimizations
-
-```conf
-# Reduce CPU usage
-repaint_delay 10
-input_delay 3
-sync_to_monitor yes
-
-# Memory management
-scrollback_lines 10000
-scrollback_pager_history_size 0
-
-# Disable animations
-cursor_blink_interval 0
-```
-
-### GPU Settings
-
-```conf
-# Force GPU
-# Kitty uses OpenGL by default
-
-# Check GPU info
-kitty --debug-gl
+# Go to a window
+kitten @ focus-window --match title:vim
 ```
 
 ## Troubleshooting
 
-### Common Issues
-
-| Issue              | Solution                        |
-| ------------------ | ------------------------------- |
-| Ligatures missing  | Ensure font supports ligatures  |
-| Slow performance   | Check GPU, disable transparency |
-| Theme not updating | Run `theme` command             |
-| Keys not working   | Check `kitty --debug-keyboard`  |
-
-### Debug Mode
+| Issue              | Solution                                     |
+| ------------------ | -------------------------------------------- |
+| Ligatures missing  | Use a font that has them                     |
+| Theme not updating | Run `theme` again                            |
+| Keys not working   | Press them in `kitty --debug-keyboard`       |
+| Rendering problems | Look for errors in `kitty --debug-rendering` |
 
 ```bash
-# Check configuration
-kitty --debug-config
+# In a kitty window: show the configuration that this kitty is running with
+kitten @ action debug_config
 
-# Keyboard debugging
-kitty --debug-keyboard
-
-# OpenGL debugging
-kitty --debug-gl
-
-# Full debug
-kitty --debug-rendering
-```
-
-### Reset Configuration
-
-```bash
-# Backup current config
-mv ~/.config/kitty ~/.config/kitty.bak
-
-# Generate default config
-kitty --debug-config > ~/.config/kitty/kitty.conf
-```
-
-## Integration
-
-### With tmux
-
-```conf
-# Pass-through for tmux
-map cmd+t send_text all \x01c
-map cmd+w send_text all \x01x
-```
-
-### With Shell
-
-```bash
-# In .zshrc
-if [[ "$TERM" == "xterm-kitty" ]]; then
-  alias icat="kitty +kitten icat"
-  alias ssh="kitty +kitten ssh"
-fi
-```
-
-### With Neovim
-
-```lua
--- In Neovim config
-if vim.env.TERM == "xterm-kitty" then
-  vim.opt.termguicolors = true
-end
-```
-
-## Quick Reference
-
-```bash
-# Launch
-kitty              # Default
-kitty -e tmux      # With tmux
-kitty --single-instance  # Reuse
-
-# Shortcuts
-Cmd+T      New tab
-Cmd+D      Split vertical
-Cmd+Shift+D Split horizontal
-Cmd+[/]    Prev/Next tab
-Cmd+K      Clear
-Cmd+F      Search
-Cmd++/-    Font size
-
-# Images
-icat image.png
-kitty +kitten icat --scale-up image.png
-
-# Remote control
-kitty @ send-text "command\n"
-kitty @ launch --type=tab
+# See whether a problem is still there with kitty's defaults
+kitty --config NONE
 ```
 
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Tools</a>
+  <a href="README.md">← Back to Tools</a>
 </p>

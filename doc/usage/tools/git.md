@@ -4,22 +4,36 @@
 
 ## Core Configuration
 
-### User Setup
+`~/.gitconfig`, `~/.gitignore` and `~/.gitmessage` are symlinks to the tracked files in `src/git`.
+`git config --global` follows the link and writes to the tracked, public file, so do not use it for
+your identity or for anything else that belongs to one machine.
+
+### Shared Settings
+
+Edit `src/git/gitconfig` (`gitconfig` opens it). Among other things it sets:
+
+| Setting                | Value                                 |
+| ---------------------- | ------------------------------------- |
+| `core.editor`          | `nvim`                                |
+| `core.pager`           | delta, or less where delta is missing |
+| `init.defaultBranch`   | `main`                                |
+| `pull.rebase`          | `true`                                |
+| `push.autoSetupRemote` | `true`                                |
+| `merge.conflictStyle`  | `zdiff3`                              |
+| `diff.algorithm`       | `histogram`                           |
+| `commit.gpgsign`       | `true`                                |
+
+### Settings of One Machine
+
+`gitconfig` includes `~/.gitconfig.local` last, so what you set there wins and is not tracked:
 
 ```bash
-git config --global user.name "Your Name"
-git config --global user.email "email@example.com"
-git config --global init.defaultBranch main
+git config --file ~/.gitconfig.local user.name "Your Name"
+git config --file ~/.gitconfig.local user.email "email@example.com"
 ```
 
-### Editor and Tools
-
-```bash
-git config --global core.editor nvim
-git config --global diff.tool vimdiff
-git config --global merge.tool vimdiff
-git config --global core.pager delta
-```
+`src/git/setup-git-signing` adds the SSH key that signs your commits. See the
+[Git README](../../../src/git/README.md) for the details.
 
 ## Essential Commands
 
@@ -61,17 +75,17 @@ For interactive staging use the full command `git add -p` (no alias). The git-na
 
 ### Branching
 
-| Alias      | Command                                    | Description          |
-| ---------- | ------------------------------------------ | -------------------- |
-| `gb`       | `git branch`                               | List branches        |
-| `gba`      | `git branch -a`                            | List all branches    |
-| `gb -d`    | `git branch -d`                            | Delete branch        |
-| `gb -D`    | `git branch -D`                            | Force delete branch  |
-| `gco`      | `git checkout`                             | Switch branch        |
-| `gcb`      | `git checkout -b`                          | Create and switch    |
-| `gco -`    | `git checkout -`                           | Previous branch      |
-| `gco main` | `git checkout main`                        | Switch to main       |
-| `gfresh`   | Checkout main, pull, prune merged branches | Fresh start on main  |
+| Alias      | Command                                    | Description         |
+| ---------- | ------------------------------------------ | ------------------- |
+| `gb`       | `git branch`                               | List branches       |
+| `gba`      | `git branch -a`                            | List all branches   |
+| `gb -d`    | `git branch -d`                            | Delete branch       |
+| `gb -D`    | `git branch -D`                            | Force delete branch |
+| `gco`      | `git checkout`                             | Switch branch       |
+| `gcb`      | `git checkout -b`                          | Create and switch   |
+| `gco -`    | `git checkout -`                           | Previous branch     |
+| `gco main` | `git checkout main`                        | Switch to main      |
+| `gfresh`   | Checkout main, pull, prune merged branches | Fresh start on main |
 
 ### Semantic Branch Creation
 
@@ -102,12 +116,11 @@ refuses to clobber work someone else pushed.
 
 ### Pulling and Rebasing
 
-| Alias          | Command             | Description        |
-| -------------- | ------------------- | ------------------ |
-| `gpl`          | `git pull`          | Pull from remote   |
-| `gpl --rebase` | `git pull --rebase` | Pull with rebase   |
-| `gr`           | `git rebase`        | Rebase branch      |
-| `gri`          | `git rebase -i`     | Interactive rebase |
+| Alias | Command         | Description                                     |
+| ----- | --------------- | ----------------------------------------------- |
+| `gpl` | `git pull`      | Pull, then rebase local commits (`pull.rebase`) |
+| `gr`  | `git rebase`    | Rebase branch                                   |
+| `gri` | `git rebase -i` | Interactive rebase                              |
 
 `git rebase --continue` and `git rebase --abort` have no aliases; use the full commands.
 
@@ -328,32 +341,32 @@ gh issue view 123
 
 ## Configuration Tips
 
-### Global Gitignore
+### Ignore Files
+
+`src/git/gitignore` applies to every repository, and ripgrep, fd and Telescope hide what it lists.
+It covers `.DS_Store`, swap files, `.env` and keys. Add only files that are never source in any
+project. To ignore something in one repository without committing that:
 
 ```bash
-# Create global gitignore
-touch ~/.gitignore_global
-git config --global core.excludesfile ~/.gitignore_global
-
-# Common ignores
-echo ".DS_Store" >> ~/.gitignore_global
-echo "*.swp" >> ~/.gitignore_global
-echo ".env" >> ~/.gitignore_global
+echo "notes.txt" >> .git/info/exclude
 ```
 
 ### Aliases
 
-```bash
-# Add custom aliases
-git config --global alias.unstage 'reset HEAD --'
-git config --global alias.last 'log -1 HEAD'
-git config --global alias.visual '!gitk'
-```
+Add aliases of git itself under `[alias]` in `src/git/gitconfig`, next to `git s` and `git undo`.
+Shell aliases such as `gs` are in `src/zsh/aliases.zsh`.
 
 ### Hooks
 
+The `pre-commit` hook of this repository scans for secrets with gitleaks. It is a symlink that
+`src/git/install-git-hooks` creates, so change `src/git/pre-commit-hook` and never write to
+`.git/hooks/pre-commit`: `cat >` follows the link and replaces the tracked file.
+`src/git/install-git-hooks -d <repo>` installs the same scan in another repository.
+
+A hook of its own in another repository:
+
 ```bash
-# Pre-commit hook
+rm -f .git/hooks/pre-commit # it may be a symlink
 cat > .git/hooks/pre-commit << 'EOF'
 #!/bin/sh
 npm test
@@ -420,5 +433,5 @@ gh issue create
 ---
 
 <p align="center">
-  <a href="../README.md">← Back to Tools</a>
+  <a href="README.md">← Back to Tools</a>
 </p>

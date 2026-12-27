@@ -20,13 +20,13 @@ For configuration details and customization, see [Guides](../guides/README.md).
 
 ```bash
 # NAVIGATION           # FILE OPERATIONS      # GIT WORKFLOW
-z project             ll                     gs
-cd -                  la                     gaa
-zi                    lt                     gcm "message"
-..                    ff                     gp
+z project             l                      gs
+cd -                  lt                     gaa
+..                    tree                   gcm "message"
+dotfiles              fd | fzf               gp
 
 # SEARCH               # SYSTEM               # DEVELOPMENT
-rg "pattern"          htop                   v file.py
+rg "pattern"          htop                   vi file.py
 fd name               duf                    tmux a
 fzf                   theme                  lazygit
 ```
@@ -82,9 +82,9 @@ Individual tool guides:
 ### Find Files
 
 ```bash
-ff                    # Interactive file finder
+fd | fzf              # Pick a file; C-t puts one on the command line
 fd -e py | fzf        # Find Python files
-<leader>ff            # In Neovim
+<leader>ff            # Find files in Neovim
 ```
 
 ### Search Text
@@ -92,7 +92,7 @@ fd -e py | fzf        # Find Python files
 ```bash
 rg "TODO"             # Search for TODOs
 rg -t py "class"      # Search Python files
-<leader>fg            # In Neovim
+<leader>fg            # Grep in Neovim
 ```
 
 ### Git Operations
@@ -100,15 +100,16 @@ rg -t py "class"      # Search Python files
 ```bash
 gaa && gcm "fix: bug" && gp  # Quick commit
 lazygit               # Visual Git UI
-<leader>gg            # In Neovim
+<leader>gg            # LazyGit in Neovim
 ```
 
 ### AI Assistance
 
 ```vim
-<leader>cc            # Open AI chat
-<leader>ca            # Show AI actions
-Select text + <leader>co  # Optimize code
+<leader>ac            # Open AI chat
+<leader>aa            # Show AI actions
+Select text + <leader>ao  # Optimize code
+Select text + <leader>ae  # Explain code
 ```
 
 ## Navigation Tips
@@ -122,23 +123,23 @@ Select text + <leader>co  # Optimize code
 
 ### Fast Navigation
 
-Use `z` instead of `cd` - learns your habits
-Use `fd` for fast file finding
-Use `<C-r>` for command history search
+- `z` instead of `cd` - learns your habits
+- `fd` for fast file finding
+- `C-r` for command history search
 
 ### Efficient Editing
 
-`gaa && gcm "message" && gp` for quick commits
-`<leader>f` to format code instantly
-`<leader>ca` for AI-powered suggestions
-Use snippets for boilerplate code
+- `gaa && gcm "message" && gp` for quick commits
+- `<leader>cf` to format the file
+- `<leader>ca` for the code actions of the language server
+- Snippets for boilerplate code
 
 ### Tool Selection
 
-`rg` over `grep` - 10-100x faster
-`fd` over `find` - more intuitive
-`eza` over `ls` - git integration
-`bat` over `cat` - syntax highlighting
+- `rg` over `grep` - faster, and skips what `.gitignore` lists
+- `fd` over `find` - simpler patterns
+- `eza` over `ls` - git status (`l`) and trees (`lt`)
+- `bat` over `cat` - syntax highlighting
 
 ## Getting Help
 
@@ -146,7 +147,7 @@ Use snippets for boilerplate code
 
 - **Neovim** - `:help keyword` or `K` on function
 - **tmux** - `C-a ?` for keybindings
-- **Shell** - `man command` or `tldr command`
+- **Shell** - `man command`
 - **Git** - `git help command`
 
 ### Diagnostics
@@ -157,13 +158,13 @@ Use snippets for boilerplate code
 
 ## Configuration Files
 
-| Tool      | Config Location        | Edit Command                           |
-| --------- | ---------------------- | -------------------------------------- |
-| Zsh       | `~/.zshrc`             | `zshconfig`                            |
-| Neovim    | `~/.config/nvim/`      | `vimconfig`                            |
-| tmux      | `~/.tmux.conf`         | `tmuxconfig`                           |
-| Git       | `~/.gitconfig`         | `gitconfig`                            |
-| Alacritty | `~/.config/alacritty/` | `v ~/.config/alacritty/alacritty.toml` |
+| Tool      | Config Location        | Edit Command      |
+| --------- | ---------------------- | ----------------- |
+| Zsh       | `~/.zshrc`             | `zshconfig`       |
+| Neovim    | `~/.config/nvim/`      | `vimconfig`       |
+| tmux      | `~/.tmux.conf`         | `tmuxconfig`      |
+| Git       | `~/.gitconfig`         | `gitconfig`       |
+| Alacritty | `~/.config/alacritty/` | `alacrittyconfig` |
 
 ## Troubleshooting
 

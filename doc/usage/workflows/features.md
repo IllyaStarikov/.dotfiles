@@ -98,13 +98,13 @@ K             " Show documentation
 
 ```vim
 " Get help
-<leader>cc    " Open AI chat
-<leader>ca    " Show AI actions
+<leader>ac    " Open AI chat
+<leader>aa    " Show AI actions
 
 " With selection
-<leader>co    " Optimize code
-<leader>cf    " Fix issues
-<leader>ce    " Explain code
+<leader>ao    " Optimize code
+<leader>af    " Fix bug
+<leader>ae    " Explain code
 ```
 
 ### 6. Test Driven Development

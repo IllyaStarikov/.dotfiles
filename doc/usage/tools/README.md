@@ -78,11 +78,12 @@ GPU-accelerated terminal:
 ### Editor + Terminal
 
 ```bash
-# Seamless navigation
-C-h/j/k/l    # Works in both Neovim and tmux
+# Move between splits
+C-h/j/k/l      # In Neovim
+C-a h/j/k/l    # In tmux
 
 # Quick edit
-v file.txt   # Opens in Neovim
+vi file.txt    # Opens in Neovim
 ```
 
 ### Git + Editor
