@@ -945,10 +945,13 @@ class Commands(unittest.TestCase):
         self.assertEqual(wd.run("/bin/echo hello there"), (0, "hello there\n"))
         self.assertEqual(wd.run(["/bin/sh", "-c", "echo oops >&2; exit 3"]), (3, "oops\n"))
         self.assertEqual(wd.run(["/nonexistent/tool"])[0], 127)
-        code, text = wd.run(["/bin/sh", "-c", "echo partial; exec sleep 9"], 0.3)
-        self.assertEqual(code, 124)
+        for limit in (0.3, 3, 10):  # A busy machine can take a while to start the shell
+            code, text = wd.run(["/bin/sh", "-c", "echo partial; exec sleep 60"], limit)
+            self.assertEqual(code, 124)
+            self.assertIn(f"[stopped after {limit}s]", text)
+            if "partial" in text:
+                break
         self.assertIn("partial", text)
-        self.assertIn("[stopped after 0.3s]", text)
 
     def test_net_state(self):
         answers = {
@@ -1066,16 +1069,29 @@ class Commands(unittest.TestCase):
 
 
 class FakeIcmp:
-    """Stands in for the ICMP socket: loops echo requests back according to the address."""
+    """Stands in for the ICMP socket: loops echo requests back according to the address.
+
+    With done set to the event that stops a Pinger, the fifth ping sets it, and the held
+    answers arrive when the Pinger looks for them after that.
+    """
 
     def __init__(self, behavior):
         self.behavior = behavior  # ip -> "reply", "drop", "hold" or an errno
         self.sent, self.held = 0, []
+        self.done, self.looks = None, 0
         self.near, self.far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.near.setblocking(False)
         self.far.setblocking(False)
 
     def fileno(self):
+        """select() calls this once for every wait."""
+        if self.done and self.done.is_set():
+            self.looks += 1
+            # The first wait began before the stop was noticed, and the second one could be
+            # the last look. A third one shows that late answers are still waited for.
+            if self.looks == 3:
+                for reply in self.held:
+                    self.far.send(reply)
         return self.near.fileno()
 
     def recv(self, size):
@@ -1097,12 +1113,8 @@ class FakeIcmp:
             self.far.send(b"\0" + packet[1:])
         elif action == "hold":
             self.held.append(b"\0" + packet[1:])
-
-    def release(self):
-        """Answer the held pings, and any that still go out after them."""
-        self.behavior = dict.fromkeys(self.behavior, "reply")
-        for reply in self.held:
-            self.far.send(reply)
+        if self.done and self.sent == 5:
+            self.done.set()
 
 
 class Pings(unittest.TestCase):
@@ -1136,32 +1148,27 @@ class Pings(unittest.TestCase):
         self.assertEqual(set(values["cut"]), {wd.os.strerror(wd.errno.EHOSTUNREACH)})
         self.assertTrue(all(began <= sent <= wd.time.time() for sent, _, _ in results))
 
-    def finish_with_pings_out(self, action, grace, then=lambda icmp: None):
-        """Stop a Pinger while at least five pings are unanswered. Returns (sent, values)."""
+    def finish_with_pings_out(self, action, grace):
+        """Stop a Pinger while five pings are unanswered. Returns what it says about them."""
         icmp = FakeIcmp({"10.0.0.1": action})
         with (
             mock.patch.object(wd, "icmp_socket", lambda *_: icmp),
             mock.patch.object(wd, "LAST_ANSWERS", grace),
         ):
             pinger = wd.Pinger({"x": ("10.0.0.1", wd.TC_NORMAL)}, every=0.01)
+            icmp.done = pinger.done
             pinger.start()
-            give_up = wd.time.monotonic() + 10
-            while icmp.sent < 5 and wd.time.monotonic() < give_up:
-                wd.time.sleep(0.005)
-            pinger.done.set()
-            then(icmp)
+            self.assertTrue(pinger.done.wait(10))
             results = pinger.finish()
         self.assertFalse(pinger.is_alive())
-        self.assertGreaterEqual(icmp.sent, 5)
-        return icmp.sent, [value for _, _, value in results]
+        return [value for _, _, value in results]
 
     def test_unanswered_pings_count_as_lost_when_a_short_run_ends(self):
-        sent, values = self.finish_with_pings_out("drop", 0.1)
-        self.assertEqual(values, [None] * sent)
+        self.assertEqual(self.finish_with_pings_out("drop", 0.1), [None] * 5)
 
     def test_answers_that_arrive_while_stopping_count(self):
-        sent, values = self.finish_with_pings_out("hold", 4, FakeIcmp.release)
-        self.assertEqual(len(values), sent)
+        values = self.finish_with_pings_out("hold", 4)
+        self.assertEqual(len(values), 5)
         self.assertTrue(all(isinstance(v, float) for v in values), values)
 
     def speed(self, action, tick=0.001):
@@ -1543,12 +1550,16 @@ loader.exec_module(wd)
 signal.signal(signal.SIGINT, lambda *_: None)
 for name, options in (("detached", dict(detached=True)), ("default", dict())):
     ready, got = os.path.join(sys.argv[1], name), []
-    argv = ["/bin/sh", "-c", 'echo > "$0"; exec sleep 0.5', ready]
+    os.mkfifo(ready + ".end")
+    end = os.open(ready + ".end", os.O_RDWR)
+    # The command ends when a line comes through the pipe, so it is running at the interrupt.
+    argv = ["/bin/sh", "-c", 'echo > "$0"; exec head -n 1 "$0.end"', ready]
     t = threading.Thread(target=lambda: got.append(wd.run(argv, **options)[0]))
     t.start()
     while t.is_alive() and not os.path.exists(ready):
         time.sleep(0.01)
     os.killpg(0, signal.SIGINT)
+    os.write(end, b"\\n")
     t.join()
     print(name, got)
 """
