@@ -20,8 +20,8 @@
 source "${0:A:h}/test_helpers.zsh"
 
 # Default workspace and snapshot directories used by older tests.
-: "${TEST_WORKSPACE:=${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}/workspace}"
-: "${TEST_SNAPSHOTS:=${TEST_TMP_DIR:-/tmp/dotfiles_test_$$}/snapshots}"
+: "${TEST_WORKSPACE:=$TEST_TMP_DIR/workspace}"
+: "${TEST_SNAPSHOTS:=$TEST_TMP_DIR/snapshots}"
 mkdir -p "$TEST_WORKSPACE" "$TEST_SNAPSHOTS" 2>/dev/null
 
 # Logging compatibility shim. Older tests call log "TRACE"/"WARNING" which

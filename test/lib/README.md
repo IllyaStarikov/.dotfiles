@@ -31,8 +31,8 @@ each file explains its functions.
 ## Usage
 
 ```bash
-# Source in test file
-source "$TEST_DIR/lib/test_helpers.zsh"
+# Source in test file, here for one in unit/scripts/
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 # Write test
 test_case "Feature should work"
@@ -42,6 +42,10 @@ else
     fail "Expected X but got Y"
 fi
 ```
+
+This sets `TEST_DIR`, `DOTFILES_DIR` and `TEST_TMP_DIR`, unless the runner has done so, and
+changes to `TEST_TMP_DIR`. A `TEST_TMP_DIR` that it made is removed when the file ends, after
+an EXIT trap of the file. It stays when there is a tmux socket in it.
 
 ## Core Functions
 

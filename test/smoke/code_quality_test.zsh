@@ -57,7 +57,9 @@ test_case "Python files pass linting (ruff check)"
 if ! command -v ruff &>/dev/null; then
   skip "ruff not installed"
 else
-  if ruff check --config "$RUFF_CONFIG" "${PYTHON_FILES[@]}"; then
+  # Ruff knows our own modules by src/, which it looks for in the working directory.
+  if ruff check --config "$RUFF_CONFIG" --config "src = ['$DOTFILES_DIR/src']" \
+    "${PYTHON_FILES[@]}"; then
     pass
   else
     fail "Python linting errors (run: ruff check --fix <file>)"

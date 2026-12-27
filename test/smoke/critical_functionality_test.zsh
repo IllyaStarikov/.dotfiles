@@ -6,7 +6,7 @@
 set -uo pipefail
 
 source "$(dirname "$0")/../lib/test_helpers.zsh"
-source "$(dirname "$0")/../lib/tmux_sandbox.zsh"
+source "$TEST_DIR/lib/tmux_sandbox.zsh"
 
 readonly DEBUG="${DEBUG:-0}"
 

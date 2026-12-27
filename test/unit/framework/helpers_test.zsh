@@ -236,6 +236,85 @@ check "the same when the helpers are loaded twice" test "$PROBE_RC" -eq 1
 probe test_helpers 'fail boom; (exit 0) && print "the subshell succeeded"'
 check "a subshell keeps its exit status" says "the subshell succeeded"
 
+describe "A file that is started directly"
+
+# A checkout of its own, because the point is what a test leaves in there.
+readonly CHECKOUT="$WORK/a checkout"
+mkdir -p "$CHECKOUT/test/unit" "$CHECKOUT/src" "$WORK/tmpdir"
+cp -R "$TEST_DIR/lib" "$CHECKOUT/test/lib"
+cp -R "$DOTFILES_DIR/src/lib" "$CHECKOUT/src/lib"
+
+# Usage: start_directly [NAME=value]... -- <line>...
+# Starts a test file with these lines by its relative path in the checkout. It writes each
+# variable that the runner would set to a file of that name in $WORK. Sets PROBE_RC, PROBE_OUT,
+# USED_TMP_DIR to the TEST_TMP_DIR of the file, and STRAY to what is new in the checkout.
+start_directly() {
+  local -a vars before
+  while [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  {
+    print -r -- 'source "$(dirname "$0")/../lib/test_helpers.zsh"'
+    for name in TEST_DIR DOTFILES_DIR TEST_TMP_DIR; do
+      print -r -- "print -r -- \"\$(printenv $name)\" >${(q)WORK}/$name"
+    done
+    print -rl -- "${@:2}"
+  } >"$CHECKOUT/test/unit/a_test.zsh"
+  rm -f "$WORK"/{TEST_DIR,DOTFILES_DIR,TEST_TMP_DIR}
+  before=("$CHECKOUT"/**/*(DN))
+  PROBE_OUT="$(cd "$CHECKOUT" && env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK/tmpdir" \
+    "${vars[@]}" zsh test/unit/a_test.zsh 2>&1 </dev/null)"
+  PROBE_RC=$?
+  USED_TMP_DIR="$(<"$WORK/TEST_TMP_DIR")"
+  STRAY=("$CHECKOUT"/**/*(DN))
+  STRAY=("${(@)STRAY:|before}")
+  COUNTS="used $USED_TMP_DIR, new in the checkout: $STRAY"
+}
+
+start_directly -- 'print stray >stray; ln -s /nowhere/stray_link; [[ -L stray_link ]]'
+check "a relative name does not lead to the checkout" \
+  eval '(( PROBE_RC == 0 && ${#STRAY} == 0 ))'
+rm -rf -- "${STRAY[@]}"
+check "the variables of the runner have defaults" eval \
+  '[[ "$(<$WORK/TEST_DIR)|$(<$WORK/DOTFILES_DIR)" == "${CHECKOUT:A}/test|${CHECKOUT:A}" ]]'
+check "TEST_TMP_DIR is a new directory, which is removed at the end" \
+  eval '[[ "$USED_TMP_DIR" == "${WORK:A}"/tmpdir/?* && ! -e "$USED_TMP_DIR" ]]'
+
+for ending in 'trap "[[ -d \$TEST_TMP_DIR ]] || print too early" EXIT; exit 0|0' \
+  'path=(); exit 0|0' 'fail boom; exit 0|1' 'skip_file "no tool"|77' \
+  'fail boom; skip_file "no tool"|1'; do
+  # zsh runs its exit hooks in a subshell, and in the child of zpty, which is not a subshell.
+  start_directly -- '(exit 0)' 'zmodload zsh/zpty; zpty child "exit 0"' \
+    'while zpty -r child; do :; done; zpty -d child' \
+    '[[ -d "$TEST_TMP_DIR" ]] || print too early' "${ending%|*}"
+  check "it is removed once, at the very end, after ${ending%|*}" \
+    eval '(( PROBE_RC == ${ending##*|} )) && ! says "too early" && [[ ! -e "$USED_TMP_DIR" ]]'
+done
+
+# tmux falls back to /tmp, the live server, when the directory of its socket is gone.
+start_directly -- 'zmodload zsh/net/socket; mkdir tmux-1; cd tmux-1; zsocket -l default'
+check "it stays when there is a socket in it, which a program may still use" \
+  eval '[[ -S "$USED_TMP_DIR/tmux-1/default" ]] && says "$USED_TMP_DIR"'
+
+# What the helpers bring with them is found after the change of directory as well.
+mkdir "$WORK/tmux"
+stand_in "$WORK/tmux/tmux" <<<'exit 0'
+start_directly PATH="$WORK/tmux:$PATH" -- 'print -r -- "tmux is $(whence -p tmux)"' \
+  'stand_in "$TEST_TMP_DIR/gadget" <<<"echo found a gadget" && ./gadget'
+check "the tmux guard comes first in PATH" says "tmux is ${CHECKOUT:A}/test/lib/guard/tmux"
+check "stand_in works" eval '(( PROBE_RC == 0 )) && says "found a gadget"'
+
+start_directly TEST_TMP_DIR="$WORK/given" -- 'print kept >file'
+check "a TEST_TMP_DIR that is given is created and used" test -f "$WORK/given/file"
+start_directly TEST_DIR=test/unit/.. DOTFILES_DIR=. TEST_TMP_DIR=tmp -- true
+check "relative values stay valid" eval '[[ "$(<$WORK/TEST_DIR)|$(<$WORK/DOTFILES_DIR)" == \
+  "$CHECKOUT/test|$CHECKOUT" && "$USED_TMP_DIR" == "$CHECKOUT/tmp" ]]'
+rm -rf "$CHECKOUT/tmp"
+
+start_directly -- 'cd /' 'source "$TEST_DIR/lib/test_helpers.zsh"' '[[ "$PWD" == / ]]'
+check "loading the helpers again does not change the directory" test "$PROBE_RC" -eq 0
+
 describe "stand_in"
 
 mkdir -p "$WORK/bin"

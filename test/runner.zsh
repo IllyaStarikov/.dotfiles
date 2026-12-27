@@ -95,6 +95,9 @@ INTERRUPTED=0
 # Checks skipped inside test files, as "test name: reason"
 typeset -a SKIPPED_CHECKS
 
+# Tests that took more than half of their time limit, as "test name: 70s of 120s"
+typeset -a SLOW_TESTS
+
 # Test result tracking for detailed reporting
 # Format: "name|status|duration|message"
 typeset -a TEST_RESULTS
@@ -282,12 +285,13 @@ ${BOLD}Examples:${NC}
 ${BOLD}Environment Variables:${NC}
   TEST_TMP_DIR    Where to create the temporary directory of the run
                   (default: /tmp)
-  TEST_TIMEOUT    Time limit for each test file, in seconds
+  TEST_TIMEOUT    Time limit for each test file, in seconds (default: 120, and more
+                  for the few files that need it)
   NETWORK_TESTS   Set to 1 to run optional_plugin_test
   REQUIRE_NVIM_PLUGINS
                   Set to 1 to fail, not skip, a test that needs Neovim plugins
                   when they are not installed
-  CI              Set to 1 for CI mode: plain output, longer time limits
+  CI              Set to 1 for CI mode: plain output
   DEBUG, VERBOSE  Set to 1 for debug or detailed output
   NO_COLOR        Set to 1 to disable colors
 
@@ -420,32 +424,17 @@ Name a test file, a directory, part of a path below test/, or a quoted glob:
 # TEST EXECUTION
 # ============================================================================
 
-# Print the time limit for a test, in seconds.
+# Print the time limit for a test, in seconds. It is there for files that hang and does not
+# judge how fast a file is. So it leaves room for a busy machine, and a few jobs are enough to
+# make it busy: a file that takes 20 s alone can then need 60 s.
 time_limit() {
-  local file="$1" limit=30
-
-  # Tests that start Neovim many times can be slow.
-  [[ "${file:t}" == *(init|startup)* ]] && limit=60
+  local file="$1" limit=120
 
   # Clones every Neovim plugin, if it is asked to.
   [[ "${file:t}" == optional_plugin_test.zsh ]] && limit=600
 
-  # Runs this runner about a hundred times.
-  [[ "$file" == unit/framework/runner_test.zsh ]] && limit=180
-
-  # Runs six test files, each with a terminal and a tmux server of its own.
-  [[ "$file" == unit/config/theme_isolation_test.zsh ]] && limit=120
-
-  # Starts bugreport or parts of it about fifty times.
-  [[ "$file" == unit/scripts/bugreport_test.zsh ]] && limit=180
-
-  # Stress tests run long on purpose: huge files, memory pressure, load.
-  [[ "$file" == stress/* ]] && limit=300
-
-  # Neovim plugins are slow on their first start in CI.
-  if [[ $CI_MODE -eq 1 || "${NONINTERACTIVE:-0}" == 1 || "${E2E_TEST:-0}" == 1 ]]; then
-    (( limit < 60 )) && limit=60
-  fi
+  # Starts bugreport or parts of it about fifty times, which takes 70 s alone.
+  [[ "$file" == unit/scripts/bugreport_test.zsh ]] && limit=300
 
   print "${TEST_TIMEOUT:-$limit}"
 }
@@ -622,6 +611,7 @@ print_failure() {
 report_test() {
   local file="$1" name="${1:t:r}" rc="$TEST_STATUS[$1]" duration="$TEST_DURATION[$1]"
   local dir="$RUN_ROOT/${TEST_ID[$1]:-none}" failed_checks=0 reason title message _
+  local limit="$TEST_LIMIT[$1]" timed_out=0 again=""
   local -a skip_reasons output
 
   # A failed assertion fails the test whatever its exit status is.
@@ -631,6 +621,11 @@ report_test() {
     shift skip_reasons
   fi
   (( failed_checks > 0 )) && [[ $rc -eq 0 || $rc -eq 77 ]] && rc=1
+
+  # `timeout` exits 124, or 137 when it had to use SIGKILL
+  (( rc == 124 || rc == 137 || rc == 143 )) && timed_out=1
+  # Seen in time, a file that gets slower can be repaired before it is killed.
+  (( ! timed_out && duration * 2 > limit )) && SLOW_TESTS+=("$name: ${duration}s of ${limit}s")
 
   if [[ -f "$dir/output.log" ]] && use_color; then
     output=("${(@f)$(<$dir/output.log)}")
@@ -662,10 +657,10 @@ report_test() {
   fi
 
   ((FAILED++))
-  if (( rc == 124 || rc == 137 || rc == 143 )); then
-    # `timeout` exits 124, or 137 when it had to use SIGKILL
-    title="TIMEOUT (killed after $TEST_LIMIT[$file]s)"
-    message="TIMEOUT after $TEST_LIMIT[$file]s"
+  if (( timed_out )); then
+    title="TIMEOUT (killed after ${limit}s; TEST_TIMEOUT sets another limit)"
+    message="TIMEOUT after ${limit}s"
+    again="TEST_TIMEOUT=$((limit * 2)) "
     stop_escaped_processes "$file"
   else
     title="EXIT $rc"
@@ -685,7 +680,7 @@ report_test() {
   else
     print -r -- "Files of the test: $dir"
   fi
-  print -r -- "Run it again:  ${(q-)TEST_DIR}/runner.zsh ${(q-)file} -v"
+  print -r -- "Run it again:  $again${(q-)TEST_DIR}/runner.zsh ${(q-)file} -v"
   return 1
 }
 
@@ -909,6 +904,13 @@ generate_report() {
         echo "  ${RED}${x_mark}${NC} $name"
       fi
     done
+    echo
+  fi
+
+  if (( ${#SLOW_TESTS} )); then
+    echo "${YELLOW}Slow Tests (more than half of the time limit):${NC}"
+    echo "$subsep"
+    print -rl -- "  ${(@)^SLOW_TESTS}"
     echo
   fi
 
@@ -1158,6 +1160,8 @@ main() {
     esac
   done
 
+  [[ "${TEST_TIMEOUT:-1}" == <1-> ]] \
+    || usage_error "TEST_TIMEOUT needs a number of seconds, 1 or more: $TEST_TIMEOUT"
   setup_colors
   export DEBUG VERBOSE
 

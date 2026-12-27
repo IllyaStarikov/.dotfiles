@@ -15,16 +15,7 @@
 #   run_install_code macos full 'setup_neovim'   # source it and call parts of it
 #   calls                           # print the recorded calls, one per line
 
-# A test file run on its own has no runner to set these.
-: "${TEST_DIR:=${${(%):-%x}:A:h:h}}"
-: "${DOTFILES_DIR:=${TEST_DIR:A:h}}"
-if [[ -z "${TEST_TMP_DIR:-}" ]]; then
-  TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-test.XXXXXX")"
-  trap "rm -rf -- ${(q)TEST_TMP_DIR}" EXIT
-fi
-export TEST_DIR DOTFILES_DIR TEST_TMP_DIR
-
-(( $+functions[run_tests] )) || source "$TEST_DIR/lib/test_helpers.zsh"
+(( $+functions[run_tests] )) || source "${${(%):-%x}:A:h}/test_helpers.zsh"
 
 SANDBOX_TOOLS=(
   awk basename bash cat chmod cmp cp cut date dirname env file find grep head id jq ln ls

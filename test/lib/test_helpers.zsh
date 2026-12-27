@@ -1,9 +1,28 @@
 #!/usr/bin/env zsh
 # Shared test helpers and utilities
 
-# Ensure we have required variables
-: "${DOTFILES_DIR:?"DOTFILES_DIR must be set"}"
-: "${TEST_TMP_DIR:?"TEST_TMP_DIR must be set"}"
+# The path of this file can be relative, so it is used only before the change of directory.
+typeset -g __TEST_LIB="${${(%):-%x}:A:h}"
+
+# The runner sets these. A test file that is started directly tests the checkout it is in.
+export TEST_DIR="${${TEST_DIR:-${__TEST_LIB:h}}:a}"
+export DOTFILES_DIR="${${DOTFILES_DIR:-${TEST_DIR:h}}:a}"
+
+# Such a file also gets a temporary directory, which is removed when this process ends.
+zmodload zsh/system
+if [[ -z "${TEST_TMP_DIR:-}" ]]; then
+  TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-test.XXXXXX")" || exit 1
+  TEST_TMP_DIR="${TEST_TMP_DIR:A}"
+  typeset -gr __OWN_TMP_DIR="$TEST_TMP_DIR" __TMP_DIR_OWNER="$sysparams[pid]"
+fi
+export TEST_TMP_DIR="${TEST_TMP_DIR:a}"
+
+# Every test starts in there, whoever starts it. In the checkout, a name that is relative by
+# mistake, or an `ln -s` that lost its second argument, would leave files behind.
+# A file that loads the helpers again stays where it is.
+if (( ! ${+__TEST_SUBSHELL} )); then
+  { [[ -d "$TEST_TMP_DIR" ]] || mkdir -p "$TEST_TMP_DIR" } && cd "$TEST_TMP_DIR" || exit 1
+fi
 
 # Keep every tmux command of a test, and of the code it runs, away from the live server:
 # plain tmux gets there through $TMUX, and through /tmp when $TMUX_TMPDIR is gone.
@@ -11,11 +30,11 @@
 # later is one that a test has started. Without tmux the guard is left out, so that a
 # test which asks for tmux learns that it is missing.
 () {
-  local guard="${${(%):-%x}:A:h}/guard"
+  local guard="$__TEST_LIB/guard"
   whence -p tmux >/dev/null && path=("$guard" "${(@)path:#$guard}")
   export TMUX_GUARD_LIVE="${TMUX_GUARD_LIVE-${${TMUX:-}%%,*}}"
 }
-typeset -g __STAND_IN="${${(%):-%x}:A:h}/stand_in.sh"
+typeset -g __STAND_IN="$__TEST_LIB/stand_in.sh"
 
 # Load library for colors (provides $RED, $GREEN, $BLUE, $YELLOW, $CYAN, $NC)
 # Use DOTFILES_DIR since init.zsh needs DOTFILES
@@ -39,14 +58,31 @@ source "${DOTFILES}/src/lib/init.zsh" 2>/dev/null || {
 (( ${+SKIP_REASONS} )) || typeset -ga SKIP_REASONS=()
 : ${__CURRENT_TEST_CASE:=}
 
+# Remove the temporary directory if this process has made it. Its children also run the exit
+# hooks: subshells, and the child of zpty, where ZSH_SUBSHELL is the same as here.
+_remove_own_tmp_dir() {
+  [[ "${__TMP_DIR_OWNER:-}" == "$sysparams[pid]" ]] || return 0
+  # A tmux server may still use a socket in there. When the directory is gone, its programs
+  # would talk to the live server instead.
+  local -a sockets=("$__OWN_TMP_DIR"/**/*(DN=))
+  if (( ${#sockets} )); then
+    print -r -- "Not removed, because of a socket in it: $__OWN_TMP_DIR"
+  else
+    command -p rm -rf -- "$__OWN_TMP_DIR" # -p: the file may have changed PATH
+  fi
+}
+
 # A failed check fails the test file, whatever its last command returned: many files end
-# in `exit 0`. An EXIT trap of the file does not get in the way of this. Subshells inherit
-# the counters, but their exit status answers another question.
+# in `exit 0`. An EXIT trap of the file does not get in the way of this, and still finds the
+# temporary directory. Subshells inherit the counters, but their exit status answers another
+# question. This is one function because zsh calls only the first one after an `exit` inside
+# a function.
 (( ${+__TEST_SUBSHELL} )) || typeset -gi __TEST_SUBSHELL=$ZSH_SUBSHELL
 _exit_with_failures() {
   local rc=$?
-  (( ZSH_SUBSHELL == __TEST_SUBSHELL && ${FAILED:-0} > 0 )) || return 0
-  [[ "$rc" == (0|77) ]] && exit 1
+  (( ZSH_SUBSHELL == __TEST_SUBSHELL )) || return 0
+  _remove_own_tmp_dir
+  (( ${FAILED:-0} > 0 )) && [[ "$rc" == (0|77) ]] && exit 1
   return 0
 }
 typeset -ga zshexit_functions

@@ -17,7 +17,7 @@ A focused, signal-driven test suite for validating dotfiles functionality.
 # Show the output of every test, and what the runner does
 ./test/runner.zsh --debug
 
-# Run in CI mode: plain output and longer time limits
+# Run in CI mode: plain output
 CI=1 ./test/runner.zsh
 
 # Run one file, a directory, or everything whose path contains some text
@@ -53,11 +53,13 @@ GitHub workflows, which run once even when both categories are selected.
 same time, `--parallel` one per processor core. The output of a test is then
 printed when it ends, in the same order as with one job. Performance and stress
 tests always run alone. With `-v` and one job, a terminal shows the output while a
-test runs. On a busy machine, tests with a time limit can fail with more jobs.
+test runs.
 
-**Time limits.** A test file has 30 seconds, files that start Neovim many times 60 and
-stress tests 300. The few others that need more are listed in `time_limit` in `runner.zsh`.
-In CI mode no limit is below 60. `TEST_TIMEOUT` sets one limit for all.
+**Time limits.** A test file is stopped after 120 seconds. The limit is for files that hang:
+the slowest ones need 20 seconds, and three times as much with several jobs on a busy machine.
+The few that need more are listed in `time_limit` in `runner.zsh`. `TEST_TIMEOUT` sets one
+limit for all. The summary names the files that took more than half of their limit, so that
+one that gets slower is seen before it is stopped.
 
 **Output.** Colors and the progress bar appear only on a terminal, and not with
 `--no-color`, `NO_COLOR=1` or in CI mode. `--junit` also writes the results to
@@ -86,12 +88,13 @@ so that it cannot pass without testing anything.
 
 ### What a Test Can Rely On
 
-Every test file gets a home of its own, so that it cannot reach the real one
-whatever it runs:
+Every test file starts in an empty directory, its `TEST_TMP_DIR`. A relative name never leads
+to the checkout, neither to read a file, which needs `$DOTFILES_DIR/`, nor to write one by
+mistake. It also gets a home of its own, so that it cannot reach the real one whatever it runs:
 
 | Variable | Value |
 | --- | --- |
-| `TEST_TMP_DIR` | An empty directory for the test, removed when it passes |
+| `TEST_TMP_DIR` | An empty directory where the test starts, removed when it passes |
 | `HOME` | An almost empty private home, outside `TEST_TMP_DIR` |
 | `XDG_{CONFIG,CACHE,STATE,DATA}_HOME` | The usual directories in that home |
 | `REAL_HOME` | The real home. Only for checks of the live machine; read only |
@@ -114,9 +117,10 @@ Variables that lead to running programs (`TMUX`, `NVIM`, `KITTY_LISTEN_ON`) or t
 the real home (`ZDOTDIR`, `RIPGREP_CONFIG_PATH`) are unset. Tmux servers that a
 test leaves behind are stopped.
 
-None of this applies to a test file that is started directly with `zsh`, except
-for the tmux guard, which `lib/test_helpers.zsh` puts into `PATH` as well. Such a
-file needs a `TEST_TMP_DIR`, and a private `HOME` if it can change anything there.
+A test file that is started directly with `zsh` gets only a part of this, from
+`lib/test_helpers.zsh`: `DOTFILES_DIR` and `TEST_DIR`, the tmux guard, and a `TEST_TMP_DIR`
+where it starts and which is removed at the end. **It runs with the real home** and the
+installed plugins, so give it a private `HOME` if it can change anything there.
 
 ### Tests and tmux
 
@@ -252,10 +256,7 @@ Create `<category>/<name>_test.zsh`, for example `unit/scripts/my_script_test.zs
 #!/usr/bin/env zsh
 # Test: my-script
 
-# The runner sets these. The defaults are for a file that is started directly.
-export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
-export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
-source "$TEST_DIR/lib/test_helpers.zsh"
+source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 describe "my-script"
 
@@ -271,8 +272,8 @@ run_test_functions
 
 Run it with `./test/runner.zsh unit/scripts/my_script_test.zsh`. The runner finds every
 `.zsh` file in a category directory; the executable bit does not matter. Fewer directory
-levels need fewer `:h` in the default for `TEST_DIR`. [`lib/README.md`](lib/README.md)
-lists the assertions and helpers.
+levels need fewer `:h`. Use `$0` only before that line, which changes the directory.
+[`lib/README.md`](lib/README.md) lists the assertions and helpers.
 
 ## Design Principles
 

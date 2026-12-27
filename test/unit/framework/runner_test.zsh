@@ -275,24 +275,46 @@ check "without the helpers no test runs" eval 'exits 1 && ran'
 check "and the missing file is named" says "lib/test_helpers.zsh"
 mv "$WORK/helpers.zsh" "$FIXTURE/test/lib/test_helpers.zsh"
 
-if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
-  add_test unit/i_hang_test.zsh 'sleep 30'
-  run_runner TEST_TIMEOUT=1 -- unit/i_hang
-  check "a test over its time limit" exits 1
-  check "it is reported as a timeout" says TIMEOUT
+describe "Time limits"
 
+if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
+  rm -rf "$FIXTURE/test/unit"
+  add_test unit/quick_test.zsh pass
+  add_test unit/slow_test.zsh 'sleep 4' pass
+  add_test unit/hang_test.zsh 'sleep 60'
   # A process on a terminal of its own is not in the process group of the test.
-  add_test unit/i_hang_test.zsh 'print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"' \
+  add_test unit/terminal_test.zsh 'print "trap \"\" HUP TERM" >"$TEST_TMP_DIR/child.zsh"' \
     'print "print \$\$ >$REAL_HOME/child" >>"$TEST_TMP_DIR/child.zsh"' \
     'print "while :; do sleep 0.2; done" >>"$TEST_TMP_DIR/child.zsh"' \
-    'zmodload zsh/zpty' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'sleep 30'
-  run_runner TEST_TIMEOUT=1 -- unit/i_hang
+    'zmodload zsh/zpty' 'zpty child "zsh $TEST_TMP_DIR/child.zsh"' 'sleep 60'
+  run_runner TEST_TIMEOUT=7 -- -j 4 --junit
+  check "a test over its time limit fails the run" exits 1
+  check "it is reported with the limit and the way to change it" \
+    says "hang_test - TIMEOUT (killed after 7s; TEST_TIMEOUT sets another limit)"
+  again='Run it again:  TEST_TIMEOUT=14 */runner.zsh unit/hang_test.zsh -v'
+  check "running it again as shown gives it more time" eval '[[ "$RUN_OUT" == *${~again}* ]]'
+  check "it is in the JUnit report" \
+    grep -q ">TIMEOUT after 7s</failure>" "$FIXTURE/test/test-results.xml"
   check "a process that left its process group is stopped as well" \
     eval '[[ -s "$WORK/home/child" ]] && ! kill -0 "$(<$WORK/home/child)" 2>/dev/null'
+  check "a slow test that ends in time passes" eval '[[ "$RUN_OUT" == *"slow_test ("<4-6>s\)* ]]'
+  slow="${${RUN_OUT#*Slow Tests}%%$'\n\n'*}"
+  check "the summary names it, with its time and limit" \
+    eval '[[ "$slow" == *"slow_test: "<4-6>"s of 7s"* ]]'
+  check "but no quick test and none that was killed" \
+    eval '[[ "$slow" != *(quick|hang|terminal)_test* ]]'
+  rm -f "$FIXTURE/test/test-results.xml"
 else
   test_case "a test over its time limit"
   skip "neither timeout nor gtimeout is installed"
 fi
+
+run_runner -- unit/quick
+check "without a slow test the summary does not mention any" silent_about "Slow Tests"
+for value in 0 2m soon; do
+  run_runner TEST_TIMEOUT=$value -- unit/quick
+  check "TEST_TIMEOUT=$value is a usage error" rejects "TEST_TIMEOUT"
+done
 
 describe "--bail"
 
@@ -355,6 +377,23 @@ check "files of one test are not visible to the next" exits 0
 check "a directory given as TEST_TMP_DIR keeps its files" test -f "$WORK/nested/keep"
 leftovers=("$WORK"/nested/dotfiles_test.*(N))
 check "nothing is left behind after a passing run" test "${#leftovers}" -eq 0
+
+# The runner is usually started in the checkout. A name that is relative by mistake must not
+# end up there, and neither must the link that `ln -s` makes when its second argument is missing.
+rm -rf "$FIXTURE/test/unit"
+add_test unit/a_test.zsh 'print stray >stray; mkdir -p lib/stray; ln -s /nowhere/stray_link' \
+  '[[ -L stray_link ]] || fail "no link"' \
+  'assert_equals "$PWD" "$TEST_TMP_DIR"' 'assert_equals "$(pwd -P)" "$TEST_TMP_DIR"'
+checkout=("$FIXTURE"/**/*(DN))
+for args in "-j 1" "-j 4" "-v"; do
+  run_runner -- ${(z)args}
+  check "with $args, a test starts in its TEST_TMP_DIR" exits 0
+  stray=("$FIXTURE"/**/*(DN))
+  stray=("${(@)stray:|checkout}")
+  check "and a relative name leads there, not to the directory of the runner" \
+    eval '(( ${#stray} == 0 ))'
+  rm -rf -- "${stray[@]}"
+done
 
 real_data="$WORK/home/.local/share"
 mkdir -p "$WORK/home/.config" "$FIXTURE/src/neovim" \
@@ -524,25 +563,19 @@ done
 run_runner CI=false
 check "CI=false is not CI mode" silent_about "[PASS]"
 
+# The limit only has to stop a file that hangs, so it is the same everywhere.
 add_test stress/a_test.zsh pass
-for entry in "CI=|30 300" "CI=1|60 300" "CI=true|60 300" "E2E_TEST=1|60 300" \
-  "TEST_TIMEOUT=200|200 200"; do
+add_test unit/scripts/bugreport_test.zsh pass
+for entry in "CI=|120 120 300" "CI=1|120 120 300" "TEST_TIMEOUT=20|20 20 20"; do
   limits=(${=entry#*|})
   run_runner "${entry%%|*}" -- -d --unit --stress
-  check "${entry%%|*} gives a unit test $limits[1] s and a stress test $limits[2] s" eval \
-    'says "unit/a_test.zsh (limit: $limits[1] s)" && says "stress/a_test.zsh (limit: $limits[2] s)"'
+  for name in unit/a stress/a unit/scripts/bugreport; do
+    check "${entry%%|*} gives ${name}_test $limits[1] s" \
+      says "${name}_test.zsh (limit: $limits[1] s)"
+    shift limits
+  done
 done
-
-add_test unit/config/theme_isolation_test.zsh pass
-add_test unit/scripts/bugreport_test.zsh pass
-for entry in "CI=|120 180" "CI=1|120 180" "TEST_TIMEOUT=20|20 20"; do
-  limits=(${=entry#*|})
-  run_runner "${entry%%|*}" -- -d theme_isolation bugreport
-  check "${entry%%|*} gives theme_isolation_test $limits[1] s" \
-    says "theme_isolation_test.zsh (limit: $limits[1] s)"
-  check "and bugreport_test $limits[2] s" says "bugreport_test.zsh (limit: $limits[2] s)"
-done
-rm -rf "$FIXTURE"/test/unit/{config,scripts}
+rm -rf "$FIXTURE/test/unit/scripts"
 
 # A CI job that has installed the plugins sets the variable.
 add_test unit/needs_plugins_test.zsh 'nvim_plugins_synced || skip_file "no plugins"' pass
