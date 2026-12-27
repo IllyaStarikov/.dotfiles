@@ -94,11 +94,7 @@ test_documented_commands_exist() {
   local page line word
   local -i checked=0
   for page in "$PAGES"/*.md; do
-    # The code blocks of tools-comparison.md show the output of commands as well.
-    for line in ${(f)"$(
-      table_rows Command "$page" | cut -f1
-      [[ "${page:t}" == tools-comparison.md ]] || code_lines "$page"
-    )"}; do
+    for line in ${(f)"$(table_rows Command "$page" | cut -f1; code_lines "$page")"}; do
       for word in ${(f)"$(command_words "$line")"}; do
         checked+=1
         (( ${+KNOWN[$word]} )) || fail "${page:t}: there is no command $word, as in: $line"
@@ -180,6 +176,99 @@ test_theme_arguments_exist() {
     done
   done
   assert_greater_than $checked 5 "the arguments should be found"
+}
+
+# An alias gives its arguments to its last command, which must not be a fallback that did not run.
+test_documented_aliases_keep_their_arguments() {
+  local page line
+  local -i checked=0
+  for page in "$PAGES"/*.md; do
+    for line in ${(f)"$(code_lines "$page" | grep -E '(^|&& *)alias ')"}; do
+      checked+=1
+      : >"$SANDBOX/log"
+      # The stand-ins and this handler write down what they are called with.
+      sandbox_zsh -f -c 'command_not_found_handler() { print -r -- "$*" >>"$STUB_LOG"; }
+        unalias -a
+        eval "$1"
+        for name in "${(@k)aliases}"; do eval "$name one two"; done' zsh "$line"
+      grep -q ' one two$' "$SANDBOX/log" \
+        || fail "${page:t}: the arguments get lost, as in: $line ($(<"$SANDBOX/log"))"
+    done
+  done
+  assert_greater_than $checked 1 "the aliases should be found"
+}
+
+# Run each command of the table in a repository that has a file for each column.
+test_searches_cover_what_the_page_says() {
+  local tool title command file output found
+  for tool in git rg fd; do
+    [[ -n "${commands[$tool]}" ]] || { skip "$tool is not installed"; return; }
+  done
+  local SANDBOX STUBS SANDBOX_PATH="$PATH"
+  new_sandbox docs_searches
+  for file in git/gitconfig git/gitignore ripgreprc; do
+    ln -s "$DOTFILES_DIR/src/$file" "$SANDBOX/.${file:t}"
+  done
+  local project="$SANDBOX/project"
+  local -A files=(
+    "Ignored by Git" ignored/word.txt
+    "Hidden" .hidden/word.txt
+    "Binary" binary/word.txt
+    "In node_modules" node_modules/word.txt
+    "Behind a link" link/word.txt
+    "Other case" capitals/WORD.txt
+  )
+  git init -q "$project"
+  mkdir "$SANDBOX/elsewhere"
+  ln -s ../elsewhere "$project/link"
+  for file in plain/word.txt $files; do
+    mkdir -p "$project/${file:h}"
+    print -r -- "${file:t:r}" >"$project/$file"
+  done
+  print 'word\0' >"$project/$files[Binary]"
+  print ignored/ >"$project/.gitignore"
+
+  local -a titles cells
+  local -i column checked=0
+  while IFS=$'\t' read -rA cells; do
+    (( $#titles )) || { titles=("${cells[@]}"); continue; }
+    command="$cells[1]"
+    output="$(cd "$project" && sandbox_zsh -f -c "source ~/.zshenv; $command")"
+    assert_contains "$output" plain/word.txt "$command" || continue
+    for (( column = 2; column <= $#titles; column++ )); do
+      checked+=1
+      title="$titles[column]"
+      found=no
+      [[ "$output" == *"${files[$title]:-no file for $title}"* ]] && found=yes
+      assert_equals "$found" "$cells[column]" "$command, $title"
+    done
+  done < <(tr -d '`' <"$PAGES/tools-comparison.md" | awk -F ' *[|] *' -v OFS='\t' '
+    !/^\|/ { wanted = 0 }
+    / Ignored by Git / { wanted = 1 }
+    wanted && !/^\| *-/ { gsub(/^\| *| *\| *$/, ""); $1 = $1; print }')
+  assert_greater_than $checked 20 "the table should be found"
+}
+
+test_changed_arguments_are_errors_where_the_page_says() {
+  local typed happens output
+  local -a line
+  local SANDBOX_PATH="$PATH"
+  local -i checked=0 ran=0
+  print text >"$SANDBOX/file"
+  table_rows "You type | What happens" "$PAGES/tools-comparison.md" \
+    | while IFS=$'\t' read -r typed happens; do
+      line=(${=typed})
+      checked+=1
+      assert_not_empty "${ALIASES[$line[1]]:-}" "$line[1] should be an alias" || continue
+      line[1]=(${=ALIASES[$line[1]]})
+      [[ "$happens" == Error* && -n "${commands[$line[1]]}" ]] || continue
+      ran+=1
+      output="$(cd "$SANDBOX" && sandbox_env "${line[@]}" 2>&1 </dev/null)" \
+        && fail "$typed works"
+      assert_match "$output" "(unexpected|invalid)" "$typed"
+    done
+  assert_greater_than $checked 3 "the commands should be found"
+  (( ran )) || skip "none of eza, bat, procs and htop is installed"
 }
 
 test_theme_without_arguments_opens_the_picker() {

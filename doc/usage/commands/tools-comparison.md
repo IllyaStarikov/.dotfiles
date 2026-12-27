@@ -1,194 +1,85 @@
-# Tools Comparison & Benchmarks
+# Tools Comparison
 
-> **Performance and feature comparisons for modern CLI tools**
+> **Where the modern tools behave differently from the ones they replace**
 
-## Performance Benchmarks
+[Modern CLI Tools](modern-cli.md) lists the tools, and the names that run them here.
 
-### Search Performance: ripgrep vs grep
+## What a Search Covers
 
-```bash
-# Test: Search for pattern in Linux kernel source (~70k files)
-$ time grep -r "TODO" linux/
-real    0m18.532s
+Each command looks for `word` in a Git repository, with the configuration of these dotfiles. The
+columns say whether it finds these files:
 
-$ time rg "TODO" linux/
-real    0m0.495s
-# Result: ripgrep is ~37x faster
-```
+| Command                    | Ignored by Git | Hidden | Binary | In `node_modules` | Behind a link | Other case |
+| -------------------------- | -------------- | ------ | ------ | ----------------- | ------------- | ---------- |
+| `grep -r word .`           | yes            | yes    | yes    | yes               | no            | no         |
+| `rg word`                  | no             | yes    | no     | no                | yes           | yes        |
+| `rg -uuu word`             | yes            | yes    | yes    | no                | yes           | yes        |
+| `rg --no-config -uuu word` | yes            | yes    | yes    | yes               | no            | no         |
+| `find . -name '*word*'`    | yes            | yes    | yes    | yes               | no            | no         |
+| `fd word`                  | no             | no     | yes    | no                | no            | yes        |
+| `fd -u word`               | yes            | yes    | yes    | yes               | no            | yes        |
 
-### File Finding: fd vs find
+- `~/.gitignore` applies to every repository, and lists `node_modules`, caches and compiled files.
+- `~/.ripgreprc` also excludes some directories, such as `node_modules`, `dist` and `build`.
+  `rg --no-config -uuu` searches those too.
+- With a capital in the pattern, `rg` and `fd` tell the case of letters apart too.
 
-```bash
-# Test: Find all Python files in large project
-$ time find . -name "*.py" -type f | wc -l
-real    0m4.287s
+## Patterns and Results
 
-$ time fd -e py | wc -l
-real    0m0.312s
-# Result: fd is ~14x faster
-```
+- `grep 'a\|b'` is `rg 'a|b'`. `rg` searches subdirectories without a flag, and its `-r` is another
+  one: `rg old -r new` prints the matches with `new` in place of `old`.
+- `rg` cuts lines after 150 columns. `rg -M0` prints them whole.
+- `find -name` compares a glob with the whole name, and `fd` a regular expression with any part of
+  it: `find . -name '*.py'` is `fd '\.py$'`, `fd -g '*.py'` or `fd -e py`.
+- `find -exec` runs a command for one file after the other, and `fd -x` for several at once.
 
-### Directory Listing: eza vs ls
-
-```bash
-# Test: List directory with git status
-$ time ls -la --color=auto
-real    0m0.042s
-
-$ time eza -la --git
-real    0m0.038s
-# Result: Similar speed, but eza shows git status
-```
-
-## Feature Comparison
-
-### File Viewers
-
-| Feature             | cat | bat |
-| ------------------- | --- | --- |
-| Syntax highlighting | ❌  | ✅  |
-| Line numbers        | ❌  | ✅  |
-| Git integration     | ❌  | ✅  |
-| Paging              | ❌  | ✅  |
-| Binary detection    | ❌  | ✅  |
-| Theme support       | ❌  | ✅  |
-
-### Search Tools
-
-| Feature              | grep    | ripgrep | ag    |
-| -------------------- | ------- | ------- | ----- |
-| Speed                | Slow    | Fastest | Fast  |
-| .gitignore respect   | ❌      | ✅      | ✅    |
-| Parallel search      | ❌      | ✅      | ✅    |
-| Unicode support      | Limited | ✅      | ✅    |
-| Binary file handling | Basic   | Smart   | Smart |
-| Memory usage         | Low     | Medium  | High  |
-
-### File Finders
-
-| Feature            | find | fd   |
-| ------------------ | ---- | ---- |
-| Syntax complexity  | High | Low  |
-| Speed              | Slow | Fast |
-| .gitignore respect | ❌   | ✅   |
-| Regex support      | ✅   | ✅   |
-| Parallel execution | ❌   | ✅   |
-| Color output       | ❌   | ✅   |
-
-### Process Viewers
-
-| Feature        | ps      | top     | htop | procs |
-| -------------- | ------- | ------- | ---- | ----- |
-| Tree view      | ❌      | ❌      | ✅   | ✅    |
-| Color output   | ❌      | ❌      | ✅   | ✅    |
-| Mouse support  | ❌      | ❌      | ✅   | ❌    |
-| Customizable   | ❌      | Limited | ✅   | ✅    |
-| Resource usage | Minimal | Low     | Low  | Low   |
-
-### HTTP Clients
-
-| Feature           | curl    | wget   | xh    | httpie |
-| ----------------- | ------- | ------ | ----- | ------ |
-| Syntax simplicity | Low     | Medium | High  | High   |
-| JSON support      | Manual  | ❌     | ✅    | ✅     |
-| Color output      | ❌      | ❌     | ✅    | ✅     |
-| Form handling     | Complex | Basic  | Easy  | Easy   |
-| Speed             | Fast    | Fast   | Fast  | Slow   |
-| Binary size       | Small   | Small  | Small | Large  |
-
-## Use Case Recommendations
-
-### When to Use Traditional Tools
-
-**Use traditional tools when:**
-
-- Working on minimal/embedded systems
-- Scripts need maximum portability
-- System has limited resources
-- Corporate environments with restrictions
-
-### When to Use Modern Tools
-
-**Use modern tools when:**
-
-- Speed is important
-- Better UX improves productivity
-- Working with git repositories
-- Need advanced features
-
-## Installation Sizes
+`rg` and `fd` use all processor cores. How much that saves depends on the directory:
 
 ```bash
-# Minimal tools
-ls:      Built-in    (0 MB)
-grep:    Built-in    (0 MB)
-find:    Built-in    (0 MB)
-
-# Modern replacements
-eza:     ~3 MB
-ripgrep: ~4 MB
-fd:      ~2 MB
-bat:     ~5 MB
-delta:   ~7 MB
-duf:     ~3 MB
-dust:    ~2 MB
-procs:   ~3 MB
-xh:      ~4 MB
-
-# Total modern suite: ~35 MB
+time grep -r TODO . >/dev/null
+time rg TODO >/dev/null
 ```
 
-## Migration Tips
+## Arguments That Changed
 
-### Gradual Adoption
+These names run a modern tool, which takes other arguments:
+
+| You type         | What happens                                        | For the usual result     |
+| ---------------- | --------------------------------------------------- | ------------------------ |
+| `ls -ltr`        | Error: the `-t` of eza wants the name of a date     | `ls -l -s modified`      |
+| `cat -v file`    | Error: bat has no `-v`                              | `command cat -v file`    |
+| `ps aux`         | Lists only the processes that have `aux` in them    | `command ps aux`         |
+| `ps -ef`         | Error: procs has no `-e`                            | `command ps -ef`         |
+| `top -o cpu`     | Error: htop has no `-o`                             | `cpu`                    |
+| `ping -c 3 host` | Does not stop after 3: the `-c` of gping is a color | `command ping -c 3 host` |
+
+In a pipe, `cat` prints a file as it is. Colors, line numbers and paging are for the terminal only.
+
+## curl and xh
+
+- `curl --json '{"name":"x"}' URL` is `xh URL name=x`. Both send JSON with POST.
+- For a page that does not exist, `curl` prints what the server sent and succeeds, unless you add
+  `-f`. `xh` prints it and fails, with exit code 4.
+- In a terminal, `xh` indents and colors JSON.
+
+## When to Use the Traditional Tools
+
+- In scripts: containers, CI runners and other people's computers often lack the modern ones. A
+  script that does use `rg` should pass `--no-config`, or `~/.ripgreprc` changes what it finds.
+- For commands from a manual or an answer on the web, which have the traditional arguments.
+
+## An Alias for a Tool That May Be Missing
 
 ```bash
-# Start with aliases that fall back
-alias grep='command -v rg >/dev/null && rg || grep'
-alias find='command -v fd >/dev/null && fd || find'
-alias ls='command -v eza >/dev/null && eza || ls'
+command -v eza >/dev/null && alias ls="eza --group-directories-first"
 ```
 
-### Muscle Memory Helpers
-
-```bash
-# Keep familiar commands but use modern tools
-alias ll='eza -l --git'
-alias la='eza -la'
-alias l='eza -l'
-
-# Add helpers for common patterns
-alias fif='rg -l' # Find in files
-alias ff='fd'     # Find files
-```
-
-### Compatibility Mode
-
-```bash
-# When you need exact traditional behavior
-\ls     # Bypass alias, use system ls
-\grep   # Bypass alias, use system grep
-command ls   # Alternative syntax
-```
-
-## Quick Decision Guide
-
-**Choose modern tools if you want:**
-
-- 🚀 Speed (10-100x improvements)
-- 🎨 Better output (colors, formatting)
-- 🧠 Smarter defaults (.gitignore awareness)
-- 💡 Better error messages
-- 🔧 Modern features (parallel processing)
-
-**Stick with traditional if you need:**
-
-- 📦 Zero dependencies
-- 🔒 POSIX compliance
-- 🏢 Corporate approval
-- 📜 Script portability
-- 🤝 Team familiarity
+Look for the tool when you define the alias, and not in the alias itself: in `eza || ls`, only `ls`
+would get the arguments. `grep` and `find` have no such alias here, because `rg` and `fd` cannot
+stand in for them.
 
 ---
 
-[Back to Modern CLI Tools](modern-cli.md) | [Back to Commands](README.md)
+<p align="center">
+  <a href="README.md">← Back to Commands</a>
+</p>

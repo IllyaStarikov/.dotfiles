@@ -8,7 +8,7 @@
 - [Git Commands](git.md) - Common workflows with the Git aliases
 - [Modern CLI Tools](modern-cli.md) - Which tools replace the traditional ones, and how they are
   set up
-- [Tools Comparison](tools-comparison.md) - What the tools can do, side by side
+- [Tools Comparison](tools-comparison.md) - Where they behave differently from the traditional ones
 
 ## Most Used Commands
 

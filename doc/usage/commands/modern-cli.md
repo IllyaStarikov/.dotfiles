@@ -39,6 +39,8 @@ Where the tool is installed, the traditional name runs it:
 take other arguments: type `fd`, `rg`, `sd`, `doggo` or `xh` for those.
 
 `command` in front of a name skips the alias: `command cat file`. Scripts never see the aliases.
+[Tools Comparison](tools-comparison.md#arguments-that-changed) lists common arguments that the
+modern tools do not take.
 
 [Shell Commands](shell.md#listing) has the other listing aliases, such as `l` and `lt`.
 
