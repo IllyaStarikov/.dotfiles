@@ -12,13 +12,26 @@ source "$TEST_DIR/lib/test_helpers.zsh"
 
 readonly PRISTINE_PATH="$PATH"
 
-# The links under test go to $HOME/.config, whatever the caller's environment says.
-unset XDG_CONFIG_HOME
+# The script writes below $HOME/.config and $HOME/.cache, whatever the caller's
+# environment says.
+unset XDG_CONFIG_HOME XDG_CACHE_HOME
+
+# Generating every colorscheme is slow. Tests of that step turn it on again.
+export DOTFILES_SKIP_THEME_CACHE=1
 
 # With -f zsh does not read the ~/.zshenv that a first run has linked, which would
 # do work of its own in HOME.
 run_symlinks() {
-  DOTFILES_SKIP_THEME_CACHE=1 zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" "$@" 2>&1 </dev/null
+  zsh -f "$DOTFILES_DIR/src/setup/symlinks.sh" "$@" 2>&1 </dev/null
+}
+
+# Copy the parts of the repo that symlinks.sh uses, for a test that changes them.
+# The path is left in REPLY.
+copy_repo() {
+  REPLY="$TEST_TMP_DIR/symlinks/repo"
+  rm -rf "$REPLY"
+  mkdir -p "$REPLY"
+  cp -R "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$REPLY/"
 }
 
 # One line for each entry below a directory: links with their target, files with
@@ -74,13 +87,12 @@ expected_links() {
     ".latexmkrc -> src/language/latexmkrc"
     ".clang-format -> src/language/.clang-format"
     ".config/clangd/config.yaml -> src/language/clangd_config.yaml"
-    ".markdownlint.json -> src/language/markdownlint.json"
+    ".markdownlintrc -> src/language/markdownlint.json"
     ".ruff.toml -> src/language/ruff.toml"
     ".isort.cfg -> src/language/isort.cfg"
     ".config/black -> src/language/pyproject.toml"
   )
   [[ "$1" == Linux ]] && links+=(".config/i3/config -> src/i3_config")
-  [[ -d "$DOTFILES_DIR/src/tmuxinator" ]] && links+=(".config/tmuxinator -> src/tmuxinator")
   local script
   for script in "$DOTFILES_DIR/src/scripts"/*(N*); do
     [[ "$script" == *.md ]] || links+=(".local/bin/${script:t} -> src/scripts/${script:t}")
@@ -127,7 +139,7 @@ test_unknown_option_changes_nothing() {
 test_dry_run_creates_nothing_in_an_empty_home() {
   fresh_home dry_run_empty
   local output
-  output=$(run_symlinks --dry-run)
+  output=$(DOTFILES_SKIP_THEME_CACHE=0 run_symlinks --dry-run)
   assert_success $?
   assert_contains "$output" "Would link"
   assert_match "$output" "Would create: [1-9]"
@@ -139,18 +151,30 @@ test_dry_run_creates_nothing_in_an_empty_home() {
 # editor's config away, so the foreign link here is that one.
 test_dry_run_changes_nothing_in_a_used_home() {
   fresh_home dry_run
-  mkdir -p "$HOME/.config" "$HOME/.local/bin"
+  mkdir -p "$HOME/.config/alacritty" "$HOME/.local/bin"
   echo "mine" >"$HOME/.zshrc"
   ln -s /elsewhere/nvim "$HOME/.config/nvim"
   ln -s "$DOTFILES_DIR/src/git/gitconfig" "$HOME/.gitconfig"
-  ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$HOME/pyproject.toml"
-  ln -s "$DOTFILES_DIR/src/scripts/retired-script" "$HOME/.local/bin/retired-script"
+  ln -s "$DOTFILES_DIR/src/retired.conf" "$HOME/.tmux.conf"
+  local -a stale=("$HOME/pyproject.toml" "$HOME/.config/alacritty/alacritty.yml"
+    "$HOME/.local/bin/retired-script")
+  ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$stale[1]"
+  ln -s "$DOTFILES_DIR/src/alacritty.yml" "$stale[2]"
+  ln -s "$DOTFILES_DIR/src/scripts/retired-script" "$stale[3]"
   local before output
   before=$(snapshot_dir "$HOME")
   output=$(run_symlinks --dry-run)
   assert_success $?
   assert_contains "$output" "Would backup and replace: $HOME/.config/nvim"
   assert_not_contains "$output" "Would backup and replace: $HOME/.gitconfig"
+  # The dead link is in the way of a new one, which is announced already.
+  assert_contains "$output" "Would backup and replace: $HOME/.tmux.conf"
+  assert_not_contains "$output" "Would remove stale link: $HOME/.tmux.conf"
+  local link
+  for link in "$stale[@]"; do
+    assert_contains "$output" "Would remove stale link: $link"
+  done
+  assert_contains "$output" "Would remove: 3"
   assert_equals "$(snapshot_dir "$HOME")" "$before" "a dry run changed HOME"
 }
 
@@ -214,6 +238,38 @@ test_prunes_only_its_own_stale_script_links() {
   [[ ! -L "$bin/README.md" ]] || fail "the link to README.md is still there"
   assert_equals "$(readlink "$bin/foreign-broken")" "/nonexistent/tool"
   assert_equals "$(readlink "$bin/foreign-valid")" "$HOME/tool"
+}
+
+test_prunes_only_its_own_dead_links() {
+  fresh_home dead_links
+  copy_repo
+  local repo="$REPLY" link output
+  local -a dead=("$HOME/.shortcuts" "$HOME/.config/old-tool"
+    "$HOME/.config/alacritty/alacritty.yml")
+  mkdir -p "$HOME/.config/alacritty" "$HOME/.config/nvim.bak"
+  for link in "$dead[@]"; do ln -s "$repo/src/retired" "$link"; done
+
+  # Not dead, not ours, or not where the script makes links.
+  local -A kept=(
+    "$HOME/.scripts" "$repo/src/scripts"
+    "$HOME/.foreign" /nonexistent/tool
+    "$HOME/.sibling" "$repo.old/zshrc"
+    "$HOME/.config/tmuxinator" "$repo/.dotfiles.private/tmux"
+    "$HOME/.config/nvim.bak/init.lua" "$repo/src/retired"
+    "$repo/src/neovim/planted" "$repo/src/retired"
+  )
+  for link in "${(@k)kept}"; do ln -s "$kept[$link]" "$link"; done
+
+  output=$(DOTFILES_DIR="$repo" run_symlinks)
+  assert_success $? "$output"
+  for link in "$dead[@]"; do
+    [[ ! -L "$link" ]] || fail "the dead link is still there: $link"
+    assert_contains "$output" "Removed stale link: $link"
+  done
+  assert_contains "$output" "Removed: 3"
+  for link in "${(@k)kept}"; do
+    assert_equals "$(readlink "$link")" "$kept[$link]" "$link was removed"
+  done
 }
 
 # Several scripts source common.sh from the directory they are called in.
@@ -292,10 +348,8 @@ test_exits_non_zero_when_links_cannot_be_created() {
 
 test_missing_source_is_a_failure_but_the_rest_is_linked() {
   fresh_home missing_source
-  local copy="$TEST_TMP_DIR/symlinks/repo" output
-  rm -rf "$copy"
-  mkdir -p "$copy"
-  cp -R "$DOTFILES_DIR/src" "$DOTFILES_DIR/config" "$copy/"
+  copy_repo
+  local copy="$REPLY" output
   rm "$copy/src/ripgreprc"
   output=$(DOTFILES_DIR="$copy" run_symlinks)
   assert_failure $?
@@ -303,20 +357,24 @@ test_missing_source_is_a_failure_but_the_rest_is_linked() {
   assert_contains "$output" "Failed: 1"
   # Linked after ripgreprc.
   assert_equals "$(readlink "$HOME/.editorconfig")" "$copy/src/editorconfig"
-  rm -rf "$copy"
 }
 
 # =============================================================================
-# HOME must not look like a Python project
+# Links that moved
 # =============================================================================
 
-test_old_pyproject_link_is_removed() {
-  fresh_home old_pyproject
+test_superseded_links_are_removed() {
+  fresh_home superseded
+  local link
   ln -s "$DOTFILES_DIR/src/language/pyproject.toml" "$HOME/pyproject.toml"
+  ln -s "$DOTFILES_DIR/src/language/markdownlint.json" "$HOME/.markdownlint.json"
   run_symlinks >/dev/null
   assert_success $?
-  [[ ! -L "$HOME/pyproject.toml" ]] || fail "the old link is still there"
+  for link in "$HOME/pyproject.toml" "$HOME/.markdownlint.json"; do
+    [[ ! -L "$link" ]] || fail "the old link is still there: $link"
+  done
 
+  # With a pyproject.toml, HOME would be a Python project.
   if command -v uv >/dev/null 2>&1; then
     mkdir -p "$HOME/project/deep"
     (cd "$HOME/project/deep" && uv run --offline --no-config python -c pass) >/dev/null 2>&1
@@ -324,16 +382,81 @@ test_old_pyproject_link_is_removed() {
   fi
 }
 
-test_other_pyproject_files_are_left_alone() {
-  fresh_home own_pyproject
+test_own_files_at_the_old_paths_are_left_alone() {
+  fresh_home own_files
   echo "mine" >"$HOME/pyproject.toml"
+  ln -s /elsewhere/markdownlint.json "$HOME/.markdownlint.json"
   run_symlinks >/dev/null
   assert_equals "$(<"$HOME/pyproject.toml")" "mine"
+  assert_equals "$(readlink "$HOME/.markdownlint.json")" "/elsewhere/markdownlint.json"
+}
 
-  fresh_home foreign_pyproject
-  ln -s /elsewhere/pyproject.toml "$HOME/pyproject.toml"
+# markdownlint looks for this one file name above the current directory.
+test_markdownlint_reads_its_config_from_any_directory() {
+  command -v markdownlint >/dev/null 2>&1 || { skip "markdownlint is not installed"; return }
+  fresh_home markdownlint
   run_symlinks >/dev/null
-  assert_equals "$(readlink "$HOME/pyproject.toml")" "/elsewhere/pyproject.toml"
+  mkdir -p "$HOME/project/docs"
+  # A bare URL is an error unless the config is read.
+  print -r -- $'# Title\n\nhttp://example.com' >"$HOME/project/docs/page.md"
+  local output
+  output=$(cd "$HOME/project/docs" && markdownlint page.md 2>&1)
+  assert_success $? "$output"
+}
+
+# =============================================================================
+# Colorscheme cache
+# =============================================================================
+
+# Run with the cache step on, in a copy of the repo that has two colorschemes. The
+# copy is left in REPLY.
+two_colorschemes() {
+  copy_repo
+  print -r -- '{"families": {
+    "ayu": {"variants": {"dark": {}}}, "nord": {"variants": {"default": {}}}}}' \
+    >"$REPLY/config/themes.json"
+}
+
+run_with_cache() {
+  DOTFILES_SKIP_THEME_CACHE=0 DOTFILES_DIR="$REPLY" run_symlinks
+}
+
+test_only_outdated_colorschemes_are_generated() {
+  fresh_home colorschemes
+  two_colorschemes
+  local theme="$REPLY/src/theme" colors="$HOME/.cache/nvim/colors" source expected
+  assert_contains "$(run_with_cache)" "Generated: 2, up to date: 0, failed: 0"
+  assert_file_contains "$colors/ayu_dark.lua" "colorscheme for Neovim"
+  assert_file_contains "$colors/nord_default.lua" "colorscheme for Neovim"
+  assert_contains "$(run_with_cache)" "Generated: 0, up to date: 2, failed: 0"
+
+  for source expected in \
+    templates/neovim.lua "Generated: 2, up to date: 0" \
+    generate-theme.sh "Generated: 2, up to date: 0" \
+    ayu/dark/colors.json "Generated: 1, up to date: 1"; do
+    touch -t 202001010000 "$theme"/{templates/neovim.lua,generate-theme.sh} \
+      "$theme"/*/*/colors.json
+    touch -t 202101010000 "$colors"/*.lua
+    touch -t 202201010000 "$theme/$source"
+    assert_contains "$(run_with_cache)" "$expected" "after a change of $source"
+  done
+
+  # Neovim does not use an empty file either.
+  : >"$colors/ayu_dark.lua"
+  assert_contains "$(run_with_cache)" "Generated: 1, up to date: 1"
+}
+
+# Neovim falls back to generating the file itself, so this does not fail the run.
+test_a_colorscheme_that_cannot_be_generated_is_named() {
+  fresh_home broken_colorscheme
+  two_colorschemes
+  rm "$REPLY/src/theme/ayu/dark/colors.json"
+  local output
+  output=$(run_with_cache)
+  assert_success $?
+  assert_contains "$output" "Generated: 1, up to date: 0, failed: 1"
+  assert_contains "$output" "ayu dark"
+  assert_contains "$output" "colors.json not found"
 }
 
 run_test_functions

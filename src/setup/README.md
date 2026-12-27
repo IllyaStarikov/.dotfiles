@@ -11,7 +11,7 @@ Automated installation system for dotfiles across macOS and Linux.
 # Core tools only (5-10 min)
 ./src/setup/install.sh --core
 
-# Symlinks only (30 sec)
+# Symlinks only (a few seconds)
 ./src/setup/symlinks.sh
 ```
 
@@ -65,8 +65,12 @@ Zinit and its plugins, and the dotfiles repo itself. `--dry-run` shows what woul
 Creates dotfile symlinks. A file or link that is in the way is moved to
 `~/.dotfiles.backups/<timestamp>/`, at the path it had below the home directory, and listed in
 that directory's `.manifest`. A link that is already correct is left alone. The summary counts
-failures, and the script exits 1 if any link could not be made. Links in `~/.local/bin` to files in
-`src/scripts` that are gone or are not commands are removed.
+failures, and the script exits 1 if any link could not be made.
+
+It then removes links into this repository that lead nowhere or that only an older version made. It
+looks in the directories that hold its own links, and leaves links into `.dotfiles.private` alone.
+Last, it generates the Neovim colorschemes that are missing from `~/.cache/nvim/colors` or older
+than their sources. If that fails for one, Neovim tries again when it needs it.
 
 **Options:**
 
@@ -83,24 +87,30 @@ src/neovim → ~/.config/nvim
 src/kitty → ~/.config/kitty
 src/language/ruff.toml → ~/.ruff.toml
 src/language/isort.cfg → ~/.isort.cfg
+src/language/markdownlint.json → ~/.markdownlintrc
 src/language/pyproject.toml → ~/.config/black
 ```
 
 `pyproject.toml` is linked as black's user-level config and not as `~/pyproject.toml`: uv would
-treat the whole home directory as one project. A link left there by an older version is removed.
+treat the whole home directory as one project. `~/.markdownlintrc` is the one name that markdownlint
+looks for above the current directory.
 
 ### uninstall.sh
 
-Removes the links that point into this repository, and nothing else.
+Removes the links that point into this repository, also those that only an older version made. It
+looks in `~`, `~/.local/bin`, `~/.config` and the directories directly below that. Everything else
+stays. At the end it lists the files that the theme switcher, the shell and the setup scripts
+generated: theme settings, caches, logs and old theme backups.
 
 **Options:**
 
 - `--dry-run` - Show what would happen, change nothing
 - `--restore` - Afterwards put the newest backup of each file back. Looks through every
   directory in `~/.dotfiles.backups/`, never overwrites an existing file and keeps the backups
+- `--purge` - Also delete the listed generated files. Never touches `~/.dotfiles.backups/`
 - `--full` - Also delete the repository, including the nested `.dotfiles.private`. Stops before
   removing anything if either has uncommitted, stashed or unpushed work, or if git cannot tell.
-  Otherwise asks you to type the directory name
+  Otherwise asks you to type the directory name. Generated files stay unless you add `--purge`
 - `--yes` - Skip that question; required when there is no terminal
 - `--force` - Let `--full` delete work that exists nowhere else
 

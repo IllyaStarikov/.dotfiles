@@ -24,8 +24,13 @@
 #   Terminal:  ~/.config/alacritty/, ~/.config/wezterm/, ~/.config/kitty/, ~/.tmux.conf
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
 #   Tools:     ~/.ripgreprc, ~/.editorconfig (starship.toml is owned by the theme switcher)
-#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlint.json,
+#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlintrc,
 #              ~/.ruff.toml, ~/.isort.cfg, ~/.config/black
+#   Scripts:   ~/.local/bin/* (every command in src/scripts)
+#
+# SYMLINKS REMOVED:
+#   Links into this repository, next to the ones above, that lead nowhere or that
+#   only an earlier version made.
 #
 # BACKUP:
 #   Existing files backed up to: ~/.dotfiles.backups/YYYYMMDD_HHMMSS/,
@@ -80,7 +85,11 @@ done
 declare -i created=0
 declare -i skipped=0
 declare -i backed_up=0
+declare -i removed=0
 declare -i failed=0
+
+# The path of every link this script makes, filled by create_link
+typeset -a link_paths=()
 
 # Utility functions for colored output
 # Provide consistent user feedback across all operations
@@ -100,6 +109,7 @@ create_link() {
   local source="$1"
   local target="$2"
   local name="$3"
+  link_paths+=("$target")
 
   echo "  Attempting to link: $name"
   echo "    From: $source"
@@ -164,6 +174,85 @@ create_link() {
     return 1
   fi
   echo "" # Add spacing between items
+}
+
+# Tell whether a link into the repository has no use any more.
+# Args:
+#   $1 - Link path
+#   $2 - What it points to
+# Returns: 0 if it can go
+is_stale_link() {
+  local link="$1" source="$2"
+
+  [[ -e "$link" ]] || return 0
+  case "$source" in
+    # Not a command
+    "$DOTFILES_DIR"/src/scripts/*)
+      [[ "$link" == "$HOME/.local/bin"/* && ( ! -x "$link" || "$source" == *.md ) ]]
+      ;;
+    # A pyproject.toml in HOME makes uv treat every directory below it as part of
+    # one project, with its virtual environment in ~/.venv.
+    "$DOTFILES_DIR/src/language/pyproject.toml") [[ "$link" == "$HOME/pyproject.toml" ]] ;;
+    # markdownlint reads this name only in the current directory.
+    "$DOTFILES_DIR/src/language/markdownlint.json") [[ "$link" == "$HOME/.markdownlint.json" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Remove stale links from the directories that hold the links made above. Links
+# into the private repository are left to its own setup.
+remove_stale_links() {
+  local dir link source
+  for dir in "${(@u)link_paths:h}"; do
+    for link in "$dir"/*(ND@); do
+      ((${link_paths[(Ie)$link]})) && continue
+      source="$(readlink "$link")"
+      [[ "$source" == "$DOTFILES_DIR"/* ]] || continue
+      [[ "$source" != "$DOTFILES_DIR"/.dotfiles.private/* ]] || continue
+      is_stale_link "$link" "$source" || continue
+
+      if $DRY_RUN; then
+        warn "    [DRY RUN] Would remove stale link: $link -> $source"
+        ((removed++))
+      elif rm -f "$link"; then
+        info "    ✓ Removed stale link: $link -> $source"
+        ((removed++))
+      else
+        error "    ✗ Failed to remove stale link: $link"
+        ((failed++))
+      fi
+    done
+  done
+}
+
+# Generate the colorschemes that Neovim loads from its cache, where one is missing
+# or older than what it is made from. Neovim does the same for a single one when
+# it needs it, so a failure is reported but does not fail the run.
+update_colorscheme_cache() {
+  local themes="$DOTFILES_DIR/src/theme"
+  local generator="$themes/generate-theme.sh"
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}/nvim/colors"
+  local family variant cached output
+  local -i generated=0 current=0 broken=0
+
+  echo ""
+  echo "Updating the Neovim colorscheme cache..."
+  while read -r family variant; do
+    cached="$cache/${family}_${variant}.lua"
+    if [[ -s "$cached" && "$cached" -nt "$generator" \
+      && "$cached" -nt "$themes/templates/neovim.lua" \
+      && "$cached" -nt "$themes/$family/$variant/colors.json" ]]; then
+      ((current++))
+    elif output="$("$generator" "$family" "$variant" neovim 2>&1 </dev/null)"; then
+      ((generated++))
+    else
+      warn "    ⚠ No colorscheme for $family $variant: $output"
+      ((broken++))
+    fi
+  done < <(jq -r '.families | to_entries[] | .key as $f
+                  | .value.variants | keys[] | "\($f) \(.)"' \
+            "$DOTFILES_DIR/config/themes.json")
+  echo "   Generated: $generated, up to date: $current, failed: $broken"
 }
 
 # Main execution function
@@ -234,41 +323,13 @@ main() {
   # Language configurations
   create_link "$DOTFILES_DIR/src/language/.clang-format" "$HOME/.clang-format" "C/C++ clang-format"
   create_link "$DOTFILES_DIR/src/language/clangd_config.yaml" "$HOME/.config/clangd/config.yaml" "Clangd LSP config"
-  create_link "$DOTFILES_DIR/src/language/markdownlint.json" "$HOME/.markdownlint.json" "Markdownlint config"
+  create_link "$DOTFILES_DIR/src/language/markdownlint.json" "$HOME/.markdownlintrc" "Markdownlint config"
   create_link "$DOTFILES_DIR/src/language/ruff.toml" "$HOME/.ruff.toml" "Ruff Python formatter/linter"
   create_link "$DOTFILES_DIR/src/language/isort.cfg" "$HOME/.isort.cfg" "isort import sorter"
   create_link "$DOTFILES_DIR/src/language/pyproject.toml" \
     "${XDG_CONFIG_HOME:-$HOME/.config}/black" "Black formatter (user-level config)"
 
-  # A pyproject.toml in HOME makes uv treat every directory below it as part of
-  # one project, with its virtual environment in ~/.venv. Remove our old link.
-  local old_pyproject="$HOME/pyproject.toml"
-  if [[ -L "$old_pyproject" ]] \
-    && [[ "$(readlink "$old_pyproject")" == "$DOTFILES_DIR/src/language/pyproject.toml" ]]; then
-    if $DRY_RUN; then
-      warn "    [DRY RUN] Would remove obsolete symlink: $old_pyproject"
-    elif rm -f "$old_pyproject"; then
-      info "    ✓ Removed obsolete symlink: $old_pyproject"
-    else
-      error "    ✗ Failed to remove obsolete symlink: $old_pyproject"
-      ((failed++))
-    fi
-  fi
-
-  # Scripts. First remove our links to files that are gone or are not commands.
-  local existing_link="" existing_target=""
-  for existing_link in "$HOME/.local/bin"/*(N@); do
-    existing_target="$(readlink "$existing_link")"
-    if [[ "$existing_target" == "$DOTFILES_DIR/src/scripts/"* ]] \
-      && [[ ! -x "$existing_link" || "$existing_target" == *.md ]]; then
-      if $DRY_RUN; then
-        warn "    [DRY RUN] Would remove stale script symlink: $existing_link"
-      else
-        rm -f "$existing_link" \
-          && info "    ✓ Removed stale script symlink: $(basename "$existing_link")"
-      fi
-    fi
-  done
+  # Scripts
   for script in "$DOTFILES_DIR/src/scripts"/*; do
     [[ -f "$script" ]] || continue
     name=$(basename "$script")
@@ -278,34 +339,12 @@ main() {
     create_link "$script" "$HOME/.local/bin/$name" "Script: $name"
   done
 
-  # Tmuxinator (if exists in src/)
-  if [[ -d "$DOTFILES_DIR/src/tmuxinator" ]]; then
-    create_link "$DOTFILES_DIR/src/tmuxinator" "$HOME/.config/tmuxinator" "Tmuxinator templates"
-  fi
+  remove_stale_links
 
   # Note: Private tmuxinator configs should be handled by private setup script
 
-  # Generate Neovim colorscheme cache from theme templates.
-  # Files are written to $XDG_CACHE_HOME/nvim/colors/ (not committed). Neovim
-  # will lazy-regenerate any missing entry on demand, so this step is just a
-  # one-shot warmup.
-  if [[ "$DRY_RUN" != "true" ]] \
-    && [[ "${DOTFILES_SKIP_THEME_CACHE:-0}" != "1" ]] \
-    && command -v jq >/dev/null \
-    && [[ -f "$DOTFILES_DIR/config/themes.json" ]] \
-    && [[ -x "$DOTFILES_DIR/src/theme/generate-theme.sh" ]]; then
-    echo ""
-    echo "Generating Neovim colorscheme cache..."
-    local generated=0
-    while read -r family variant; do
-      if "$DOTFILES_DIR/src/theme/generate-theme.sh" "$family" "$variant" neovim \
-        >/dev/null 2>&1; then
-        ((generated++))
-      fi
-    done < <(jq -r '.families | to_entries[] | .key as $f
-                    | .value.variants | keys[] | "\($f) \(.)"' \
-              "$DOTFILES_DIR/config/themes.json")
-    echo "   Generated $generated colorscheme files"
+  if ! $DRY_RUN && [[ "${DOTFILES_SKIP_THEME_CACHE:-0}" != "1" ]] && command_exists jq; then
+    update_colorscheme_cache
   fi
 
   # Summary
@@ -314,8 +353,10 @@ main() {
   echo "✨ Symlink Summary:"
   if $DRY_RUN; then
     echo "   Would create: $created"
+    echo "   Would remove: $removed"
   else
     echo "   Created: $created"
+    echo "   Removed: $removed"
   fi
   echo "   Skipped: $skipped"
   echo "   Backed up: $backed_up"

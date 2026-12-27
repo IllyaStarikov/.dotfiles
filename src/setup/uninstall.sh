@@ -12,12 +12,14 @@
 #
 #   ./uninstall.sh             # Remove symlinks only
 #   ./uninstall.sh --restore   # Remove symlinks and restore from backup
+#   ./uninstall.sh --purge     # Remove symlinks and generated files
 #   ./uninstall.sh --full      # Remove symlinks and delete the repository
 #   ./uninstall.sh --dry-run   # Preview what would be removed
 #
 # OPTIONS:
 #   --dry-run   Show what would be done without making changes
 #   --restore   After removing symlinks, restore the newest backup of each file
+#   --purge     Also delete the generated files listed below
 #   --full      Also delete the repository, with the private repo nested in it.
 #               Stops if either has uncommitted, stashed or unpushed work, and
 #               asks for confirmation
@@ -31,15 +33,25 @@
 #   Terminal:  ~/.config/alacritty/, ~/.config/wezterm/, ~/.config/kitty/
 #   Desktop:   ~/.config/i3/config
 #   Git:       ~/.gitconfig, ~/.gitignore, ~/.gitmessage
-#   Tools:     ~/.ripgreprc, ~/.editorconfig, ~/.config/starship.toml
-#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.markdownlint.json, ~/.ruff.toml,
-#              ~/.isort.cfg, ~/.config/black
-#   Scripts:   ~/.local/bin/* (only symlinks to dotfiles)
+#   Tools:     ~/.ripgreprc, ~/.editorconfig
+#   Language:  ~/.clang-format, ~/.config/clangd/, ~/.latexmkrc, ~/.markdownlintrc,
+#              ~/.ruff.toml, ~/.isort.cfg, ~/.config/black
+#   Other:     any other link into the repository in ~, ~/.local/bin, ~/.config or a
+#              directory directly below ~/.config: scripts, and links that only an
+#              older version of symlinks.sh made
+#
+# GENERATED FILES (kept and listed; deleted with --purge):
+#   Theme:     ~/.config/starship.toml, ~/.config/alacritty/theme.toml and
+#              ~/.config/tmux/theme.conf if the theme switcher wrote them,
+#              ~/.config/theme/current-theme.sh, ~/.dotfiles-theme-backups
+#   Caches:    ~/.cache/theme, ~/.cache/zsh, ~/.cache/nvim/colors
+#   Setup:     ~/.dotfiles-setup-*.log, ~/.dotfiles-cleanup-backups
 #
 # SAFETY:
 #   - Only removes symlinks pointing to dotfiles repository
 #   - Verifies symlink targets before removal
-#   - Never deletes files or directories, except the repository with --full
+#   - Never deletes files or directories, except the repository with --full and
+#     generated files with --purge
 #   - Never overwrites an existing file when restoring; backups are kept
 
 set -uo pipefail
@@ -59,6 +71,7 @@ source "${DOTFILES_DIR}/src/lib/init.zsh"
 # Flags
 DRY_RUN=false
 RESTORE=false
+PURGE=false
 FULL=false
 ASSUME_YES=false
 FORCE=false
@@ -67,7 +80,14 @@ FORCE=false
 declare -i removed=0
 declare -i skipped=0
 declare -i restored=0
+declare -i deleted=0
 declare -i failed=0
+
+# Every path that remove_link has looked at
+typeset -a checked_links=()
+
+# Generated files that exist, filled by find_generated_files
+typeset -a generated=()
 
 # Utility functions
 info() { echo -e "${GREEN}[✓]${NC} $1"; }
@@ -87,6 +107,7 @@ show_help() {
 # Returns: 0 on success, 1 if skipped
 remove_link() {
   local target="$1"
+  checked_links+=("$target")
 
   # Skip if doesn't exist
   if [[ ! -e "$target" && ! -L "$target" ]]; then
@@ -125,6 +146,74 @@ remove_link() {
   fi
 }
 
+# Remove the links into the repository that were not named one by one. Looks where
+# symlinks.sh makes links. The / qualifier leaves out links to directories, so the
+# search does not go on inside the repository.
+remove_remaining_links() {
+  local dir link
+  for dir in "$HOME" "$HOME/.local/bin" "$HOME/.config" "$HOME/.config"/*(ND/); do
+    for link in "$dir"/*(ND@); do
+      ((${checked_links[(Ie)$link]})) && continue
+      [[ "$(readlink "$link")" == "$DOTFILES_DIR"/* ]] && remove_link "$link"
+    done
+  done
+}
+
+# Fill `generated` with what the setup, the theme switcher and the shell wrote.
+find_generated_files() {
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}"
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  local file
+  local -a found=()
+
+  # The theme switcher marks these; a file without the mark is the user's own.
+  for file in "$config"/{starship.toml,alacritty/theme.toml,tmux/theme.conf}; do
+    grep -qs "Generated from template" "$file" && found+=("$file")
+  done
+  found+=(
+    "$config/theme/current-theme.sh"
+    "$cache"/{theme,zsh,nvim/colors}
+    "$HOME/.dotfiles-theme-backups"
+    "$HOME/.dotfiles-cleanup-backups" # made by older versions of update.sh
+    "$HOME"/.dotfiles-setup-*.log(N)
+  )
+
+  generated=()
+  for file in "$found[@]"; do
+    # A path that leads into the repository is not a separate file.
+    [[ -e "$file" && "${file:A}" != "${DOTFILES_DIR:A}"/* ]] && generated+=("$file")
+  done
+}
+
+delete_generated_files() {
+  local file
+  echo "Deleting generated files..."
+  for file in "$generated[@]"; do
+    if $DRY_RUN; then
+      dry "Would delete: $file"
+      ((deleted += 1))
+    elif rm -rf "$file"; then
+      info "Deleted: $file"
+      ((deleted += 1))
+    else
+      error "Failed to delete: $file"
+      ((failed += 1))
+    fi
+  done
+}
+
+# Name the generated files, with one line for the logs that install.sh piles up.
+print_generated_files() {
+  local -a logs=("${(@M)generated:#$HOME/.dotfiles-setup-*.log}")
+  local -a lines=("$generated[@]")
+  if ((${#logs[@]} > 1)); then
+    lines=("${(@)generated:#$HOME/.dotfiles-setup-*.log}"
+      "$HOME/.dotfiles-setup-*.log (${#logs[@]} files)")
+  fi
+  echo "   Left in place (generated files, use --purge to delete them):"
+  printf '     %s\n' "$lines[@]"
+}
+
 # Find where an entry of a flat backup came from. Backups without a .manifest
 # hold every entry under its base name.
 # Args:
@@ -144,6 +233,14 @@ flat_backup_target() {
   esac
 }
 
+# Tell whether a real run would have removed a path before it restores backups.
+# Args:
+#   $1 - Path
+is_removed_by_real_run() {
+  [[ "$(readlink "$1")" == "$DOTFILES_DIR"/* ]] && return 0
+  $PURGE && ((${generated[(Ie)$1]}))
+}
+
 # Copy one backup entry to its original path, unless a newer backup already
 # supplied that path. Uses the `seen` table of restore_backup.
 # Args:
@@ -160,8 +257,7 @@ restore_entry() {
   seen[$target]=1
 
   if [[ -e "$target" || -L "$target" ]]; then
-    # A dry run leaves our own links in place; a real run has removed them.
-    if ! $DRY_RUN || [[ "$(readlink "$target")" != "$DOTFILES_DIR"/* ]]; then
+    if ! $DRY_RUN || ! is_removed_by_real_run "$target"; then
       warn "Already exists, not restored: $target (backup: $entry)"
       ((skipped += 1))
       return 0
@@ -303,6 +399,7 @@ main() {
     case "$1" in
       --dry-run) DRY_RUN=true ;;
       --restore) RESTORE=true ;;
+      --purge) PURGE=true ;;
       --full) FULL=true ;;
       --yes) ASSUME_YES=true ;;
       --force) FORCE=true ;;
@@ -352,7 +449,6 @@ main() {
   remove_link "$HOME/.config/alacritty/alacritty.toml"
   remove_link "$HOME/.config/wezterm"
   remove_link "$HOME/.config/kitty"
-  remove_link "$HOME/.config/starship.toml"
   remove_link "$HOME/.config/i3/config"
   echo ""
 
@@ -363,25 +459,22 @@ main() {
   remove_link "$HOME/.latexmkrc"
   remove_link "$HOME/.clang-format"
   remove_link "$HOME/.config/clangd/config.yaml"
-  remove_link "$HOME/.markdownlint.json"
+  remove_link "$HOME/.markdownlintrc"
   remove_link "$HOME/.ruff.toml"
   remove_link "$HOME/.isort.cfg"
   remove_link "${XDG_CONFIG_HOME:-$HOME/.config}/black"
-  remove_link "$HOME/pyproject.toml" # created by older versions of symlinks.sh
   echo ""
 
-  # Remove script symlinks
-  echo "Removing script symlinks from ~/.local/bin/..."
-  local script
-  for script in "$HOME/.local/bin"/*(N@); do
-    if [[ "$(readlink "$script")" == "$DOTFILES_DIR/src/scripts/"* ]]; then
-      remove_link "$script"
-    fi
-  done
+  echo "Removing scripts and other links into the repository..."
+  remove_remaining_links
   echo ""
 
-  # Remove tmuxinator if it's a symlink
-  remove_link "$HOME/.config/tmuxinator"
+  # Before the backups are restored: a generated file can be in the way of one.
+  find_generated_files
+  if $PURGE; then
+    delete_generated_files
+    echo ""
+  fi
 
   # Restore from backup if requested
   if $RESTORE; then
@@ -415,6 +508,9 @@ main() {
   if $RESTORE; then
     echo "   Restored: $restored"
   fi
+  if $PURGE; then
+    echo "   Deleted: $deleted generated"
+  fi
   echo "   Failed: $failed"
   if $DRY_RUN; then
     echo ""
@@ -424,6 +520,10 @@ main() {
     echo ""
     echo "   Backups available at: $BACKUP_DIR"
     echo "   Use --restore to put the newest backup of each file back"
+  fi
+  if ! $PURGE && ((${#generated[@]} > 0)); then
+    echo ""
+    print_generated_files
   fi
   echo "════════════════════════════════════════════════════════════════════"
 
