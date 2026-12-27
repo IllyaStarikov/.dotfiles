@@ -33,7 +33,7 @@ write_file() {
 test_keys_are_reported_wherever_they_are() {
   typeset -g KEYS="$TEST_TMP_DIR/keys"
   local -a FOUND
-  local OUTPUT word file
+  local OUTPUT word name file
 
   for file in src/cortex/cortex/providers/x.py config/cortex/x.yaml template/x.sh \
     test/unit/x_test.zsh README.md .env.example; do
@@ -49,6 +49,10 @@ test_keys_are_reported_wherever_they_are() {
   write_file hex/unquoted.env "SERVICE_API_KEY=$HEX"
   write_file hex/x.yaml "apiKey: '$HEX'"
   write_file hex/x.json "{ \"auth\": \"$HEX\" }"
+  for name in ACCESS_KEY AWS_SECRET_ACCESS_KEY CLIENT_SECRET SECRET_KEY DB_PASSWORD passwd; do
+    write_file "names/$name/hex.env" "$name=\"$HEX\""
+    write_file "names/$name/word.env" "$name=\"${CHARS[1,20]}admin${CHARS[21,$#CHARS]}\""
+  done
   write_file words/stripe.py "value = \"sk_""live_${CHARS[1,10]}user${CHARS[11,20]}\""
   write_file words/pem.key "-----BEGIN ""PRIVATE KEY-----
 ${CHARS}user${CHARS}
@@ -68,6 +72,8 @@ test_a_name_is_not_a_key() {
   local OUTPUT
   write_file env.js "const token = process.env.SERVICE_ACCESS_TOKEN;"
   write_file settings.lua "api_key = settings.providers.service_key,"
+  write_file settings.py "client_secret = config.service.client_secret"
+  write_file login.js "const password = settings.database.userPassword;"
   write_file sample.env "SERVICE_API_KEY=your-service-api-key-goes-here"
   write_file key.sh "SERVICE_API_KEY=$HEX"
 

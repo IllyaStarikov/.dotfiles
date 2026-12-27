@@ -104,7 +104,7 @@ formatters and the terminals installed. `performance/performance_test.zsh` runs 
 are for a real Mac, not for a virtual one that is shared. `workflow_test_test.zsh` fails when any
 other test file is in no job, or when one that needs the plugins is in no job that has them.
 `smoke/code_quality_test.zsh` skips StyLua, ruff and taplo here, because `lint.yml` runs them in
-pinned versions.
+pinned versions. Its check that shfmt can read the scripts runs only on a real machine.
 
 Checks that need a program which no job has run only on a real machine. The summary at the end of
 each run lists what it skipped. The largest groups:
@@ -130,8 +130,8 @@ One job for each kind of file, and every job is blocking:
 
 Runs on every push and pull request, and weekly. gitleaks scans the whole history, because a secret
 that a later commit deletes is published all the same. `.gitleaks.toml` has the rules of gitleaks
-and one of its own, for values that are assigned to a key or a token. `.gitleaksignore` lists the
-findings in old commits that are no secrets.
+and one of its own, for values that are assigned to a key, a token, a secret or a password.
+`.gitleaksignore` lists the findings in old commits that are no secrets.
 
 ### Release (`release.yml`)
 
