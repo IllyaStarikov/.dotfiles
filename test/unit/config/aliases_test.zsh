@@ -27,12 +27,15 @@ new_sandbox() {
 }
 
 # Create commands that print their name and one <argument> per argument.
+# They are links to test/lib/stand_in.sh: do not write to one, and do not move it.
 make_stubs() {
   local name
   for name in "$@"; do
-    print -rl -- "#!$ZSH_BIN -f" 'print -r -- "${0:t}$( (( $# )) && printf "<%s>" "$@" )"' \
-      >"$STUBS/$name"
-    chmod +x "$STUBS/$name"
+    stand_in "$STUBS/$name" <<'BODY'
+arguments=
+(( $# == 0 )) || printf -v arguments '<%s>' "$@"
+printf '%s\n' "${0##*/}$arguments"
+BODY
   done
 }
 
@@ -129,11 +132,12 @@ test_path_prints_one_entry_per_line() {
 
 test_ips_prints_only_addresses() {
   new_sandbox ips
-  make_stubs ifconfig
-  print -rl -- "#!$ZSH_BIN -f" "print -r -- 'lo0: flags=8049<UP> mtu 16384" \
-    '	inet 127.0.0.1 netmask 0xff000000' \
-    '	inet6 ::1 prefixlen 128' \
-    "	ether 00:00:5e:00:53:01'" >"$STUBS/ifconfig"
+  stand_in "$STUBS/ifconfig" <<'BODY'
+echo 'lo0: flags=8049<UP> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+	inet6 ::1 prefixlen 128
+	ether 00:00:5e:00:53:01'
+BODY
   assert_equals "$(run_line ips)" $'127.0.0.1\n::1'
   assert_empty "$(<"$SANDBOX/stderr")"
 }
@@ -426,8 +430,8 @@ test_share_refuses_secrets() {
 test_update_aliases_run_the_update_script_only() {
   new_sandbox update
   mkdir -p "$SANDBOX/dotfiles/src/setup"
-  make_stubs pip3 npm update.sh
-  mv "$STUBS/update.sh" "$SANDBOX/dotfiles/src/setup/update.sh"
+  make_stubs pip3 npm
+  STUBS="$SANDBOX/dotfiles/src/setup" make_stubs update.sh
   local name
   for name in update updateall update-dotfiles; do
     assert_equals "$(run_line "DOTFILES=\$HOME/dotfiles; $name --dry-run")" "update.sh<--dry-run>" \

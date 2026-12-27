@@ -105,7 +105,8 @@ wait_for_screen() {
 
 test_typing_at_a_terminal() {
   zmodload zsh/zpty zsh/zselect
-  local SCREEN beam=$'\e\\[6 q' block=$'\e\\[2 q'
+  # zshrc sets the shape of the cursor: for insert mode, for normal mode, for a command.
+  local SCREEN beam=$'\e\\[6 q' block=$'\e\\[2 q' started=$'\e\\[0 q'
   local -F SECONDS=0
   new_sandbox terminal
   make_stub "$STUBS/git" '[[ "$1" == status ]] && print -r -- "STUB<$*>"; exit 0'
@@ -122,14 +123,20 @@ test_typing_at_a_terminal() {
     zpty -wn shell i
     wait_for_screen "$beam" "i did not enter insert mode" || return
     assert_not_contains "$SCREEN" "maximum nested function level"
+    # After a failed command, the line editor forgets the highlight of the last suggestion.
+    zpty -wn shell $'_ZSH_AUTOSUGGEST_LAST_HIGHLIGHT=stale; false\r'
+    wait_for_screen "$started*$beam" "no prompt after a failed command" || return
+    zpty -wn shell $'print -r -- "RESULT ${_ZSH_AUTOSUGGEST_LAST_HIGHLIGHT:-forgotten}"\r'
+    wait_for_screen "RESULT (stale|forgotten)*$beam" "the highlight was not printed" || return
+    assert_contains "$SCREEN" "RESULT forgotten" "nothing was cleaned up after the failed command"
     # Ctrl-X r recovers a stuck line editor.
     zpty -wn shell $'\x18r'
     wait_for_screen "ZLE state reset" "Ctrl-X r did not reset the line editor" || return
     # A command typed after a space stays out of the history, which all shells share.
     zpty -wn shell $' echo leading-marker\r'
-    wait_for_screen "leading-marker*leading-marker*$beam" "the first echo did not run" || return
+    wait_for_screen "$started*leading-marker*$beam" "the first echo did not run" || return
     zpty -wn shell $'echo normal-marker\r'
-    wait_for_screen "normal-marker*normal-marker*$beam" "the second echo did not run" || return
+    wait_for_screen "$started*normal-marker*$beam" "the second echo did not run" || return
     assert_contains "$(<"$SANDBOX/.zsh_history")" "echo normal-marker"
     assert_not_contains "$(<"$SANDBOX/.zsh_history")" "leading-marker"
   } always {

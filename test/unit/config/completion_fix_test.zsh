@@ -4,6 +4,8 @@
 # The cases stand in for zsh-autosuggestions. For each suggestion the plugin
 # starts a process and reads its answer from a pipe. It keeps two variables,
 # the pipe's file descriptor and the PID, and clears only the first one.
+#
+# The part that needs the line editor is in functional/zsh_test.zsh.
 
 export TEST_DIR="${TEST_DIR:-${0:A:h:h:h}}"
 export DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
@@ -52,6 +54,23 @@ test_successful_command_keeps_a_pending_suggestion() {
     _precmd_zle_state_prep
     { true <&$_ZSH_AUTOSUGGEST_ASYNC_FD } 2>/dev/null && print "RESULT pipe open"')" \
     "RESULT pipe open"
+}
+
+# The cases above call the function themselves. Here the shell has to do it, before a prompt.
+test_prompt_cleans_up_after_a_failed_command() {
+  new_sandbox prompt
+  local output
+  output="$(sandbox_env "$ZSH_BIN" -is 2>"$SANDBOX/stderr" <<'COMMANDS'
+exec {pipe}</dev/null
+_ZSH_AUTOSUGGEST_ASYNC_FD=$pipe
+true
+print -r -- "RESULT after true: ${_ZSH_AUTOSUGGEST_ASYNC_FD:+pending}"
+false
+print -r -- "RESULT after false: ${_ZSH_AUTOSUGGEST_ASYNC_FD:-empty}"
+COMMANDS
+)"
+  assert_contains "$output" "RESULT after true: pending"
+  assert_contains "$output" "RESULT after false: empty"
 }
 
 run_test_functions
