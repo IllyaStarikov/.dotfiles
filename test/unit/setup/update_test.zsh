@@ -46,7 +46,7 @@ stub() {
 ${2:-}"
 }
 
-# The script asks `which` where npm and ruby come from.
+# `fnm exec` starts `which` as a program to find out where npm comes from.
 stub_which() { stub which "echo '$SANDBOX/stubs/'\"\$1\""; }
 
 # Run the script. Sets OUTPUT (stdout and stderr), RC and CALLS.
@@ -214,6 +214,23 @@ test_dry_run_on_linux_survives_the_update_probes() {
   done
 }
 
+# ---- Linux packages -------------------------------------------------------
+
+test_linux_updates_need_no_answer() {
+  local manager expected
+  for manager expected in \
+    apt-get $'sudo apt-get update\nsudo apt-get upgrade -y\nsudo apt-get autoremove -y' \
+    dnf $'sudo dnf upgrade -y\nsudo dnf autoremove -y' \
+    pacman 'sudo pacman -Syu --noconfirm'; do
+    new_sandbox linux
+    stub sudo
+    stub "$manager"
+    run_update "${ONLY_SYSTEM[@]}"
+    assert_equals "$RC" 0 "$manager"
+    assert_equals "$(grep -E "^(sudo|$manager) " "$SANDBOX/calls")" "$expected" "$manager"
+  done
+}
+
 # ---- Cleanup --------------------------------------------------------------
 
 test_cleanup_goes_by_the_age_and_size_of_logs() {
@@ -276,11 +293,12 @@ test_homebrew_never_asks_for_confirmation() {
 
 test_dry_run_lists_outdated_packages_once() {
   new_sandbox
-  stub brew
+  stub brew "echo \"  auto-update-off=\${HOMEBREW_NO_AUTO_UPDATE:-no}\" >>'$SANDBOX/calls'"
   run_update --dry-run "${ONLY_PACKAGES[@]}"
   assert_equals "$RC" 0
-  # Without an option, `brew outdated` lists formulae and casks.
-  assert_equals "$(grep '^brew' "$SANDBOX/calls")" "brew outdated"
+  # Without an option, `brew outdated` lists formulae and casks. Without the variable, it
+  # runs `brew update` first.
+  assert_equals "$(grep -A1 '^brew' "$SANDBOX/calls")" $'brew outdated\n  auto-update-off=1'
 }
 
 test_skip_packages_keeps_homebrew_out_of_the_pyenv_step() {
@@ -346,6 +364,17 @@ test_gem_update_leaves_the_commands_in_local_bin_alone() {
   assert_equals "$(grep '^gem' "$SANDBOX/calls")" $'gem update\ngem cleanup'
 }
 
+test_the_gems_of_the_system_ruby_are_left_alone() {
+  new_sandbox
+  stub gem
+  # `which` is a builtin of zsh, so a program of that name in PATH would not be asked.
+  echo 'which() { echo "/usr/bin/$1" }' >>"$SANDBOX/repo/src/lib/utils.zsh"
+  run_update "${ONLY_LANGUAGES[@]}"
+  assert_equals "$RC" 0
+  assert_contains "$OUTPUT" "Skipping gem updates"
+  assert_empty "$(grep '^gem' "$SANDBOX/calls")"
+}
+
 test_failures_in_fzf_and_ollama_reach_the_summary() {
   new_sandbox
   mkdir -p "$SANDBOX/home/.fzf"
@@ -392,6 +421,15 @@ test_docker_prune_flag_removes_unused_resources() {
   assert_contains "$CALLS" "docker image prune -a --filter until=168h -f"
   assert_contains "$CALLS" "docker volume prune -f"
   assert_contains "$CALLS" "docker network prune -f"
+}
+
+test_docker_prune_needs_a_running_daemon() {
+  new_sandbox
+  stub docker '[ "$1" = info ] && exit 1; exit 0'
+  run_update "${SKIP_ALL[@]}" --docker-prune
+  assert_equals "$RC" 0
+  assert_contains "$OUTPUT" "Docker daemon not running"
+  assert_not_contains "$CALLS" "prune"
 }
 
 # ---- TeX Live -------------------------------------------------------------
