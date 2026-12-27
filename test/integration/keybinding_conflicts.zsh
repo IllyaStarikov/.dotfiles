@@ -11,9 +11,14 @@
 TEST_DIR="${TEST_DIR:-${0:A:h:h}}"
 DOTFILES_DIR="${DOTFILES_DIR:-${TEST_DIR:h}}"
 source "$TEST_DIR/lib/test_helpers.zsh"
+source "$TEST_DIR/lib/nvim_full.zsh" # for link_nvim_plugins
 
 SANDBOX="${TEST_TMP_DIR:A}/keybindings"
 PLUGIN_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
+PLUGINS="$SANDBOX/home/.local/share/nvim/lazy"
+# The matcher in this copy belongs to another release. blink.cmp would download the right one,
+# and note in the file version that it did.
+MATCHER="$PLUGINS/blink.cmp/target/release"
 
 # --- Keys found in text files -----------------------------------------------
 
@@ -208,7 +213,8 @@ test_zsh_keys_are_bound_once() {
 
 # --- Neovim -----------------------------------------------------------------
 
-# Create the home directory in which Neovim runs. Usage: prepare_nvim <config directory>
+# Create the home directory in which Neovim runs. Returns 1 when that fails.
+# Usage: prepare_nvim <config directory>
 prepare_nvim() {
   local home="$SANDBOX/home"
   rm -rf "$SANDBOX"
@@ -217,7 +223,7 @@ prepare_nvim() {
   ln -s "$1" "$home/.config/nvim"
   # The dotfiles without the private clone, which adds mappings on a work machine.
   ln -s "$DOTFILES_DIR/src" "$SANDBOX/dotfiles/src"
-  [[ -d "$PLUGIN_DATA/lazy" ]] && ln -s "$PLUGIN_DATA/lazy" "$home/.local/share/nvim/lazy"
+  link_nvim_plugins "$PLUGIN_DATA/lazy" "$PLUGINS" || return 1
   [[ -d "$PLUGIN_DATA/site" ]] && ln -s "$PLUGIN_DATA/site" "$home/.local/share/nvim/site"
   # A fresh time of the last check keeps lazy.nvim from fetching updates.
   print "{\"checker\":{\"last_check\":$(date +%s)}}" >"$home/.local/state/nvim/lazy/state.json"
@@ -275,30 +281,12 @@ vim.keymap.set = function(modes, lhs, rhs, opts)
   return set(modes, lhs, rhs, opts)
 end
 
--- Nothing here needs a language server or Mason, which would use the network.
+-- Nothing here needs a language server.
 local function nothing() end
 vim.lsp.enable = nothing
 -- The byte-code cache puts a file's whole path in one file name, which gets too long here.
 vim.loader.enable = nothing
-for name, module in pairs({
-  ["mason"] = { setup = nothing },
-  ["mason-lspconfig"] = { setup = nothing },
-  ["mason-registry"] = {
-    refresh = nothing,
-    on = nothing,
-    sources = { append = nothing },
-    get_installed_package_names = function()
-      return {}
-    end,
-    has_package = function()
-      return false
-    end,
-  },
-}) do
-  package.preload[name] = function()
-    return module
-  end
-end
+dofile(vim.env.TEST_DIR .. "/lib/nvim_offline.lua").setup()
 LUA
 
   # Runs after the config. Writes one line per finding to the file $REPORT.
@@ -371,7 +359,7 @@ LUA
 # Usage: check_nvim <config directory>
 check_nvim() {
   local home="$SANDBOX/home" output
-  prepare_nvim "$1"
+  prepare_nvim "$1" || { NVIM_REPORT="The sandbox was not made"; return 1; }
   output="$(
     cd "$SANDBOX/files" || exit 1
     unset NVIM NVIM_APPNAME NVIM_DEBUG NVIM_DEBUG_WORK VIMRUNTIME TMUX KITTY_LISTEN_ON
@@ -451,6 +439,7 @@ test_nvim_keys_are_mapped_once() {
   local file
   check_nvim "$DOTFILES_DIR/src/neovim"
   assert_equals "$NVIM_REPORT" "done" "mapped twice in src/neovim"
+  assert_equals "$(<"$MATCHER/version")" v1.0.0 "blink.cmp wrote into the installed plugin"
   # The check saw the real config, including the files that load late.
   for file in keymaps/{core,debug,editing,lsp,navigation,plugins}.lua plugins/snippets.lua; do
     assert_contains "$NVIM_FILES" "$file"
