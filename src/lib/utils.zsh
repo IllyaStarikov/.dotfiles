@@ -10,17 +10,7 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# Get current OS. zsh sets $OSTYPE itself, so none of these checks starts a process.
-get_os() {
-  case "$OSTYPE" in
-    darwin*) echo "macos" ;;
-    linux*) echo "linux" ;;
-    msys*|cygwin*) echo "windows" ;;
-    *) echo "unknown" ;;
-  esac
-}
-
-# Check if running on macOS
+# Check if running on macOS. zsh sets $OSTYPE itself, so the OS checks start no process.
 is_macos() {
   [[ "$OSTYPE" == darwin* ]]
 }

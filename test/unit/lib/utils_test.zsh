@@ -40,8 +40,8 @@ test_command_exists_false() {
 test_os_checks_agree_with_uname() {
   local expected
   case "$(uname -s)" in
-    Darwin) expected="macos yes no" ;;
-    Linux) expected="linux no yes" ;;
+    Darwin) expected="yes no" ;;
+    Linux) expected="no yes" ;;
     *)
       skip "neither macOS nor Linux"
       return
@@ -53,17 +53,22 @@ test_os_checks_agree_with_uname() {
     path=()
     is_macos && macos=yes || macos=no
     is_linux && linux=yes || linux=no
-    print -r -- "$(get_os) $macos $linux"
+    print -r -- "$macos $linux"
   )
   assert_equals "$actual" "$expected"
 }
 
 test_os_checks_know_every_platform() {
-  local pair
-  for pair in darwin25.0:macos linux-gnu:linux linux-musl:linux msys:windows cygwin:windows \
-    freebsd14.0:unknown; do
-    assert_equals "$(OSTYPE="${pair%%:*}"; get_os)" "${pair##*:}" "get_os on ${pair%%:*}" \
-      || return 1
+  local pair actual
+  for pair in darwin25.0:macos linux-gnu:linux linux-musl:linux msys:neither \
+    freebsd14.0:neither; do
+    actual=$(
+      OSTYPE="${pair%%:*}"
+      is_macos && print macos
+      is_linux && print linux
+      is_macos || is_linux || print neither
+    )
+    assert_equals "$actual" "${pair##*:}" "on ${pair%%:*}" || return 1
   done
 }
 

@@ -110,51 +110,20 @@ test_log_starts_no_process() {
 }
 
 # ============================================================================
-# Convenience Function Tests
+# Output Stream
 # ============================================================================
 
-test_info_function() {
-  test_case "INFO function works"
-  export LOG_LEVEL=INFO
-  local output=$(INFO "info message" 2>&1)
-  if [[ "$output" == *"[INFO]"* ]]; then
-    pass
-  else
-    fail "Expected INFO output, got: '$output'"
-  fi
-}
-
-test_warn_function() {
-  test_case "WARN function works"
-  export LOG_LEVEL=INFO
-  local output=$(WARN "warning message" 2>&1)
-  if [[ "$output" == *"[WARN]"* ]]; then
-    pass
-  else
-    fail "Expected WARN output, got: '$output'"
-  fi
-}
-
-test_error_function() {
-  test_case "ERROR function works"
-  export LOG_LEVEL=INFO
-  local output=$(ERROR "error message" 2>&1)
-  if [[ "$output" == *"[ERROR]"* ]]; then
-    pass
-  else
-    fail "Expected ERROR output, got: '$output'"
-  fi
-}
-
-test_fatal_function() {
-  test_case "FATAL function works"
-  export LOG_LEVEL=INFO
-  local output=$(FATAL "fatal message" 2>&1)
-  if [[ "$output" == *"[FATAL]"* ]]; then
-    pass
-  else
-    fail "Expected FATAL output, got: '$output'"
-  fi
+# Callers capture the output of their functions with $(...). A message on stdout would
+# end up in the captured value.
+test_every_level_and_its_function_write_to_stderr_only() {
+  local LOG_LEVEL=TRACE level err="$TEST_TMP_DIR/log.err"
+  for level in TRACE DEBUG INFO WARN ERROR FATAL; do
+    assert_empty "$(LOG $level "a message" 2>"$err")" "LOG $level on stdout" \
+      && assert_contains "$(<"$err")" "[$level]"$'\e[0m a message' "LOG $level on stderr" \
+      && assert_empty "$($level "a message" 2>"$err")" "$level on stdout" \
+      && assert_contains "$(<"$err")" "[$level]"$'\e[0m a message' "$level on stderr" \
+      || return 1
+  done
 }
 
 # ============================================================================

@@ -251,6 +251,28 @@ assert_no_download_left() {
   assert_empty "${left[*]}" "$1: temp file left behind"
 }
 
+# The file is run as a script, so nobody else may guess its name or write to it. The other
+# tests here replace mktemp to watch its directory; this one runs the real call.
+test_the_download_goes_to_a_private_file_with_a_new_name() {
+  local seen="$FIXTURES/download.stat" out
+  rm -f "$seen"
+  zmodload -F zsh/stat b:zstat || return 1
+  repeat 2; do
+    out=$(
+      cd "$FIXTURES"  # where a relative path would end up
+      _installer_fetch() {
+        print -r -- "$(zstat -o +mode "$2") $2" >>"$seen"
+        cp "$GOOD_SCRIPT" "$2"
+      }
+      installer_run pinned zsh 2>&1
+    )
+    assert_success $? "$out" || return 1
+  done
+  local -a downloads=("${(@f)$(<"$seen")}")
+  assert_match "${downloads[1]}" '^0100600 /' "mode and path before the download" \
+    && assert_not_equals "${downloads[1]}" "${downloads[2]}" "the names of two runs"
+}
+
 test_run_returns_the_status_of_the_script() {
   print -r -- 'exit 5' >"$FIXTURES/exit5.sh"
   run_caller 'installer_run pinned zsh; print "status $?"' "$GOOD_SCRIPT"

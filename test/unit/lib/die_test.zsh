@@ -143,7 +143,7 @@ test_library_works_under_nounset() {
     lib_load_all config installer
     print -r -- "$(colorize RED a)$(colorize SUCCESS b)$(colorize nothing c)"
     supports_colors || :
-    get_os; is_macos || :; is_linux || :
+    is_macos || :; is_linux || :
     cpu_cores; is_numeric 1; command_exists zsh
     LOG WARN a; LOG nothing b; TRACE c; DEBUG d; INFO e; WARN f; ERROR g; FATAL h
     get_config absent.json .a; has_config absent.json || :
