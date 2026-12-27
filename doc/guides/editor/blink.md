@@ -21,9 +21,9 @@ The configuration is in
 | `<S-Tab>`         | Previous field of the snippet                                     |
 | `<C-k>`           | Previous choice in the snippet, or show and hide the signature    |
 
-The first entry is selected as soon as the menu opens, so `<Tab>` and `<CR>` take it. In TeX,
-`<CR>` takes a snippet only after you selected it with `<C-n>` or `<C-p>`. Documentation opens by
-itself after 500 ms.
+The first entry is selected as soon as the menu opens, so `<Tab>` and `<CR>` take it. In TeX and
+YAML, `<CR>` takes a snippet only after you selected it with `<C-n>` or `<C-p>`. Documentation
+opens by itself after 500 ms.
 
 With no menu and no snippet field ahead, `<Tab>` accepts the AI ghost text if there is any, and
 indents otherwise. `<C-k>` starts a digraph where no language server offers signatures.

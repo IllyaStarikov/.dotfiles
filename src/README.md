@@ -121,7 +121,7 @@ src/
 
 **Gitleaks** - Secret detection, configured in `.gitleaks.toml` at the root of the repository
 
-- The default rules of Gitleaks, and one for assigned keys that they miss
+- The default rules of Gitleaks, and one for assigned keys, tokens and passwords that they miss
 - Exempts no path of its own; a `gitleaks:allow` comment on a line marks a single false positive
 - Runs in the pre-commit hook
 

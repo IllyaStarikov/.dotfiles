@@ -102,8 +102,9 @@ A theme is a family and a variant, with `_` between them. The name of a family h
    ```
 
    `validate-themes.sh` needs `jq`. It reports missing, empty and unknown files, colors that are
-   missing or invalid, a theme that is not in `config/themes.json` and, when `nvim` is installed,
-   text with too little contrast. `check-contrast.lua` has the limits.
+   missing or invalid, a theme that is not in `config/themes.json` or has no valid `mode` there
+   and, when `nvim` is installed, text with too little contrast. `check-contrast.lua` has the
+   limits.
 
 ## Adding an Application
 

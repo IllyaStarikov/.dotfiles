@@ -51,8 +51,8 @@ These work in insert mode and while a placeholder is selected.
 - `Tab` and `Enter` expand a snippet only from the open completion menu, whose first entry is
   selected already. With the menu closed, use `Ctrl+l`.
 - Where Treesitter highlights the buffer, the menu leaves snippets out inside comments and strings.
-- In TeX, `Enter` expands a snippet only after you moved to it with `Ctrl+n` or `Ctrl+p`, so that it
-  ends a line of prose as usual. `Tab` expands the first entry there too.
+- In TeX and YAML, `Enter` expands a snippet only after you moved to it with `Ctrl+n` or `Ctrl+p`,
+  so that it ends the line as usual. `Tab` expands the first entry there too.
 - The `Ctrl` keys act on a snippet only while the cursor is on one of its lines. On other lines
   `Ctrl+h` deletes a character, `Ctrl+j` starts a new line and `Ctrl+l` only expands a trigger.
 
