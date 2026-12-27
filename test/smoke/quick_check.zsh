@@ -34,24 +34,6 @@ test_zsh_config_loads() {
   return 0
 }
 
-test_tmux_config_valid() {
-  log "TRACE" "Testing tmux configuration"
-
-  if ! command -v tmux >/dev/null 2>&1; then
-    log "WARNING" "tmux not installed"
-    return 77 # Skip
-  fi
-
-  local output=$(tmux -f "$DOTFILES_DIR/src/tmux.conf" source-file "$DOTFILES_DIR/src/tmux.conf" 2>&1)
-
-  if [[ -n "$output" ]]; then
-    log "ERROR" "tmux configuration error: $output"
-    return 1
-  fi
-
-  return 0
-}
-
 test_git_config_valid() {
   log "TRACE" "Testing git configuration"
 
@@ -155,7 +137,5 @@ test_environment_variables() {
   return 0
 }
 
-# ============================================================================
-# Run all test_* functions defined above (provided by framework.zsh).
-# ============================================================================
 run_test_functions
+run_tests

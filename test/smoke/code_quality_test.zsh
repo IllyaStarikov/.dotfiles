@@ -7,6 +7,13 @@ set -uo pipefail
 source "$(dirname "$0")/../lib/test_helpers.zsh"
 
 readonly DEBUG="${DEBUG:-0}"
+# Outside the repo and without ~/.ruff.toml, ruff would use its own defaults.
+readonly RUFF_CONFIG="$DOTFILES_DIR/src/language/ruff.toml"
+readonly -a PYTHON_FILES=(
+  "$DOTFILES_DIR/src/cortex"
+  "$DOTFILES_DIR/src/scripts/wifi-debug"
+  "$DOTFILES_DIR/test/unit/scripts/wifi_debug_checks.py"
+)
 
 echo -e "${BLUE}=== Smoke Tests - Code Quality Validation ===${NC}"
 
@@ -50,14 +57,10 @@ test_case "Python files pass linting (ruff check)"
 if ! command -v ruff &>/dev/null; then
   skip "ruff not installed"
 else
-  if [[ ! -d "$DOTFILES_DIR/src/cortex" ]]; then
-    skip "cortex directory not found"
+  if ruff check --config "$RUFF_CONFIG" "${PYTHON_FILES[@]}"; then
+    pass
   else
-    if ruff check "$DOTFILES_DIR/src/cortex" 2>/dev/null; then
-      pass
-    else
-      fail "Python linting errors (run: ruff check --fix src/cortex)"
-    fi
+    fail "Python linting errors (run: ruff check --fix <file>)"
   fi
 fi
 
@@ -66,14 +69,10 @@ test_case "Python files are properly formatted (ruff format)"
 if ! command -v ruff &>/dev/null; then
   skip "ruff not installed"
 else
-  if [[ ! -d "$DOTFILES_DIR/src/cortex" ]]; then
-    skip "cortex directory not found"
+  if ruff format --check --config "$RUFF_CONFIG" "${PYTHON_FILES[@]}"; then
+    pass
   else
-    if ruff format --check "$DOTFILES_DIR/src/cortex" 2>/dev/null; then
-      pass
-    else
-      fail "Python files need formatting (run: ruff format src/cortex)"
-    fi
+    fail "Python files need formatting (run: ruff format <file>)"
   fi
 fi
 
@@ -155,6 +154,88 @@ else
   else
     fail "$errors TOML files need formatting"
   fi
+fi
+
+# === Markdown Links ===
+# Print the relative links in the Markdown files of a repository that lead to no file, as
+# "file: link". Code is left out, because it holds examples. A link also counts as broken when
+# git ignores the file or spells it differently: it would not work on GitHub.
+broken_links() {
+  local repo="${1:A}" files links line file link target
+  local -A exists
+  files="$(git -C "$repo" ls-files -z --cached --others --exclude-standard)" || return
+  for file in "${(@0)files}"; do
+    [[ -e "$repo/$file" ]] || continue
+    while [[ "$file" != . ]]; do
+      exists[$file]=1
+      file="${file:h}"
+    done
+  done
+
+  local -a markdown=("${(@M)${(@0)files}:#*.md}")
+  markdown=("${(@)markdown:#(styleguide|test/fixtures)/*}")
+  links="$(cd "$repo" && LC_ALL=C awk '
+    FNR == 1 { fence = "" }
+    fence != "" { if ($1 ~ "^" fence) fence = ""; next }
+    /^[[:space:]]*(```|~~~)/ { fence = substr($1, 1, 3); next }
+    {
+      gsub(/`[^`]*`/, "code")
+      if ($0 ~ /^ *\[[^]^][^]]*]:/) print FILENAME "\t" $2
+      while (match($0, /([]][(]|(href|src)=")[^)"[:space:]]+/)) {
+        link = substr($0, RSTART, RLENGTH)
+        $0 = substr($0, RSTART + RLENGTH)
+        sub(/^([]][(]|[a-z]+=")/, "", link)
+        print FILENAME "\t" link
+      }
+    }
+  ' "${markdown[@]}")" || return
+
+  for line in "${(@f)links}"; do
+    file="${line%%$'\t'*}"
+    link="${line#*$'\t'}"
+    [[ -z "$link" || "$link" == (*:*|//*|\#*) ]] && continue
+    target="${link%%[?#]*}"
+    [[ "$target" == /* ]] || target="${file:h}/$target"
+    target="$repo/${target//\%20/ }"
+    target="${target:a}"
+    [[ "$target" == "$repo" || -n "${exists[${target#$repo/}]:-}" ]] || print -r -- "$file: $link"
+  done
+}
+
+test_case "Relative Markdown links lead to a file"
+if [[ ! -e "$DOTFILES_DIR/.git" ]]; then
+  skip "not a git checkout"
+elif broken=$(broken_links "$DOTFILES_DIR") && [[ -z "$broken" ]]; then
+  pass
+else
+  fail "Broken links:"$'\n'"$broken"
+fi
+
+test_case "Broken Markdown links are noticed"
+links_repo="$TEST_TMP_DIR/links"
+mkdir -p "$links_repo/doc/with space"
+git -C "$links_repo" init -q --template=
+print private.md >"$links_repo/.gitignore"
+touch "$links_repo"/{README.md,doc/private.md,"doc/with space/a.md"}
+cat >"$links_repo/doc/README.md" <<'EOF'
+[file](../README.md#top) [title](with%20space/a.md "Title") [`directory`](/doc/) [root](..)
+[web](https://example.com/gone.md) [heading](#gone) `[code](gone.md)`
+[reference]: ../README.md
+[^1]: Footnote
+```markdown
+[code](gone.md)
+```
+[file](gone-file.md) and ![image](gone-image.png) <a href="gone-html.md">
+[ignored](private.md) [other case](Readme.md)
+[reference]: gone-reference.md
+EOF
+broken=$(broken_links "$links_repo")
+expected=("doc/README.md: "{gone-file.md,gone-image.png,gone-html.md,private.md,Readme.md} \
+  "doc/README.md: gone-reference.md")
+if [[ "$broken" == "${(F)expected}" ]]; then
+  pass
+else
+  fail "Expected:"$'\n'"${(F)expected}"$'\n'"Got:"$'\n'"$broken"
 fi
 
 # === No Tabs in Lua/YAML/JSON ===

@@ -2,9 +2,11 @@
 # Smoke Tests - Critical Functionality
 # Quick tests to verify essential features are working
 
-set -euo pipefail
+# Without -e, so that the checks after one that failed still run
+set -uo pipefail
 
 source "$(dirname "$0")/../lib/test_helpers.zsh"
+source "$(dirname "$0")/../lib/tmux_sandbox.zsh"
 
 readonly DEBUG="${DEBUG:-0}"
 
@@ -111,14 +113,39 @@ else
   fail "$script_errors scripts have syntax errors"
 fi
 
+# Load a file into a tmux server of this test. Prints what tmux does not accept, and fails
+# if there is something. Starting tmux with the file succeeds whatever is in it.
+load_tmux_config() {
+  sandbox_tmux source-file "$1" 2>&1
+}
+
 test_case "tmux configuration is valid"
-if tmux -f "$DOTFILES_DIR/src/tmux.conf" new-session -d -s test_smoke 2>/dev/null; then
-  tmux kill-session -t test_smoke 2>/dev/null
-  pass
+if ! command -v tmux >/dev/null 2>&1; then
+  skip "tmux is not installed"
 else
-  fail "tmux configuration is invalid"
+  new_tmux_sandbox
+  trap stop_tmux_sandbox EXIT
+  sandbox_tmux -f /dev/null new-session -d cat
+
+  if output=$(load_tmux_config "$DOTFILES_DIR/src/tmux.conf"); then
+    pass
+  else
+    fail "tmux does not accept src/tmux.conf: $output"
+  fi
+
+  test_case "An invalid tmux configuration is noticed"
+  accepted=()
+  for line in "no-such-command" "set -g no-such-option 1"; do
+    print -r -- "$line" >"$TEST_TMP_DIR/invalid.conf"
+    load_tmux_config "$TEST_TMP_DIR/invalid.conf" >/dev/null && accepted+=("$line")
+  done
+  if [[ ${#accepted[@]} -eq 0 ]]; then
+    pass
+  else
+    fail "Loaded without an error: ${accepted[*]}"
+  fi
+
+  stop_tmux_sandbox
 fi
 
-# Print smoke test summary
-echo -e "\n${GREEN}=== Smoke Test Summary ===${NC}"
-echo "Critical functionality verified"
+run_tests

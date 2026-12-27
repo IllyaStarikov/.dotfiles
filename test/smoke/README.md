@@ -10,7 +10,8 @@ Smoke tests verify that the basic assumptions about the environment and configur
 - **Permission tests** - Files readable/writable
 - **Path validation** - Directories exist
 - **Dependency checks** - Required versions present
-- **Configuration syntax** - Files parse correctly
+- **Configuration syntax** - Files parse correctly, and a private tmux server accepts `tmux.conf`
+- **Code quality** - `make lint`: linters, formatters, and links between Markdown files
 
 ## Why this exists
 
