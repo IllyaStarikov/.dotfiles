@@ -68,7 +68,7 @@ docker run --rm --platform linux/amd64 -e CI=true -e E2E_TEST=true dotfiles-test
 - Arch Linux and Ubuntu 26.04 in Docker, with the script above (`e2e-tests`)
 - macOS without Docker: `install.sh --core --skip-brew`, then `test/runner.zsh --quick`
   (`e2e-tests`)
-- A bare Ubuntu 26.04 container with only `sudo` and `git`, which runs `bootstrap.sh --core`
+- A bare Ubuntu 26.04 container with only `git`, which runs `bootstrap.sh --core` as root
   (`bootstrap`)
 - macOS with all Neovim plugins, only every night and by hand: `test/runner.zsh --stress --e2e`
   (`nightly-tests`)

@@ -22,10 +22,12 @@ readonly NEW_HOME="${TEST_TMP_DIR:A}/new-home"
 readonly PROJECT="$NEW_HOME/project"
 
 # A clean environment, so that nothing the caller has set can satisfy a check. The directory
-# limit keeps git out of a repository around the home directory if the project has none.
+# limit keeps git out of a repository around the home directory if the project has none. Neovim
+# puts the socket on which it answers questions into XDG_RUNTIME_DIR; that path must be short.
 readonly -a NEW_ENV=(
   env -i HOME="$NEW_HOME" PATH="$PATH" SHELL="${commands[zsh]}" TERM=xterm-256color
   LANG=en_US.UTF-8 TMUX_TMPDIR="$TMUX_SANDBOX" TMUX_GUARD_LIVE="$TMUX_GUARD_LIVE"
+  XDG_RUNTIME_DIR="$TMUX_SANDBOX"
   DOTFILES_SKIP_ZINIT_INSTALL=1 GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$NEW_HOME"
 )
 
@@ -61,10 +63,25 @@ last_commit_is() {
   [[ "$("${NEW_ENV[@]}" git -C "$PROJECT" log -1 --format=%s 2>/dev/null)" == "$1" ]]
 }
 
-# Wait until a command succeeds. Usage: wait_for <what> <command> [argument]...
+# True when an expression has this value in the Neovim that runs in the pane. The screen cannot
+# tell its state: before Neovim takes over the terminal, the terminal shows typed keys by itself,
+# and while Neovim draws a message, the cursor is there and not in the text.
+# Usage: neovim_says <expression> <value>
+neovim_says() {
+  local answer
+  local -a server=("$TMUX_SANDBOX"/nvim.*(N=om[1]))
+  (( ${#server} )) || return
+  # A Neovim that waits for an answer from the user gives none, hence the limit.
+  IFS= read -r -t 5 answer \
+    < <("${NEW_ENV[@]}" nvim --server "$server[1]" --remote-expr "$1" 2>/dev/null)
+  [[ "$answer" == "$2" ]]
+}
+
+# Wait until a command succeeds. The limit is for a busy machine, where each of these programs
+# can take many times longer to start. Usage: wait_for <what> <command> [argument]...
 wait_for() {
   local what="$1"
-  local -i end=$((SECONDS + 10))
+  local -i end=$((SECONDS + 30))
   shift
   until "$@"; do
     if (( SECONDS >= end )); then
@@ -75,12 +92,10 @@ wait_for() {
   done
 }
 
-# Leave insert mode, which moves the cursor to the left. A key that follows Escape at once would
-# be read as Alt with that key.
+# A key that follows Escape at once would be read as Alt with that key.
 leave_insert_mode() {
-  local -i column="$(sandbox_tmux display-message -p -t day '#{cursor_x}')"
   press Escape
-  wait_for "normal mode" format_is '#{cursor_x}' $((column - 1))
+  wait_for "normal mode" neovim_says 'mode()' n
 }
 
 test_edit_commit_and_search_in_tmux() {
@@ -93,7 +108,7 @@ test_edit_commit_and_search_in_tmux() {
 
   # Only the configuration makes Ctrl-S save the file.
   enter_command 'nvim notes.txt'
-  wait_for "Neovim" format_is '#{pane_current_command}' nvim || return
+  wait_for "Neovim" neovim_says 'v:vim_did_enter' 1 || return
   type_text 'iWritten in Neovim'
   wait_for "typed text" screen_shows "Written in Neovim" || return
   press C-s

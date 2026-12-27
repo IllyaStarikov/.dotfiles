@@ -138,5 +138,17 @@ test_readme_lists_the_jobs_of_the_workflow() {
   assert_equals "${(j: :)named}" "${(j: :)jobs}" "jobs in the section In CI"
 }
 
+# git needs the certificates to clone over https, so they are not worth a mention.
+test_readme_names_what_the_bare_ubuntu_starts_with() {
+  local -a installed named
+  installed=("${(@fo)$(sed -nE '/^  bootstrap:$/,/^  [a-z]/ s/^ *apt-get install -y //p' \
+    "$DOTFILES_DIR/.github/workflows/e2e.yml" | tr ' ' '\n')}")
+  installed=("${(@)installed:#ca-certificates}")
+  named=("${(@fo)$(sed -nE 's/^- A bare Ubuntu .* with only (.*), which .*$/\1/p' "$README" \
+    | grep -oE '`[^`]+`' | tr -d '`')}")
+  assert_not_empty "$installed" "the packages should be found"
+  assert_equals "${(j: :)named}" "${(j: :)installed}" "packages of the bootstrap job"
+}
+
 run_test_functions
 run_tests
