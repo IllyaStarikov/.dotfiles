@@ -57,6 +57,42 @@ test_is_skipped_unless_asked_for() {
   done
 }
 
+# Usage: check_removed <exit status> <what happens>
+# The recorded command line names the directory that the test made for itself.
+check_removed() {
+  assert_equals "$RC" "$1" "$2: $OUT"
+  assert_contains "$(<$STARTED)" "$WORK/own/" "$2: it uses a directory of its own"
+  assert_equals "$(print -rl -- "$WORK"/own/*(ND))" "" "$2: that directory is removed"
+}
+
+test_removes_the_clones_when_it_is_started_without_the_runner() {
+  local signal bin="$WORK/no-plugins" lock_before="$(<$LOCK)"
+  local -a direct=("PATH=$bin:$PATH" TEST_TMP_DIR= "TMPDIR=$WORK/own")
+  mkdir -p "$WORK/own"
+  recorder "$bin" nvim git
+  print '  "one.nvim": { "branch": "main", "commit": "1234567" }' >"$LOCK"
+
+  run_download "${direct[@]}" NETWORK_TESTS=1
+  check_removed 1 "a failed download"
+
+  run_download "${direct[@]}"
+  assert_equals "$RC" 77 "skipped"
+  assert_equals "$(print -rl -- "$WORK"/own/*(ND))" "" "skipped: nothing is left"
+
+  for signal in INT TERM; do
+    stand_in "$bin/nvim" <<<"echo nvim \"\$@\" >>${(q)STARTED}; kill -$signal \$PPID"
+    run_download "${direct[@]}" NETWORK_TESTS=1
+    check_removed $((128 + $(kill -l $signal))) "SIG$signal"
+  done
+
+  # The runner removes its directories itself, and keeps that of a failed test.
+  recorder "$bin" nvim
+  run_download "PATH=$bin:$PATH" NETWORK_TESTS=1
+  assert_equals "$RC" 1 "with a directory from the runner"
+  assert_file_exists "$WORK/tmp/plugins/clone.log" "a directory from the runner stays"
+  print -r -- "$lock_before" >"$LOCK"
+}
+
 # Usage: make_repo <owner/name> <branch> <file>...
 # Create a repository with one commit for each file, and print the first commit.
 make_repo() {
