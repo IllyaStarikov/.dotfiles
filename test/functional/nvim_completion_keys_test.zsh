@@ -48,6 +48,7 @@ return function(embed)
     child.lua(
       [[
         local filename, line, col = ...
+        _G.completed = nil
         vim.cmd.edit(filename)
         vim.api.nvim_set_current_line(line)
         vim.api.nvim_win_set_cursor(0, { 1, col })
@@ -58,6 +59,14 @@ return function(embed)
     )
     child.keys("i" .. text)
     child.wait_for(("_G.completed == %q"):format(before .. text .. after))
+  end
+
+  --- Whether the menu offers a snippet for the text that was typed last.
+  function child.report_snippets(label, expected)
+    local offers = [[vim.iter(require("blink.cmp").get_items()):any(function(item)
+      return item.source_id == "snippets"
+    end)]]
+    child.report(label, offers, expected)
   end
 
   function child.expand(body)
@@ -123,6 +132,22 @@ LUA
   assert_equals "$out" $'line=2\nindented=true'
 }
 
+# Neovim comes with a parser for C, so that this one runs without the installed parsers.
+test_enter_in_a_c_comment_or_string_is_a_newline() {
+  local out="$(run <<'LUA'
+child.type_in("a.c", "// show this for")
+child.keys("<CR>")
+child.report("comment", "text()", "// show this for|// ")
+child.keys("<Esc>")
+child.type_in("b.c", "run the for", 'char *x = "', '";')
+child.keys("<CR>")
+child.report("string", "text()", 'char *x = "run the for|";')
+LUA
+)"
+  assert_equals "$out" "comment=// show this for|//${:- }
+string=char *x = \"run the for|\";"
+}
+
 test_enter_in_a_comment_or_string_is_a_newline() {
   local parser
   for parser in python bash html javascript; do
@@ -169,6 +194,31 @@ child.report("interpolation", [[require("blink.cmp").get_selected_item().source_
 LUA
 )"
   assert_equals "$out" $'code=def test_name():\ninterpolation=snippets'
+}
+
+# To the parser, every word of a YAML file is a string.
+test_yaml_values_get_snippets_and_comments_do_not() {
+  if [[ ! -e "$NVIM_TEST_DATA/site/parser/yaml.so" ]]; then
+    skip "treesitter parser yaml is not installed"
+    return 77
+  fi
+
+  local out="$(run <<'LUA'
+child.lua([[
+  local luasnip = require("luasnip")
+  luasnip.add_snippets("yaml", { luasnip.parser.parse_snippet("deployment", "kind: Deployment") })
+]])
+child.type_in("a.yaml", "deploy")
+child.report_snippets("word", true)
+child.keys("<Esc>")
+child.type_in("b.yaml", "- deploy")
+child.report_snippets("list item", true)
+child.keys("<Esc>")
+child.type_in("c.yaml", "# deploy")
+child.report_snippets("comment", false)
+LUA
+)"
+  assert_equals "$out" $'word=true\nlist item=true\ncomment=false'
 }
 
 test_enter_in_tex_prose_is_a_newline() {
@@ -222,6 +272,33 @@ child.report("ctrl-l", "text()", "abx|yz")
 LUA
 )"
   assert_equals "$out" $'ctrl-h=abx\nctrl-j=abx|y\nctrl-l=abx|yz'
+}
+
+test_snippet_keys_leave_a_snippet_on_another_line_alone() {
+  local out="$(run <<'LUA'
+local snippet = "raise ValueError('message')"
+for number, case in ipairs({
+  { "<C-l>", "|abcz" },
+  { "<C-h>", "|abz" },
+  { "<C-j>", "|abc|z" },
+  { "<C-k>e:", "|abc\u{eb}z" }, -- a digraph, as there is no server with signature help
+}) do
+  local keys, expected = unpack(case)
+  child.type_in(number .. ".py", "raise")
+  child.keys("<C-l>")
+  child.wait_for([[require("luasnip").choice_active()]])
+  child.keys("<Esc>Goabc")
+  child.wait_for([[_G.completed == "abc"]])
+  child.keys(keys .. "z")
+  child.report(keys, "text()", snippet .. expected)
+  child.keys("<Esc>")
+end
+LUA
+)"
+  assert_equals "$out" "<C-l>=raise ValueError('message')|abcz
+<C-h>=raise ValueError('message')|abz
+<C-j>=raise ValueError('message')|abc|z
+<C-k>e:=raise ValueError('message')|abc"$'\u00eb'"z"
 }
 
 test_snippet_choices_go_forward_and_back() {

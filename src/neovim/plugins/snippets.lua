@@ -36,7 +36,7 @@ function M.setup()
 
   -- Configure LuaSnip
   luasnip.config.set_config({
-    -- Keep a snippet after leaving it, so that <C-h> can go back into it
+    -- Keep a snippet after leaving it, so that <C-h> can go back into it from the same line
     keep_roots = true,
     link_roots = true,
     link_children = true,
@@ -99,16 +99,17 @@ function M.setup()
     vim.api.nvim_feedkeys(vim.keycode(key), "in", false)
   end
 
-  -- Alternative keys for snippet navigation. Outside a snippet <C-l> does nothing: the original
-  -- key would insert a form feed.
+  -- Alternative keys for snippet navigation. LuaSnip remembers the last snippet of the buffer, so
+  -- each key first asks whether the cursor is on a line of it. Elsewhere <C-l> does nothing: the
+  -- original key would insert a form feed.
   vim.keymap.set({ "i", "s" }, "<C-l>", function()
-    if luasnip.expand_or_jumpable() then
+    if luasnip.expand_or_locally_jumpable() then
       luasnip.expand_or_jump()
     end
   end, { silent = true, desc = "Expand snippet or jump forward" })
 
   vim.keymap.set({ "i", "s" }, "<C-h>", function()
-    if luasnip.jumpable(-1) then
+    if luasnip.locally_jumpable(-1) then
       luasnip.jump(-1)
     else
       feed_original("<C-h>")
@@ -118,7 +119,7 @@ function M.setup()
   -- Choice selection. <C-k>, the previous choice, is shared with signature help and mapped in
   -- plugins/completion.lua.
   vim.keymap.set({ "i", "s" }, "<C-j>", function()
-    if luasnip.choice_active() then
+    if luasnip.in_snippet() and luasnip.choice_active() then
       luasnip.change_choice(1)
     else
       feed_original("<C-j>")

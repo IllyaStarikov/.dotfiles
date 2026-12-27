@@ -27,7 +27,9 @@ local function in_comment_or_string(ctx)
   local function is_prose(tree)
     local node = tree:node_for_range(range, { ignore_injections = true })
     local node_type = node and node:type() or ""
-    if node_type:find("comment", 1, true) or node_type:find("string", 1, true) then
+    -- YAML calls every word without quotes a "string_scalar", keys and values alike.
+    local is_string = node_type:find("string", 1, true) and node_type ~= "string_scalar"
+    if is_string or node_type:find("comment", 1, true) then
       return true
     end
     for _, child in pairs(tree:children()) do
@@ -59,7 +61,8 @@ end
 
 local function previous_snippet_choice()
   local luasnip = require("luasnip")
-  if luasnip.choice_active() then
+  -- A choice stays active after the cursor has left its snippet.
+  if luasnip.in_snippet() and luasnip.choice_active() then
     -- blink.cmp maps its keys as expressions, which must not change the text themselves.
     vim.schedule(function()
       luasnip.change_choice(-1)

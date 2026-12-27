@@ -6,20 +6,27 @@
 #   output="$(nvim_embed_run <<<"$lua_code")"
 # The Lua code gets `embed`, the module in nvim_embed.lua.
 
+# Skip the test, or fail its file where the plugins have to be there: a skip would hide that a
+# plugin has a new name or is gone.
+# Usage: _nvim_embed_missing <program or plugin>
+_nvim_embed_missing() {
+  if [[ "${REQUIRE_NVIM_PLUGINS:-0}" == 1 ]]; then
+    fail "$1 is not installed, but REQUIRE_NVIM_PLUGINS is set"
+    exit 1
+  fi
+  skip "$1 is not installed"
+  return 77
+}
+
 # Find the installed plugins, then move HOME and the XDG directories below
-# TEST_TMP_DIR. Returns 77, after calling skip, when a plugin is missing.
+# TEST_TMP_DIR. When a plugin or nvim is missing, it calls skip and returns 77,
+# or ends the file as failed with REQUIRE_NVIM_PLUGINS=1.
 nvim_embed_setup() {
   local data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim" plugin
 
-  if ! command -v nvim >/dev/null 2>&1; then
-    skip "nvim is not installed"
-    return 77
-  fi
+  command -v nvim >/dev/null 2>&1 || { _nvim_embed_missing nvim; return }
   for plugin in "$@"; do
-    if [[ ! -d "$data/lazy/$plugin" ]]; then
-      skip "Neovim plugin $plugin is not installed"
-      return 77
-    fi
+    [[ -d "$data/lazy/$plugin" ]] || { _nvim_embed_missing "Neovim plugin $plugin"; return }
   done
 
   export NVIM_TEST_DATA="$data"
