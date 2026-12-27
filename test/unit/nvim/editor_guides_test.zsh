@@ -6,11 +6,12 @@
 # pages. The installed plugins are only read: Mason is replaced by a stand-in, and CI=true keeps
 # lazy.nvim from installing anything. The cortex command lines are parsed, but not run, and latexmk
 # starts a stand-in for LuaLaTeX.
+# unit/config/docs_links_test.zsh checks the links to files, and docs_readme_test.zsh next to it
+# those to headings.
 
 source "${0:A:h:h:h}/lib/test_helpers.zsh"
 
 setup_test
-setopt extended_glob
 
 export GUIDES="$DOTFILES_DIR/doc/guides/editor"
 # The pages that these tests cover
@@ -24,43 +25,6 @@ sandbox="${TEST_TMP_DIR:A}/editor-guides"
 mkdir -p "$sandbox/files"
 
 describe "Editor guides"
-
-# GitHub's name for the anchor of a heading
-heading_anchor() {
-  local text="${(L)1##\#\# }"
-  print -r -- "${${text//[^[:alnum:] _-]/}// /-}"
-}
-
-test_relative_links_resolve() {
-  local page line link target anchor heading
-  local -a broken anchors
-  local -i checked=0
-  for page in $pages; do
-    while IFS= read -r line; do
-      line="${line//\`[^\`]##\`/}" # a link in a piece of code is an example
-      while [[ "$line" =~ '(\]\(|href=")([^)"]+)' ]]; do
-        link="$match[2]"
-        line="${line#*"$MATCH"}"
-        [[ "$link" == [a-z]##:* ]] && continue
-        checked+=1
-        target="$GUIDES/${link%%\#*}"
-        [[ "$link" == \#* ]] && target="$GUIDES/$page"
-        if [[ ! -e "$target" ]]; then
-          broken+=("$page: $link")
-        elif [[ "$link" == *\#* ]]; then
-          anchor="${link#*\#}"
-          anchors=()
-          while IFS= read -r heading; do
-            anchors+=("$(heading_anchor "$heading")")
-          done < <(grep -E '^#+ ' "$target")
-          (( $anchors[(Ie)$anchor] )) || broken+=("$page: $link")
-        fi
-      done
-    done <"$GUIDES/$page"
-  done
-  (( checked > 0 )) || { fail "no links found"; return 1; }
-  (( $#broken == 0 )) || fail "broken links: ${(j:, :)broken}"
-}
 
 test_paths_in_the_repository_exist() {
   # Not as a part of another path, such as ~/.config/nvim

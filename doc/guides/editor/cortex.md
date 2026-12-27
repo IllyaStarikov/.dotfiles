@@ -38,8 +38,8 @@ cortex chat "What does zsh -f do?"
 | `cortex download`     | Download the selected model, or another one with `--model <name>`   |
 | `cortex chat`         | Chat with the selected model, or answer one question                |
 | `cortex start`        | Start the server for the selected model                             |
-| `cortex stop`         | Stop a server that Cortex started in the background                 |
-| `cortex status`       | Show the selected model, its server and the machine                 |
+| `cortex stop`         | Stop the servers that Cortex started in the background              |
+| `cortex status`       | Show the selected model, the servers that run and the machine       |
 | `cortex logs`         | Show the end of the newest server log                               |
 | `cortex health`       | Check the servers, API keys, network and disk space                 |
 
@@ -90,6 +90,10 @@ MLX listens on port 8080 unless you pass `--port`, and Ollama on 11434. `cortex 
 servers alone, for example the one of the Ollama app. An MLX model that brings Python code of its
 own needs `--trust-remote-code`, which lets that code run.
 
+To use the model that `cortex start` loaded, a request to the MLX server must name no model, or
+`default_model`. For any other name, even the id of that same model, mlx_lm loads the model again,
+from the Hugging Face cache or the network.
+
 ## Files
 
 ```
@@ -97,7 +101,7 @@ own needs `--trust-remote-code`, which lets that code run.
 └── config.yaml            # Settings, which Cortex only reads
 
 ${XDG_STATE_HOME:-~/.local/state}/cortex/
-├── state.yaml             # Selected model, last server and downloads; wins over config.yaml
+├── state.yaml             # Selected model, background servers and downloads; wins over config.yaml
 ├── cortex.env             # Environment variables for the selected model
 ├── logs/                  # Server logs
 └── *_server.pid           # Servers that run in the background
