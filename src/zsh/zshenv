@@ -53,19 +53,211 @@ _go_bin="${GOBIN:-${${GOPATH:-$HOME/go}%%:*}/bin}"
 [[ -d "$_go_bin" ]] && path+=("$_go_bin")
 unset _go_bin
 
-# Give the ssh agent socket a fixed path, so that shells in tmux still find the
-# agent after a new login. Terminals move the link to their agent. A script may
-# have an agent of its own, which must not outlive it here: it only replaces a
-# dead link, and otherwise keeps the agent it was given.
-_agent_link="$HOME/.ssh/ssh_auth_sock"
-if [[ -S "$SSH_AUTH_SOCK" && ! "$SSH_AUTH_SOCK" -ef "$_agent_link" ]] \
-    && [[ -o interactive || ! -S "$_agent_link" ]]; then
+# Give the ssh agent socket a fixed path, so that shells in tmux still find an agent after
+# a new login. A new terminal window or login moves the link to its own agent. A script may
+# have an agent of its own, which must not outlive it here: it only replaces a dead link,
+# and otherwise keeps the agent it was given.
+#
+# An agent that accepts a connection and never answers makes ssh and "git commit" wait
+# without end. sshd leaves one behind for a forwarded agent whose machine went away, until
+# the connection times out hours later. So a terminal asks an agent before it links or
+# uses it, for a second at most, and replaces a linked one that is gone or silent by the
+# agent of macOS. A script asks nothing, to start no slower.
+() {
+  emulate -L zsh
+  local link="$HOME/.ssh/ssh_auth_sock" own= has=none linked=none taken= was REPLY
+
+  # Usage: point_link <socket> [<where the link led when the shell looked at it>]
+  # True when the link leads to the socket afterwards. With the second argument, a link
+  # that another shell has changed since then stays, and the status is 2.
+  point_link() {
+    local beside="$link.$$"
+    local -i inside=0
     [[ -d "$HOME/.ssh" ]] || mkdir -m 700 "$HOME/.ssh" 2>/dev/null
-    # Shells that start together may race here. The checks below settle it.
-    ln -sfn "$SSH_AUTH_SOCK" "$_agent_link" 2>/dev/null
-fi
-if [[ -S "$_agent_link" ]] \
-    && [[ ! -S "$SSH_AUTH_SOCK" || "$SSH_AUTH_SOCK" -ef "$_agent_link" ]]; then
-    export SSH_AUTH_SOCK="$_agent_link"
-fi
-unset _agent_link
+    # Shells that start together may race here, and the directory may be read-only.
+    [[ -d "$link" && ! -L "$link" ]] && return 1
+    zmodload -F zsh/files b:zf_ln b:zf_mv b:zf_rm 2>/dev/null && inside=1
+    if (( inside )) && [[ ! -d "$link" ]]; then
+      # "ln -sfn" removes the old link before it makes the new one, and a shell that starts
+      # in between takes the agent for gone. Moving a link over the old one is one step.
+      if zf_ln -sf "$1" "$beside" 2>/dev/null; then
+        # The last look comes as late as it can, to leave other shells little time.
+        if [[ -n "${2:-}" && "${link:A}" != "$2" ]]; then
+          zf_rm -f "$beside" 2>/dev/null
+          return 2
+        fi
+        zf_mv -f "$beside" "$link" 2>/dev/null || zf_rm -f "$beside" 2>/dev/null
+      fi
+    else
+      # A link to a directory, which a move would follow, or a zsh without that module. The
+      # link is replaced in place then, and by the program ln only where the shell cannot
+      # do it: its start alone takes milliseconds.
+      [[ -n "${2:-}" && "${link:A}" != "$2" ]] && return 2
+      if (( inside )); then
+        zf_ln -sfn "$1" "$link" 2>/dev/null
+      else
+        ln -sfn "$1" "$link" 2>/dev/null
+      fi
+    fi
+    [[ "$1" -ef "$link" ]]
+  }
+
+  # True when something accepts a connection there. It may still never answer.
+  agent_listens() {
+    [[ -S "$1" ]] || return 1
+    zmodload zsh/net/socket 2>/dev/null || return 0
+    zsocket "$1" 2>/dev/null || return 1
+    exec {REPLY}>&-
+  }
+
+  # Ask an agent for its keys, as "ssh-add -l" does, for a second at most. Sets REPLY to
+  # keys, empty (it answers and has none), silent (no answer in that time), closed (it
+  # hung up twice without an answer) or gone (nothing accepts a connection).
+  ask_agent() {
+    local LC_ALL=C fd byte answer
+    local -a reply
+    local -F deadline
+    local -i try left
+    REPLY=gone
+    [[ -S "$1" ]] || return 0
+    # Without these modules there is no way to ask. Every socket counts then, as it did
+    # before a terminal asked.
+    if ! zmodload zsh/net/socket zsh/zselect zsh/datetime 2>/dev/null; then
+      REPLY=keys
+      return 0
+    fi
+    deadline=$(( EPOCHREALTIME + 1 ))
+    # Writing to an agent that has hung up must not end the shell. And Ctrl-C in this
+    # second would skip the rest of the startup files, so it has to wait as well.
+    trap '' PIPE INT
+    for try in 1 2; do
+      REPLY=gone
+      zsocket "$1" 2>/dev/null || return 0
+      fd=$REPLY REPLY=closed answer=
+      {
+        # Message 11 asks for the keys. The answer is message 12, with their number in
+        # bytes 6 to 9, or a refusal of 5 bytes. Read byte by byte: a read of several
+        # waits for all of them.
+        print -n -u $fd '\x00\x00\x00\x01\x0b' 2>/dev/null
+        while (( ${#answer} < 5 )) || [[ ${#answer} -lt 9 && "$answer" == ????$'\f'* ]]; do
+          left=$(( (deadline - EPOCHREALTIME) * 100 ))
+          if (( left <= 0 )) || ! zselect -t $left -r $fd 2>/dev/null; then
+            REPLY=silent
+            return 0
+          fi
+          read -r -k 1 -u $fd byte 2>/dev/null || break
+          answer+="$byte"
+        done
+      } always {
+        exec {fd}>&-
+      }
+      if (( ${#answer} >= 5 )); then
+        REPLY=empty
+        [[ "$answer" == ????$'\f'???? && "$answer" != *$'\0\0\0\0' ]] && REPLY=keys
+        return 0
+      fi
+      # It hung up without an answer. Some forwarded agents do that to a connection that
+      # follows another one within 20 ms, so ask once more a little later.
+      zselect -t 5
+    done
+    return 0
+  }
+
+  # Find the agent that macOS starts for a user, which a new terminal window gets. Sets
+  # REPLY to its socket if it answers, and to nothing otherwise. "launchctl getenv" does
+  # not show it to a shell that came in over ssh.
+  system_agent() {
+    local line socket=
+    REPLY=
+    (( $+commands[launchctl] )) || return 0
+    for line in "${(@f)$(launchctl print "gui/$UID" 2>/dev/null)}"; do
+      [[ "$line" == *'SSH_AUTH_SOCK => '* ]] || continue
+      socket="${line#*'=> '}"
+      break
+    done
+    # The agent that the link leads to now is the one that failed.
+    [[ -S "$socket" && ! "$socket" -ef "$link" ]] || return 0
+    ask_agent "$socket"
+    [[ $REPLY == (keys|empty) ]] && REPLY="$socket" || REPLY=
+  }
+
+  {
+    if [[ "${SSH_AUTH_SOCK:-}" != "$link" && -S "${SSH_AUTH_SOCK:-}" ]] \
+        && [[ ! "$SSH_AUTH_SOCK" -ef "$link" ]]; then
+      own="$SSH_AUTH_SOCK"
+    fi
+
+    if [[ ! -o interactive ]]; then
+      [[ -n "$own" && ! -S "$link" ]] && point_link "$own"
+      if [[ -S "$link" ]] && [[ ! -S "${SSH_AUTH_SOCK:-}" || "$SSH_AUTH_SOCK" -ef "$link" ]]; then
+        export SSH_AUTH_SOCK="$link"
+      fi
+      return 0
+    fi
+
+    if [[ -n "$own" ]]; then
+      ask_agent "$own"
+      has=$REPLY
+    fi
+    was="${link:A}"
+    if [[ $has == keys ]] \
+        || [[ $has == empty && ( -z "${SSH_CONNECTION:-}" || -n "${SSH_AGENT_PID:-}" ) ]]; then
+      # A window on this machine, a shell that "ssh-agent" started, or keys from elsewhere.
+      taken="$own"
+    elif [[ "${SSH_AUTH_SOCK:-}" == "$link" ]] \
+        || [[ $has == none && -n "${TMUX:-}" && ( -L "$link" || -S "$link" ) ]]; then
+      # A shell in tmux, which has no agent but the linked one. tmux takes the variable out
+      # of a session when a client without one attaches. Such a shell only looks whether
+      # the linked agent listens, and leaves one alone that would not answer: an agent is
+      # silent while it asks its user to confirm a key, and a shell that only looks cannot
+      # tell.
+      linked=listens
+      if ! agent_listens "$link"; then
+        linked=gone
+        system_agent
+        taken="$REPLY"
+      fi
+    elif [[ -L "$link" || -S "$link" || $has != none ]]; then
+      # A new shell that brings no agent of use: none at all, one that does not answer, or
+      # the forwarded agent of a machine without keys, which is silent as soon as that
+      # machine sleeps. It uses the linked agent, so it asks that one.
+      ask_agent "$link"
+      linked=$REPLY
+      # A silent agent whose socket is at that path itself, as "ssh-agent -a" makes it,
+      # stays: a socket cannot get its name back, and the agent may be waiting for its user.
+      if [[ $linked == gone || ( $linked == silent && -L "$link" ) ]]; then
+        system_agent
+        taken="$REPLY"
+        # An agent without keys is still better than one that makes ssh wait.
+        [[ -z "$taken" && $has == empty ]] && taken="$own"
+      fi
+    fi
+    if [[ $linked != none && "${link:A}" != "$was" ]]; then
+      # Seconds may have passed, and another shell has made a link in that time.
+      taken=
+      [[ -S "$link" ]] && linked=listens
+    fi
+
+    if [[ -n "$taken" ]]; then
+      # Only a shell that looked at the linked agent minds who has changed the link since.
+      [[ $linked == none ]] && was=
+      point_link "$taken" "$was"
+      (( $? == 1 )) || taken="$link"
+      export SSH_AUTH_SOCK="$taken"
+    elif [[ $linked == (keys|empty|closed|listens) ]]; then
+      # Also for a login without keys: tmux copies the variable into new panes.
+      export SSH_AUTH_SOCK="$link"
+    elif [[ $linked == silent ]]; then
+      # Nothing can take the place of the silent agent, and this shell must not use it. Its
+      # own agent fails at once, or was silent as well, or is the linked one under its own
+      # path: without one, ssh reads the key files.
+      [[ $has == silent || "${SSH_AUTH_SOCK:-}" -ef "$link" ]] && unset SSH_AUTH_SOCK
+    elif [[ $has == (silent|gone) || ( $has == none && $linked == gone ) ]]; then
+      # The path of the link fails at once while it leads nowhere, and the next login
+      # makes the link.
+      export SSH_AUTH_SOCK="$link"
+    fi
+  } always {
+    unfunction point_link agent_listens ask_agent system_agent
+  }
+}

@@ -440,6 +440,10 @@ time_limit() {
   # Starts this runner about a hundred times.
   [[ "$file" == unit/framework/runner_test.zsh ]] && limit=300
 
+  # Starts a shell for every case, and waits a second for each ssh agent that does not answer:
+  # 75 s alone, and 240 s on a machine that starts many new programs at the same time.
+  [[ "$file" == unit/config/zsh_startup_test.zsh ]] && limit=480
+
   print "${TEST_TIMEOUT:-$limit}"
 }
 

@@ -37,8 +37,26 @@ The prompt comes from the Starship template in `src/theme/templates`.
 - **Theme switches** reach every open shell at its next prompt (`bat`, `delta`, fzf and
   the suggestion color). A shell that ran `theme-local` keeps its own theme until you run
   `theme` in it.
-- **One ssh agent path**: `~/.ssh/ssh_auth_sock` links to the agent of the newest
-  terminal, so old tmux panes keep working. A script with its own agent keeps that one.
+- **One ssh agent path**: `~/.ssh/ssh_auth_sock` links to an agent, so old tmux panes
+  keep working. A new terminal window or login takes the link for its own agent when
+  that one answers within a second. There is one exception, because `ssh` and
+  `git commit` wait without end for a forwarded agent whose machine went away: a login
+  over ssh that forwards an agent without keys leaves a link that works alone and uses
+  it. Load keys on the other machine before you log in, or log in again afterwards.
+- **A linked agent that is gone or silent**: a new terminal window or login that does not
+  take the link asks the linked agent before it uses it. One that is gone, or silent for a
+  second, is replaced by the agent of macOS, and where macOS shows none, by the forwarded
+  agent of a login without keys. Two kinds stay: an agent that hangs up without an answer,
+  because `ssh` does not wait for it, and a silent agent whose own socket is at that path
+  (`ssh-agent -a`), which could not get its name back. A shell that finds no agent that
+  answers is left with a path that fails at once, its own or that of the link, or with no
+  variable, and `ssh` reads the key files. A tmux pane replaces only an agent that is
+  gone, and only by the agent of macOS: one that listens stays, also when it does not
+  answer, since it may be waiting for you to confirm a key. So when `git commit` waits in
+  tmux for a forwarded agent whose machine went away, stop it and open a terminal window
+  or log in again. A script asks no agent and keeps its own.
+- **An agent that needs more than a second** for its answer counts as silent, because a
+  shell cannot tell slow from gone: a new terminal does not link it and does not use it.
 - **Go tools**: the commands that `go install` builds are the last ones in `PATH`, for
   scripts too. They are in `~/go/bin`, or where `GOBIN` or `GOPATH` says. Set those in
   `~/.env.zsh`, which `zshenv` reads first.
