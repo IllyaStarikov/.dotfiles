@@ -111,6 +111,11 @@ elif [[ "$1" == "displaysleepnow" ]]; then
   if [[ -n "${MOCK_PMSET_SLEEP:-}" ]]; then
     sleep "${MOCK_PMSET_SLEEP}"
   fi
+  # Like the real tool, end with status 0 when macOS refuses.
+  if (($(grep -c displaysleepnow "${MOCK_LOG_PATH}") <= ${MOCK_PMSET_REFUSALS:-0})); then
+    echo "pmset: Failed to put the display to sleep, error 1004" >&2
+    exit 0
+  fi
   exit "${MOCK_PMSET_RC:-0}"
 fi
 exit 0
@@ -498,6 +503,17 @@ test_failing_system_tools() {
   else
     fail "rc=${_LAST_RC}, out=${_LAST_OUT}"
   fi
+
+  test_case "disp off: fails when pmset reports an error but ends with status 0"
+  : >"${MOCK_LOG}"
+  MOCK_PMSET_REFUSALS=1 _run_mocked off
+  if ((_LAST_RC == 1)) \
+    && [[ "${_LAST_OUT}" == *"error 1004"* ]] \
+    && [[ "${_LAST_OUT}" != *"Display put to sleep."* ]]; then
+    pass
+  else
+    fail "rc=${_LAST_RC}, out=${_LAST_OUT}"
+  fi
 }
 
 test_sleep_heartbeat() {
@@ -513,7 +529,8 @@ test_sleep_heartbeat() {
   fi
 
   # Side by side: someone is typing, nobody is there, and one key press that is
-  # already several seconds old when a slow poll looks for it.
+  # already several seconds old when a slow poll looks for it. Then a macOS that
+  # refuses to put the display to sleep, once and every time.
   local log="${MOCK_LOG}" pid="" active_rc=0 absent_rc=0
   (
     TEST_TMP_DIR="$(mktemp -d "${TEST_TMP_DIR}/active.XXXXXX")"
@@ -529,6 +546,20 @@ test_sleep_heartbeat() {
     exit $_LAST_RC
   ) &
   local slow_pid=$! slow_rc=0
+  local refusals="" refused_pid=""
+  local -A refused_pids=()
+  for refusals in 1 99; do
+    (
+      TEST_TMP_DIR="$(mktemp -d "${TEST_TMP_DIR}/refused.XXXXXX")"
+      MOCK_LOG="${log}.refused${refusals}"
+      MOCK_PMSET_REFUSALS=$refusals MOCK_HID_IDLE_NS=900000000000 \
+        _run_mocked sleep 6s -g 100 -p 2 -r 4s
+      print -r -- "${_LAST_OUT}" >"${MOCK_LOG}.out"
+      exit $_LAST_RC
+    ) &
+    refused_pid=$!
+    refused_pids[$refusals]="${refused_pid}"
+  done
   MOCK_LOG="${log}.absent"
   MOCK_HID_IDLE_NS=900000000000 _run_mocked sleep 6s -g 100 -p 2 -r 4s
   absent_rc=$_LAST_RC
@@ -560,6 +591,30 @@ test_sleep_heartbeat() {
     pass
   else
     fail "Expected two displaysleepnow, got ${count} (rc=${absent_rc})"
+  fi
+
+  local out="" rc=0
+  test_case "disp sleep: says the display is asleep only once macOS accepts it"
+  wait "${refused_pids[1]}"
+  rc=$?
+  out="$(<"${log}.refused1.out")"
+  if ((rc == 0)) && [[ "${out}" == *"error 1004"*"Display asleep."* ]] \
+    && [[ "${out%%error 1004*}" != *"Display asleep."* ]]; then
+    pass
+  else
+    fail "rc=${rc}, out=${out}"
+  fi
+
+  test_case "disp sleep: keeps trying after a refusal and reports it once"
+  wait "${refused_pids[99]}"
+  rc=$?
+  out="$(<"${log}.refused99.out")"
+  count="$(grep -c displaysleepnow "${log}.refused99")"
+  if ((rc == 0 && count == 2)) && [[ "${out}" != *"Display asleep."* ]] \
+    && (($(grep -c 'error 1004' "${log}.refused99.out") == 1)); then
+    pass
+  else
+    fail "Expected two tries and one report, got ${count} tries (rc=${rc}), out=${out}"
   fi
 }
 

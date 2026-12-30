@@ -316,6 +316,22 @@ conflicting_display_assertions() {
     | sort -u
 }
 
+# Put the display to sleep now. pmset ends with status 0 even when macOS refuses, so
+# the error it prints counts as well. On failure, returns 1 with the reason in $REPLY.
+sleep_display() {
+  local rc=0
+  REPLY="$(pmset displaysleepnow 2>&1)" || rc=$?
+  ((rc != 0)) || [[ "$REPLY" == *"Failed to"* ]] || return 0
+  REPLY="${REPLY#pmset: }"
+  REPLY="pmset displaysleepnow failed: ${REPLY:-status ${rc}}"
+  # macOS gives the console to whoever is logged in at the screen, and to root at the
+  # login window. It lets nobody else control the display.
+  if [[ ! -O /dev/console ]]; then
+    REPLY+=" (you are not logged in at this Mac's own screen, so macOS refuses; log in there)"
+  fi
+  return 1
+}
+
 kill_caffeinate_child() {
   if [[ -n "$CAFFEINATE_PID" ]]; then
     kill "$CAFFEINATE_PID" 2>/dev/null || true
@@ -542,7 +558,7 @@ cmd_wake() {
 cmd_off_exec() {
   require_macos
   command_exists pmset || die DEPENDENCY_ERROR "pmset not found"
-  pmset displaysleepnow || die GENERAL_ERROR "pmset displaysleepnow failed"
+  sleep_display || die GENERAL_ERROR "$REPLY"
   ((QUIET)) || say_color CYAN "Display put to sleep."
   exit 0
 }
@@ -586,6 +602,7 @@ SLEEP_IDLE_RESLEEP=0
 SLEEP_KEEP_AWAKE=0
 SLEEP_DEADLINE=0
 SLEEP_HUMAN_DUR=""
+SLEEP_REFUSED=0
 
 on_sleep_signal() {
   [[ -t 1 ]] && print -n "\r\033[K"
@@ -610,6 +627,22 @@ start_sleep_caffeinate() {
   fi
   caffeinate -i -w $$ &
   CAFFEINATE_PID=$!
+}
+
+# Put the display to sleep for the loop, which goes on after a refusal: it can work later,
+# for example once someone logs in. Reports a refusal once, not at every heartbeat.
+# Usage: loop_sleep_display [announce], where announce=1 also reports a normal sleep
+loop_sleep_display() {
+  local announce="${1:-0}"
+  if sleep_display; then
+    ((SLEEP_REFUSED)) && announce=1
+    SLEEP_REFUSED=0
+    ((QUIET || !announce)) || say_color CYAN "Display asleep."
+  elif ((!SLEEP_REFUSED)); then
+    SLEEP_REFUSED=1
+    WARN "$REPLY"
+    WARN "Trying again every ${SLEEP_RESLEEP_INTERVAL}s."
+  fi
 }
 
 countdown_resleep() {
@@ -782,8 +815,7 @@ cmd_sleep() {
       finish_sleep_deadline
     fi
 
-    pmset displaysleepnow
-    ((QUIET)) || say_color CYAN "Display asleep."
+    loop_sleep_display 1
     last_sleep=$EPOCHSECONDS
     woke=0
 
@@ -810,7 +842,7 @@ cmd_sleep() {
           || now - idle > last_sleep + SLEEP_AWAKE_THRESHOLD))); then
         woke=1
       elif ((now - last_sleep >= SLEEP_RESLEEP_INTERVAL)); then
-        pmset displaysleepnow
+        loop_sleep_display
         last_sleep=$now
       fi
     done

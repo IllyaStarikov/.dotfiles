@@ -156,6 +156,10 @@ and watches `HIDIdleTime` with a wake countdown (or `--idle-resleep`), optional
 `--keep-awake`, and a 30s heartbeat re-sleep (`-r`, at least 4s). Both accept human
 durations (`45s`, `30m`, `8h`, `1h30m`, `1.5h`) positionally or via `-d`/`-f`/`--for`.
 
+macOS lets only the user who is logged in at the Mac's own screen put the display to sleep. At
+the login window, for example over SSH after a logout, `pmset` prints `error 1004`: `disp off`
+then exits 1, and `disp sleep` says so once and tries again at every heartbeat.
+
 ### wifi-debug - Read and Test the Current Wi-Fi (macOS)
 
 ```bash
